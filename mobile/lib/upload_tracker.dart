@@ -1057,6 +1057,10 @@ class UploadTracker extends ChangeNotifier {
         if (item.durationS != null) 'duration_s': item.durationS,
         if (item.sizeBytes != null) 'size_bytes': item.sizeBytes,
         if (item.albumId != null) 'folder_id': item.albumId,
+        // 2026-12-14: paridad con la web (app.js:1479). Si el Worker auto-crea la carpeta a partir del
+        // folder_id del payload (import de playlist YouTube/Spotify sin create_folder previo), usará
+        // este campo como nombre; sin él la carpeta queda con el id crudo (PL... o similar).
+        if (item.albumName != null && item.albumName!.isNotEmpty) 'folder_name': item.albumName,
       };
       await catalog.buzonPublish(songs: [song], ifMatch: version);
       entry.stage = UploadStage.published;

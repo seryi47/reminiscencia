@@ -1477,6 +1477,11 @@ function createUploads({ authFetch = null } = {}) {
             public: true,
             ...(item.artist ? { artist: item.artist } : {}),
             ...(item.album?.id ? { folder_id: item.album.id } : {}),
+            // 2026-12-14: si la carpeta no existe aún en el catálogo (import de playlist YouTube/Spotify donde el
+            // cliente no la crea antes), el Worker la auto-crea a partir del folder_id en el payload. Mandar
+            // `folder_name` con el título real de la playlist evita que la carpeta quede con nombre feo
+            // (sería el id PL... sin más). Ver catalog-actions.js:addBuzonSongs.
+            ...(item.album?.name ? { folder_name: item.album.name } : {}),
           };
           try {
             await publishBuzon([payload]);
