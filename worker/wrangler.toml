@@ -79,10 +79,10 @@ binding = "AI"
 ALLOWED_ORIGINS = "https://reminiscencia.netlify.app"
 
 # Reenvío de /api/youtube/search y /playlist (ADR-0038), por orden: se usa el primero que responda con la cabecera-marca.
-# Vercel primero para que, al desbloquearse el 2026-12-07, vuelva a usarse solo; Netlify de respaldo mientras tanto.
-# convert/status/download NO se reenvían: los ejecuta el propio Worker. Vaciar o quitar esta variable usa el valor por
-# defecto del código (el mismo orden).
-YOUTUBE_UPSTREAMS = "https://reminiscencia.vercel.app,https://reminiscencia.netlify.app"
+# Netlify como único upstream: Vercel se retiró el 2026-12-14 (ahora redirige 301 a cometia.es,
+# lo que crearía bucle; ver commit 1582535). Si Netlify cae, el Worker usa su fallback propio
+# por scraping (server/youtube-scrape.js). convert/status/download NO se reenvían: los ejecuta el propio Worker.
+YOUTUBE_UPSTREAMS = "https://reminiscencia.netlify.app"
 
 # Secreto (no va aquí): GITHUB_TOKEN, con «wrangler secret put GITHUB_TOKEN». El mismo tipo de token que Vercel:
 # grano fino, solo seryi47/reminiscencia, Contents e Issues en escritura.
