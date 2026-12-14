@@ -1254,6 +1254,21 @@ const ctx = {
   uploadsButton: (prefix) => uploadsButton(prefix),
   openPendingEdits: () => openPendingEditsSheet(),
   changeCover: (target) => openCoverSheet(ctx, target),
+  // Recortador de audio (ADR-0053): carga perezosa del editor (WaveSurfer + ffmpeg-wasm).
+  trimAudio: async (song) => {
+    try {
+      const mod = await import('./audio-editor.js');
+      await mod.openAudioEditor(song, {
+        onReplaced: async () => {
+          // Fuerza la próxima descarga del audio y el próximo render usando la nueva ?v=.
+          try { await loadPublicCatalog(); rebuildCatalog(); render(); } catch { /* el siguiente ciclo lo refresca */ }
+        },
+      });
+    } catch (error) {
+      console.error('No se pudo abrir el recortador:', error);
+      toast('No se pudo abrir el recortador de audio.');
+    }
+  },
   openUpload: () => lazyOpenUpload(ctx),
   openHomeostasia: () => lazyOpenHomeostasia(ctx),
   openTransferir: () => lazyOpenTransferir(ctx),

@@ -226,6 +226,35 @@ const ACTIONS = {
     if (Object.keys(changes).length === 0) throw new ActionError(400, 'set_song_fields: no hay campos que actualizar.');
     return { kind: 'set_song_fields', song_id: song.id, changes };
   },
+  // Recortador de audio (ADR-0053): actualiza sha256, duración, tamaño y la ?v= del audio tras un recorte.
+  // No cambia el id de la canción (ni la r2Key): «Me gusta» y listas siguen apuntando bien. La `audio` del
+  // catálogo se sobreescribe con `audio/S<id>.opus?v=<8 hex de sha256>` para invalidar la caché inmutable.
+  replace_song_audio(catalog, params) {
+    const song = findSong(catalog, params?.song_id);
+    const sha256 = typeof params?.sha256 === 'string' ? params.sha256.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(sha256)) throw new ActionError(400, 'replace_song_audio: sha256 debe ser 64 hex.');
+    const durationS = Number(params?.duration_s);
+    if (!Number.isFinite(durationS) || durationS <= 0 || durationS > 36000) {
+      throw new ActionError(400, 'replace_song_audio: duration_s fuera de rango (1..36000).');
+    }
+    const sizeBytes = Number(params?.size_bytes);
+    if (!Number.isInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > 500 * 1024 * 1024) {
+      throw new ActionError(400, 'replace_song_audio: size_bytes fuera de rango.');
+    }
+    song.sha256 = sha256;
+    song.duration_s = durationS;
+    song.size_bytes = sizeBytes;
+    // Cache-busting: `audio/S<id>.opus?v=<primeros 8 hex de sha256>`. El Worker ignora la query al leer R2
+    // (audio.js usa `audioKeyOf(pathname)`), pero el navegador la trata como URL distinta y refetch-ea.
+    song.audio = `audio/${song.id}.opus?v=${sha256.slice(0, 8)}`;
+    return {
+      kind: 'replace_song_audio',
+      song_id: song.id,
+      sha256,
+      duration_s: durationS,
+      size_bytes: sizeBytes,
+    };
+  },
 };
 
 function sameSet(left, right) {

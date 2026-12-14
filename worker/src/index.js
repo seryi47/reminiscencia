@@ -47,6 +47,7 @@ import { bindingStorage } from './r2-storage.js';
 import { serializeCoverIndex } from '../../frontend/web/js/cover-index.js';
 import { handleCatalogRoute, isCatalogRoute } from './catalog-api.js';
 import { handlePresign, handleComplete } from './upload-presign.js';
+import { handleReplaceAudio, isReplaceAudioRoute } from './replace-audio.js';
 import { handlePushRoute, isPushRoute } from './push-api.js';
 import { handleRescateRoute, isRescateRoute } from './rescate.js';
 import { handleStorageReport } from './storage-report.js';
@@ -546,6 +547,11 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   }
   const audio = await handleAudioRequest(request, env.PUBLIC_BUCKET);
   if (audio) return finish(audio, origin, AUDIO_EXPOSE_HEADERS);
+  // Recortador de audio (ADR-0053): POST /api/song/<id>/replace_audio. Multipart o cuerpo crudo con un .opus
+  // nuevo; el Worker valida, sube a R2 (misma key) y dispara `replace_song_audio` sobre el catálogo.
+  if (isReplaceAudioRoute(path)) {
+    return finish(await handleReplaceAudio(request, env), origin);
+  }
   // Rutas push FCM (ADR-0052): /api/push/health público, /api/push/test con X-Auth.
   if (isPushRoute(path)) {
     return finish(await handlePushRoute(path, request, env), origin);

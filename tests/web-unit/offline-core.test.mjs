@@ -524,6 +524,8 @@ describe('cobertura de SHELL_ASSETS', () => {
     '/js/cuidador/zip.js',
     // Helper del preflight de cache YouTube (ADR-0052): se importa bajo demanda desde homeostasia, no en el shell inicial.
     '/js/youtube-cache-client.js',
+    // Recortador de audio (ADR-0053): WaveSurfer + ffmpeg-wasm, cargado solo al abrir el editor desde el menú contextual.
+    '/js/audio-editor.js',
   ]);
 
   test('incluye todas las hojas, fuentes, módulos no-lazy, datos e iconos (los lazy no van al shell)', () => {
