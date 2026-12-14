@@ -61,13 +61,15 @@ describe("_headers: Content-Security-Policy (ADR-0034)", () => {
     assert.deepEqual(directives.get("frame-src"), ["https://www.youtube-nocookie.com"]);
   });
 
-  it("script-src admite blob: y wasm-unsafe-eval para ffmpeg-wasm del recortador (ADR-0053)", () => {
+  it("script-src admite blob: y wasm-unsafe-eval para ffmpeg-wasm del recortador (ADR-0053) + Cloudflare Analytics", () => {
     const { directives } = universalCSP();
     const script = directives.get("script-src");
     assert.ok(script.includes("'self'"));
     assert.ok(script.includes("'wasm-unsafe-eval'"), "falta 'wasm-unsafe-eval' para WebAssembly del recortador");
     assert.ok(script.includes("blob:"), "falta blob: para ffmpeg-wasm");
     assert.ok(script.includes("https://unpkg.com"), "falta unpkg.com para la carga lazy de WaveSurfer y ffmpeg-wasm");
+    assert.ok(script.includes("https://static.cloudflareinsights.com"),
+      "falta static.cloudflareinsights.com: Cloudflare inyecta beacon.min.js en el proxy");
     assert.deepEqual(directives.get("worker-src"), ["'self'", "blob:"], "ffmpeg-wasm necesita worker-src blob:");
   });
 
@@ -82,7 +84,7 @@ describe("_headers: Content-Security-Policy (ADR-0034)", () => {
     }
   });
 
-  it("connect-src: r2.dev, Worker (workers.dev + dominio propio), r2.cloudflarestorage.com (ADR-0052), Spotify y unpkg", () => {
+  it("connect-src: r2.dev, Worker (workers.dev + dominio propio), r2.cloudflarestorage.com (ADR-0052), Spotify, unpkg y Cloudflare Analytics", () => {
     const { directives } = universalCSP();
     const connect = directives.get("connect-src");
     for (const origin of [
@@ -94,6 +96,7 @@ describe("_headers: Content-Security-Policy (ADR-0034)", () => {
       "https://api.spotify.com",
       "https://open.spotify.com",
       "https://unpkg.com",
+      "https://cloudflareinsights.com",
     ]) {
       assert.ok(connect.includes(origin), `connect-src debe incluir ${origin}`);
     }

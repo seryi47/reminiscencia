@@ -1,8 +1,10 @@
-# Cabeceras de la web estática en Cloudflare (ADR-0034): la misma política de contenido (CSP) que vercel.json, para
-# todas las rutas. Cloudflare solo las aplica a los ficheros de la web; las respuestas del Worker (/api/*, /audio/*)
-# llevan las suyas. tests/web-unit/cabeceras.test.mjs comprueba que las dos copias son iguales.
+# Cabeceras de la web estática en Cloudflare (ADR-0034). La única fuente de verdad de la CSP desde 2026-12-14
+# (vercel.json pasó a redirect 301 catch-all). Cloudflare solo las aplica a los ficheros de la web; las respuestas
+# del Worker (/api/*, /audio/*) llevan las suyas. tests/web-unit/cabeceras.test.mjs comprueba este fichero.
+# Cloudflare Web Analytics inyecta `static.cloudflareinsights.com/beacon.min.js` automáticamente en dominios con
+# el proxy activado y hace POST al beacon → admitido en script-src y connect-src.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev; media-src 'self' blob: https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev https://reminiscencia.cometia.es; worker-src 'self' blob:; connect-src 'self' https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev https://*.workers.dev https://reminiscencia.cometia.es https://*.r2.cloudflarestorage.com https://api.spotify.com https://open.spotify.com https://unpkg.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: https://unpkg.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev; media-src 'self' blob: https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev https://reminiscencia.cometia.es; worker-src 'self' blob:; connect-src 'self' https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev https://*.workers.dev https://reminiscencia.cometia.es https://*.r2.cloudflarestorage.com https://api.spotify.com https://open.spotify.com https://unpkg.com https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'
 
 # ADR-0049: cache del catálogo (songs.json, folders.json, catalog.json) con `stale-while-revalidate`. Por defecto
 # devolvemos `max-age=0 must-revalidate` lo que hace al cliente lanzar un `If-None-Match` a CF en cada apertura
