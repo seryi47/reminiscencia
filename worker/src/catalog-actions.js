@@ -314,7 +314,19 @@ export function addBuzonSongs(catalog, songs) {
     }
     const folderId = incoming?.folder_id ?? null;
     if (folderId !== null && !next.folders.some((f) => f.id === folderId)) {
-      throw new ActionError(404, `buzon: no existe el álbum ${folderId}.`);
+      // 2026-12-14: antes se rechazaba con 404. El flujo de import de playlists de YouTube envía
+      // folder_id = <YouTube playlist ID> aunque la carpeta todavía no exista en el catálogo (el
+      // cliente no la crea), haciendo que TODAS las publicaciones fallen. En lugar de rechazar,
+      // auto-creamos la carpeta aquí con el id exacto que viene; así las canciones se agrupan en su
+      // "álbum playlist" sin dependencia de que el cliente lo cree antes. Si parece un YouTube
+      // playlist ID (empieza por PL o similar), lo marcamos como `youtube_playlist_id`.
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(folderId)) {
+        throw new ActionError(400, `buzon: folder_id inválido: ${folderId}.`);
+      }
+      const folderName = trimmed(incoming?.folder_name) || trimmed(incoming?.album) || folderId;
+      const newFolder = { id: folderId, name: folderName, parent_id: null };
+      if (/^(PL|OL|RD|UU|FL)/.test(folderId)) newFolder.youtube_playlist_id = folderId;
+      next.folders.push(newFolder);
     }
     const song = {
       id: nextId('S'),
