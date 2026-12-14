@@ -125,11 +125,13 @@ describe("Worker: upstreams de YouTube y CORS de Netlify (ADR-0037, ADR-0038)", 
     assert.ok(!isAllowedOrigin("http://localhost:8080", env));
   });
 
-  it("wrangler.toml fija YOUTUBE_UPSTREAMS con Vercel primero y Netlify de respaldo", () => {
+  it("wrangler.toml fija YOUTUBE_UPSTREAMS con Netlify como único upstream (Vercel retirado 2026-12-14)", () => {
     const value = /^YOUTUBE_UPSTREAMS = "([^"]*)"$/m.exec(wrangler)?.[1];
     assert.ok(value !== undefined, "falta YOUTUBE_UPSTREAMS en wrangler.toml");
     const list = value.split(",").map((item) => item.trim());
-    assert.deepEqual(list, [WEB_ORIGIN, NETLIFY_ORIGIN]);
+    assert.deepEqual(list, [NETLIFY_ORIGIN]);
+    // Vercel ya no está porque redirige a cometia.es (bucle); si Netlify cae, el fallback de scraping del Worker cubre.
+    assert.ok(!list.includes(WEB_ORIGIN), "Vercel no debe estar en los upstreams (bucle con el redirect 301)");
     // El valor del fichero coincide con el valor por defecto del código.
     assert.deepEqual(list, [...DEFAULT_YOUTUBE_UPSTREAMS]);
   });

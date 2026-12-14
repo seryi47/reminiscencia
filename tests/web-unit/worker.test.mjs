@@ -532,7 +532,7 @@ describe('audio público por el Worker (ADR-0031)', () => {
   });
 });
 
-describe('web en Cloudflare (ADR-0034) y YouTube por Vercel/Netlify con failover (ADR-0038)', () => {
+describe('web en Cloudflare (ADR-0034) y YouTube por Netlify con fallback propio del Worker (ADR-0038)', () => {
   const SITE = 'https://reminiscencia.cometia.es';
   // La memoria de salud de los upstreams es de módulo (por isolate): cada caso empieza limpio.
   beforeEach(() => resetYoutubeUpstreamHealth());
@@ -560,9 +560,11 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Vercel/Netlify con failover
     return wav;
   };
 
-  test('el dominio propio es un origen admitido; la web de Vercel también sigue', async () => {
+  test('el dominio propio es un origen admitido; el de Vercel sigue en la lista por si llega alguna petición residual', async () => {
     assert.equal(SITE_ORIGIN, SITE);
     assert.ok(isAllowedOrigin(SITE));
+    // WEB_ORIGIN (vercel.app) se mantiene aquí aunque ahora solo redirige a cometia.es (2026-12-14): una petición
+    // residual con Origin: vercel.app (p. ej. un service worker viejo) debe seguir pasando el CORS, no romperse.
     assert.ok(isAllowedOrigin(WEB_ORIGIN));
     assert.ok(!isAllowedOrigin('https://otra.cometia.es'));
     assert.ok(!isAllowedOrigin('https://reminiscencia.cometia.es.malo.example'));
@@ -591,12 +593,12 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Vercel/Netlify con failover
     assert.equal(assets.seen.length, paths.length);
   });
 
-  test('youtubeUpstreams: por defecto Vercel y luego Netlify; env.YOUTUBE_UPSTREAMS lo cambia', () => {
-    assert.equal(YOUTUBE_UPSTREAM, WEB_ORIGIN);
-    assert.deepEqual([...DEFAULT_YOUTUBE_UPSTREAMS], [WEB_ORIGIN, NETLIFY_ORIGIN]);
-    assert.deepEqual(youtubeUpstreams(), [WEB_ORIGIN, NETLIFY_ORIGIN]);
-    assert.deepEqual(youtubeUpstreams({}), [WEB_ORIGIN, NETLIFY_ORIGIN]);
-    assert.deepEqual(youtubeUpstreams({ YOUTUBE_UPSTREAMS: '' }), [WEB_ORIGIN, NETLIFY_ORIGIN]);
+  test('youtubeUpstreams: por defecto solo Netlify (Vercel retirado 2026-12-14); env.YOUTUBE_UPSTREAMS lo cambia', () => {
+    assert.equal(YOUTUBE_UPSTREAM, NETLIFY_ORIGIN);
+    assert.deepEqual([...DEFAULT_YOUTUBE_UPSTREAMS], [NETLIFY_ORIGIN]);
+    assert.deepEqual(youtubeUpstreams(), [NETLIFY_ORIGIN]);
+    assert.deepEqual(youtubeUpstreams({}), [NETLIFY_ORIGIN]);
+    assert.deepEqual(youtubeUpstreams({ YOUTUBE_UPSTREAMS: '' }), [NETLIFY_ORIGIN]);
     assert.deepEqual(youtubeUpstreams({ YOUTUBE_UPSTREAMS: 'https://a.test, https://b.test ' }), ['https://a.test', 'https://b.test']);
   });
 
@@ -644,23 +646,23 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Vercel/Netlify con failover
     assert.ok(downloadUrls.some((url) => url.startsWith('https://api.yttowav.org/api/download/')));
   });
 
-  test('search/playlist se reenvían al primer upstream con la cabecera-marca (Vercel primero): método, ruta, cuerpo y cabeceras útiles', async () => {
+  test('search/playlist se reenvían al upstream (Netlify) con la cabecera-marca: método, ruta, cuerpo y cabeceras útiles', async () => {
     const calls = [];
     const fetchImpl = async (url, init = {}) => {
       const target = new URL(url);
       calls.push({ origin: target.origin, url: target.href, method: init.method, headers: new Headers(init.headers), body: init.body, redirect: init.redirect });
-      return marked('{"items":[]}', { headers: { 'X-Vercel-Id': 'v1' } });
+      return marked('{"items":[]}', { headers: { 'X-Nf-Request-Id': 'nf1' } });
     };
     const search = await handleRequest(new Request(`${SITE}/api/youtube/search?q=bolero`, {
       headers: { Origin: SITE, 'X-Homeostasia-Trace': 't1', Cookie: 'no', Authorization: 'no' },
     }), {}, { fetchImpl });
     assert.equal(search.status, 200);
     assert.equal(search.headers.get('access-control-allow-origin'), SITE);
-    assert.equal(search.headers.get('x-vercel-id'), 'v1');
+    assert.equal(search.headers.get('x-nf-request-id'), 'nf1');
     assert.equal(search.headers.get(API_HEADER), '1');
     assert.equal(calls.length, 1);
     const [sent] = calls;
-    assert.equal(sent.origin, YOUTUBE_UPSTREAM, 'Vercel primero');
+    assert.equal(sent.origin, YOUTUBE_UPSTREAM, 'Netlify es el único upstream por defecto');
     assert.equal(sent.url, `${YOUTUBE_UPSTREAM}/api/youtube/search?q=bolero`);
     assert.equal(sent.method, 'GET');
     assert.equal(sent.body, undefined);
@@ -675,35 +677,7 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Vercel/Netlify con failover
     assert.equal(calls[1].url, `${YOUTUBE_UPSTREAM}/api/youtube/playlist?url=https%3A%2F%2Fwww.youtube.com%2Fplaylist%3Flist%3DPL1`);
   });
 
-  test('failover: si Vercel responde sin la cabecera-marca (402 pausado), se usa Netlify', async () => {
-    const tried = [];
-    const fetchImpl = async (url) => {
-      const origin = new URL(url).origin;
-      tried.push(origin);
-      if (origin === WEB_ORIGIN) return new Response('Payment Required', { status: 402, headers: { 'x-vercel-error': 'DEPLOYMENT_DISABLED' } });
-      return marked('{"items":[{"id":"abcdefghijk"}]}');
-    };
-    const response = await handleRequest(new Request(`${SITE}/api/youtube/search?q=x`), {}, { fetchImpl });
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get(API_HEADER), '1');
-    assert.deepEqual(await response.json(), { items: [{ id: 'abcdefghijk' }] });
-    assert.deepEqual(tried, [WEB_ORIGIN, NETLIFY_ORIGIN], 'prueba Vercel y luego Netlify');
-  });
-
-  test('vuelta automática a Vercel el 7-dic: un 200 SIN cabecera-marca (código anterior) se usa, sin pasar a Netlify', async () => {
-    const tried = [];
-    const fetchImpl = async (url) => {
-      tried.push(new URL(url).origin);
-      // Vercel desbloqueado sirviendo el código anterior a esta cabecera: 200 con resultados, sin X-Reminiscencia-Youtube.
-      return new Response('{"items":[{"id":"abcdefghijk"}]}', { status: 200, headers: { 'Content-Type': 'application/json' } });
-    };
-    const response = await handleRequest(new Request(`${SITE}/api/youtube/search?q=x`), {}, { fetchImpl });
-    assert.equal(response.status, 200);
-    assert.deepEqual(tried, [WEB_ORIGIN], 'usa Vercel directamente en cuanto responde 200, sin failover a Netlify');
-    assert.deepEqual(await response.json(), { items: [{ id: 'abcdefghijk' }] });
-  });
-
-  test('un error legítimo de la función (502 CON cabecera-marca) se devuelve tal cual, sin failover', async () => {
+  test('un error legítimo de la función de Netlify (502 CON cabecera-marca) se devuelve tal cual, sin caer al scraping', async () => {
     const tried = [];
     const fetchImpl = async (url) => {
       tried.push(new URL(url).origin);
@@ -711,33 +685,18 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Vercel/Netlify con failover
     };
     const response = await handleRequest(new Request(`${SITE}/api/youtube/search?q=x`), {}, { fetchImpl });
     assert.equal(response.status, 502);
-    assert.deepEqual(tried, [WEB_ORIGIN], 'un error de la función no es una caída de plataforma');
+    assert.deepEqual(tried, [NETLIFY_ORIGIN], 'un error de la función no es una caída de plataforma');
     assert.equal((await response.json()).ok, false);
   });
 
-  test('recuerda el upstream caído: la siguiente petición va directa a Netlify sin reprobar Vercel', async () => {
-    const order = [];
-    let vercelHits = 0;
-    const fetchImpl = async (url) => {
-      const origin = new URL(url).origin;
-      order.push(origin);
-      if (origin === WEB_ORIGIN) { vercelHits += 1; return new Response('', { status: 402 }); }
-      return marked();
-    };
-    await handleRequest(new Request(`${SITE}/api/youtube/search?q=a`), {}, { fetchImpl });
-    await handleRequest(new Request(`${SITE}/api/youtube/search?q=b`), {}, { fetchImpl });
-    assert.equal(vercelHits, 1, 'Vercel solo se prueba una vez mientras se le recuerda caído');
-    assert.deepEqual(order, [WEB_ORIGIN, NETLIFY_ORIGIN, NETLIFY_ORIGIN]);
-  });
-
-  test('fallback a YT Music cuando AMBOS upstreams caídos (ADR-0038 ampliado 2026-11-24): /search sirve desde el Worker', async () => {
+  test('fallback a YT Music cuando el upstream de Netlify cae (ADR-0038 ampliado 2026-11-24): /search sirve desde el Worker', async () => {
     const { resetMusicCredsCache } = await import('../../frontend/web/server/youtube-music.js');
     resetMusicCredsCache();
-    // Replica el caso real del 2026-11-24: Vercel pausado (402) + Netlify con cupo mensual agotado (usage_exceeded,
-    // un 429 sin la cabecera-marca). El Worker tiene que caer a searchYoutubeMusic directamente y servir el /search.
+    // Variante del caso real del 2026-11-24 adaptada a 2026-12-14 (Vercel retirado, solo Netlify como upstream):
+    // Netlify con cupo mensual agotado (usage_exceeded, un 429 sin la cabecera-marca). El Worker tiene que caer a
+    // searchYoutubeMusic directamente y servir el /search.
     const fetchImpl = async (url) => {
       const u = new URL(url);
-      if (u.origin === WEB_ORIGIN) return new Response('', { status: 402 });
       if (u.origin === NETLIFY_ORIGIN) return new Response('{"error":"usage_exceeded"}', { status: 429 });
       // YouTube Music home (devuelve el HTML con las creds de InnerTube)
       if (u.hostname === 'music.youtube.com' && u.pathname === '/') {
@@ -802,8 +761,8 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Vercel/Netlify con failover
     </body></html>`;
     const fetchImpl = async (url) => {
       const u = new URL(String(url));
-      // Vercel/Netlify caídos.
-      if (u.hostname === 'reminiscencia.vercel.app' || u.hostname === 'reminiscencia.netlify.app') {
+      // Netlify caído (único upstream desde 2026-12-14).
+      if (u.hostname === 'reminiscencia.netlify.app') {
         return new Response('', { status: 402 });
       }
       if (u.hostname === 'www.youtube.com' && u.pathname === '/playlist') {
@@ -833,7 +792,7 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Vercel/Netlify con failover
     // título con oEmbed de YouTube (público, sin API key).
     const fetchImpl = async (url) => {
       const u = new URL(String(url));
-      if (u.hostname === 'reminiscencia.vercel.app' || u.hostname === 'reminiscencia.netlify.app') {
+      if (u.hostname === 'reminiscencia.netlify.app') {
         return new Response('', { status: 402 });
       }
       if (u.hostname === 'www.youtube.com' && u.pathname === '/oembed') {

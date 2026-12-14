@@ -63,15 +63,17 @@ export const SERVICE = 'reminiscencia-api';
 export const API_HEADER = 'X-Reminiscencia-Api';
 /** La web en Cloudflare (ADR-0034): el mismo origen que el Worker en su dominio propio. */
 export const SITE_ORIGIN = 'https://reminiscencia.cometia.es';
-/** La web en Vercel (se conserva: vuelve a funcionar cuando Vercel la desbloquee). */
+/** La web en Vercel: desde 2026-12-14 solo redirige 301 a cometia.es (commit 1582535). Se conserva como origen
+ *  admitido por seguridad (CORS) en caso de peticiones residuales, pero YA NO es un upstream de YouTube. */
 export const WEB_ORIGIN = 'https://reminiscencia.vercel.app';
-/** La copia de la web en Netlify (ADR-0037), respaldo de las funciones de YouTube mientras Vercel está bloqueado. */
+/** La copia de la web en Netlify (ADR-0037), único upstream de las funciones de YouTube. */
 export const NETLIFY_ORIGIN = 'https://reminiscencia.netlify.app';
-/** Reenvío de /api/youtube/search y /playlist (las que usan yt-dlp): se prueban en este orden y se usa la primera que
- *  responda con la cabecera-marca (ADR-0038). Vercel va primero para que, cuando se desbloquee (2026-12-07), vuelva a
- *  usarse sola; Netlify es el respaldo mientras tanto. Se cambia con la variable YOUTUBE_UPSTREAMS de wrangler.toml. */
-export const DEFAULT_YOUTUBE_UPSTREAMS = Object.freeze([WEB_ORIGIN, NETLIFY_ORIGIN]);
-/** Compatibilidad: el primer upstream por defecto (antes era la única constante de reenvío). */
+/** Reenvío de /api/youtube/search y /playlist (las que usan yt-dlp): el Worker reenvía a Netlify como único upstream
+ *  (ADR-0038; Vercel se retiró el 2026-12-14 porque ahora redirige a cometia.es y crearía un bucle). Si Netlify cae,
+ *  el Worker tiene fallback propio por scraping en server/youtube-scrape.js. Se cambia con la variable
+ *  YOUTUBE_UPSTREAMS de wrangler.toml. */
+export const DEFAULT_YOUTUBE_UPSTREAMS = Object.freeze([NETLIFY_ORIGIN]);
+/** Compatibilidad: el primer (y único) upstream por defecto (antes era la única constante de reenvío). */
 export const YOUTUBE_UPSTREAM = DEFAULT_YOUTUBE_UPSTREAMS[0];
 const YOUTUBE_PREFIX = '/api/youtube/';
 /** convert/status/download son proxies fetch puros (sin child_process): el Worker los ejecuta él mismo (ADR-0038), así

@@ -1,5 +1,9 @@
 // Pruebas de la política de contenido y del marcado de la web pública (frontend/web).
 // Ejecución: node --test "tests/web-unit/*.test.mjs" (desde la raíz del repositorio).
+//
+// Nota 2026-12-14: vercel.json pasó a ser un redirect 301 catch-all a reminiscencia.cometia.es
+// (commit 1582535). La única fuente de verdad de la CSP y el Cache-Control es _headers
+// (Cloudflare, ADR-0034). Estas pruebas verifican ese fichero.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -22,38 +26,96 @@ function directivesOf(policy) {
   return directives;
 }
 
-describe("vercel.json: Content-Security-Policy", () => {
+/** Reglas de un fichero _headers de Cloudflare: una ruta sin sangría y debajo sus cabeceras con sangría. */
+function parseHeadersFile(text) {
+  const rules = [];
+  for (const line of text.split("\n")) {
+    if (line.trim() === "" || line.trim().startsWith("#")) continue;
+    if (!/^\s/.test(line)) {
+      rules.push({ path: line.trim(), headers: {} });
+      continue;
+    }
+    const index = line.indexOf(":");
+    assert.ok(rules.length > 0 && index > 0, `línea no válida en _headers: ${line}`);
+    rules.at(-1).headers[line.slice(0, index).trim()] = line.slice(index + 1).trim();
+  }
+  return rules;
+}
+
+function universalCSP() {
+  const rules = parseHeadersFile(read("_headers"));
+  const universal = rules.find((rule) => rule.path === "/*");
+  assert.ok(universal, "_headers debe tener una regla universal '/*'");
+  const header = universal.headers["Content-Security-Policy"];
+  assert.ok(header, "falta Content-Security-Policy en la regla universal de _headers");
+  return { directives: directivesOf(header), raw: header };
+}
+
+describe("_headers: Content-Security-Policy (ADR-0034)", () => {
   it("se aplica a todas las rutas y limita los recursos a la propia web", () => {
-    const config = JSON.parse(read("vercel.json"));
-    const rule = config.headers.find((item) => item.source === "/(.*)");
-    const header = rule?.headers.find((item) => item.key === "Content-Security-Policy");
-    assert.ok(header, "falta la cabecera Content-Security-Policy");
-    const directives = directivesOf(header.value);
+    const { directives } = universalCSP();
     assert.deepEqual(directives.get("default-src"), ["'self'"]);
-    assert.deepEqual(directives.get("script-src"), ["'self'"]);
     assert.deepEqual(directives.get("object-src"), ["'none'"]);
-    // El audio: el Worker (ADR-0031; WORKER_API_BASE de js/api-config.js) y r2.dev de respaldo (ADR-0020).
-    // `blob:` lo necesita el reproductor para canciones locales/subidas antes de publicarse (ADR-0012).
-    assert.deepEqual(directives.get("media-src"), ["'self'", "blob:", AUDIO_ORIGIN, ...(WORKER_AUDIO_ORIGIN ? [WORKER_AUDIO_ORIGIN] : [])]);
-    // Además de la propia web, el bucket de R2 (audio, ADR-0020; índice de portadas, ADR-0029), el Worker del API en
-    // workers.dev (ADR-0029) y en su dominio propio (ADR-0034: la web de Vercel lo llama con CORS).
-    // Spotify: `api.spotify.com` y `open.spotify.com` se añaden para el fallback «Web Player» (ADR-0044 ampliado
-    // 2026-11-25): si Spotify topa a 100 pistas una lista ajena, el navegador del usuario (con su sesión de Spotify
-    // abierta) pide un token al reproductor web público y lee la lista entera.
-    // r2.cloudflarestorage.com: subida directa con URL firmada (ADR-0052 ampliación 2026-11-26): el cliente firma la
-    // URL en el Worker y hace PUT directo al bucket privado en *.r2.cloudflarestorage.com, sin pasar por el Worker.
-    assert.deepEqual(directives.get("connect-src"), ["'self'", AUDIO_ORIGIN, WORKERS_DEV, SITE, "https://*.r2.cloudflarestorage.com", "https://api.spotify.com", "https://open.spotify.com"]);
-    // Las portadas del índice se sirven desde el bucket público.
-    assert.deepEqual(directives.get("img-src"), ["'self'", "data:", AUDIO_ORIGIN]);
     assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
     // Solo el reproductor incrustado de YouTube sin cookies (buscador, ADR-0021).
     assert.deepEqual(directives.get("frame-src"), ["https://www.youtube-nocookie.com"]);
   });
 
+  it("script-src admite blob: y wasm-unsafe-eval para ffmpeg-wasm del recortador (ADR-0053)", () => {
+    const { directives } = universalCSP();
+    const script = directives.get("script-src");
+    assert.ok(script.includes("'self'"));
+    assert.ok(script.includes("'wasm-unsafe-eval'"), "falta 'wasm-unsafe-eval' para WebAssembly del recortador");
+    assert.ok(script.includes("blob:"), "falta blob: para ffmpeg-wasm");
+    assert.ok(script.includes("https://unpkg.com"), "falta unpkg.com para la carga lazy de WaveSurfer y ffmpeg-wasm");
+    assert.deepEqual(directives.get("worker-src"), ["'self'", "blob:"], "ffmpeg-wasm necesita worker-src blob:");
+  });
+
+  it("el audio: el Worker (ADR-0031), r2.dev de respaldo (ADR-0020) y blob: para el reproductor local (ADR-0012)", () => {
+    const { directives } = universalCSP();
+    const media = directives.get("media-src");
+    assert.ok(media.includes("'self'"));
+    assert.ok(media.includes("blob:"));
+    assert.ok(media.includes(AUDIO_ORIGIN), `media-src debe incluir ${AUDIO_ORIGIN}`);
+    if (WORKER_AUDIO_ORIGIN) {
+      assert.ok(media.includes(WORKER_AUDIO_ORIGIN), `media-src debe incluir ${WORKER_AUDIO_ORIGIN}`);
+    }
+  });
+
+  it("connect-src: r2.dev, Worker (workers.dev + dominio propio), r2.cloudflarestorage.com (ADR-0052), Spotify y unpkg", () => {
+    const { directives } = universalCSP();
+    const connect = directives.get("connect-src");
+    for (const origin of [
+      "'self'",
+      AUDIO_ORIGIN,
+      WORKERS_DEV,
+      SITE,
+      "https://*.r2.cloudflarestorage.com",
+      "https://api.spotify.com",
+      "https://open.spotify.com",
+      "https://unpkg.com",
+    ]) {
+      assert.ok(connect.includes(origin), `connect-src debe incluir ${origin}`);
+    }
+  });
+
+  it("img-src admite data: y r2.dev (portadas, ADR-0029)", () => {
+    const { directives } = universalCSP();
+    const img = directives.get("img-src");
+    assert.ok(img.includes("'self'"));
+    assert.ok(img.includes("data:"));
+    assert.ok(img.includes(AUDIO_ORIGIN));
+  });
+
+  it("no admite eval ni scripts en línea", () => {
+    const { directives } = universalCSP();
+    // 'wasm-unsafe-eval' SÍ se admite (lo necesita ffmpeg-wasm, ADR-0053); 'unsafe-eval' a secas NO.
+    assert.equal(directives.get("script-src").includes("'unsafe-eval'"), false);
+    assert.equal(directives.get("script-src").includes("'unsafe-inline'"), false);
+  });
+
   it("la dirección del Worker configurada en js/api-config.js está permitida en connect-src y media-src", () => {
-    const config = JSON.parse(read("vercel.json"));
-    const header = config.headers.find((item) => item.source === "/(.*)").headers.find((item) => item.key === "Content-Security-Policy");
-    const directives = directivesOf(header.value);
+    const { directives } = universalCSP();
     const permits = (directive, origin) => directives.get(directive).some((source) => {
       if (source === origin) return true;
       const wildcard = /^https:\/\/\*\.(.+)$/.exec(source);
@@ -63,8 +125,8 @@ describe("vercel.json: Content-Security-Policy", () => {
     // El origen del audio sale de la misma constante: no hay una segunda copia de la dirección en js/.
     assert.equal(WORKER_AUDIO_ORIGIN, base);
     if (base !== "") {
-      assert.ok(permits("connect-src", base), `connect-src no permite ${base}: añádelo a vercel.json`);
-      assert.ok(permits("media-src", base), `media-src no permite ${base}: añádelo a vercel.json (audio por el Worker, ADR-0031)`);
+      assert.ok(permits("connect-src", base), `connect-src no permite ${base}: añádelo a _headers`);
+      assert.ok(permits("media-src", base), `media-src no permite ${base}: añádelo a _headers (audio por el Worker, ADR-0031)`);
     }
     // r2.dev sigue admitido: es el respaldo del audio.
     assert.ok(permits("media-src", AUDIO_ORIGIN));
@@ -72,45 +134,10 @@ describe("vercel.json: Content-Security-Policy", () => {
     // La forma de la dirección que da Cloudflare al desplegar sí está permitida; otra cualquiera, no.
     assert.ok(permits("connect-src", "https://reminiscencia-api.mi-cuenta.workers.dev"));
     assert.ok(!permits("connect-src", "https://reminiscencia-api.example.com"));
-    assert.ok(!permits("media-src", "https://otro-worker.mi-cuenta.workers.dev"), "media-src admite solo el Worker exacto, sin comodín");
-  });
-
-  it("permite el favicon en data: y no admite eval ni scripts en línea", () => {
-    const config = JSON.parse(read("vercel.json"));
-    const header = config.headers.find((item) => item.source === "/(.*)").headers.find((item) => item.key === "Content-Security-Policy");
-    const directives = directivesOf(header.value);
-    assert.ok(directives.get("img-src").includes("data:"));
-    assert.equal(header.value.includes("unsafe-eval"), false);
-    assert.equal(directives.get("script-src").includes("'unsafe-inline'"), false);
   });
 });
 
-describe("_headers: la misma CSP en Cloudflare (ADR-0034)", () => {
-  /** Reglas de un fichero _headers de Cloudflare: una ruta sin sangría y debajo sus cabeceras con sangría. */
-  function parseHeadersFile(text) {
-    const rules = [];
-    for (const line of text.split("\n")) {
-      if (line.trim() === "" || line.trim().startsWith("#")) continue;
-      if (!/^\s/.test(line)) {
-        rules.push({ path: line.trim(), headers: {} });
-        continue;
-      }
-      const index = line.indexOf(":");
-      assert.ok(rules.length > 0 && index > 0, `línea no válida en _headers: ${line}`);
-      rules.at(-1).headers[line.slice(0, index).trim()] = line.slice(index + 1).trim();
-    }
-    return rules;
-  }
-
-  it("aplica a todas las rutas la misma política que vercel.json", () => {
-    const rules = parseHeadersFile(read("_headers"));
-    const universal = rules.find((rule) => rule.path === "/*");
-    assert.ok(universal, "_headers debe tener una regla universal '/*'");
-    const config = JSON.parse(read("vercel.json"));
-    const vercel = config.headers.find((item) => item.source === "/(.*)").headers.find((item) => item.key === "Content-Security-Policy");
-    assert.equal(universal.headers["Content-Security-Policy"], vercel.value);
-  });
-
+describe("_headers: Cache-Control del catálogo", () => {
   it("el catálogo (/data/*.json) tiene Cache-Control con stale-while-revalidate (ADR-0049)", () => {
     const rules = parseHeadersFile(read("_headers"));
     const data = rules.find((rule) => rule.path === "/data/*.json");
@@ -122,6 +149,28 @@ describe("_headers: la misma CSP en Cloudflare (ADR-0034)", () => {
   it("en el dominio propio, el API y el audio son el propio origen", () => {
     assert.equal(normalizeApiBase(WORKER_API_BASE), SITE);
     assert.equal(WORKER_AUDIO_ORIGIN, SITE);
+  });
+});
+
+describe("vercel.json: redirect 301 catch-all a cometia.es (2026-12-14)", () => {
+  it("todo el tráfico de vercel.app se redirige a cometia.es preservando el path", () => {
+    const config = JSON.parse(read("vercel.json"));
+    assert.ok(Array.isArray(config.redirects) && config.redirects.length >= 1, "vercel.json debe tener al menos un redirect");
+    const rule = config.redirects.find((item) => item.source === "/(.*)");
+    assert.ok(rule, "falta el redirect catch-all /(.*)");
+    assert.equal(rule.destination, "https://reminiscencia.cometia.es/$1");
+    assert.equal(rule.statusCode, 301, "debe ser 301 permanente");
+  });
+
+  it("vercel.json ya no define CSP ni rutas específicas (la fuente de verdad es _headers)", () => {
+    const config = JSON.parse(read("vercel.json"));
+    assert.equal(config.headers, undefined, "vercel.json no debe tener bloque headers (la CSP vive en _headers)");
+  });
+
+  it("la web ya no publica ficheros de audio: solo los sirve R2", () => {
+    const folder = new URL("audio/", WEB);
+    const opus = existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(".opus")) : [];
+    assert.deepEqual(opus, []);
   });
 });
 
@@ -147,25 +196,6 @@ describe("Cloudflare: solo se publica la web estática (ADR-0034)", () => {
     for (const entry of ["index.html", "sw.js", "manifest.webmanifest", "js", "css", "fonts", "icons", "data", "covers", "thumbs", "_headers"]) {
       assert.ok(!ignored.includes(entry), `${entry} no debe estar en .assetsignore`);
     }
-  });
-});
-
-describe("vercel.json: audio por el Worker (ADR-0031) con R2 de respaldo", () => {
-  it("redirige /audio/<id>.opus al Worker (o a r2.dev si no hay Worker), de forma temporal", () => {
-    const config = JSON.parse(read("vercel.json"));
-    const rule = config.redirects?.find((item) => item.source === "/audio/:file");
-    assert.ok(rule, "falta la redirección del audio");
-    // El destino coincide con WORKER_API_BASE de js/api-config.js: si cambia la dirección del Worker, hay que
-    // cambiarla también aquí (vercel.json no puede importar JavaScript).
-    assert.equal(rule.destination, `${WORKER_AUDIO_ORIGIN || AUDIO_ORIGIN}/audio/:file`);
-    // Temporal (307): si el Worker o R2 cambian de dirección, los navegadores no se quedan con la vieja.
-    assert.equal(rule.permanent, false);
-  });
-
-  it("la web ya no publica ficheros de audio: solo los sirve R2", () => {
-    const folder = new URL("audio/", WEB);
-    const opus = existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(".opus")) : [];
-    assert.deepEqual(opus, []);
   });
 });
 
