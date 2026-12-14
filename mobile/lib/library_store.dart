@@ -162,6 +162,9 @@ class LibraryStore implements LibrarySource {
         indexBody = await savedIndex();
       }
       final data = _parse(songsBody, foldersBody, indexBody, fromNetwork: true);
+      // ADR-0053: invalidar también el audio cacheado en el flujo antiguo (songs.json) si cambió `audio`
+      // de alguna canción (p. ej. tras un recorte). Mismo criterio que en el flujo Worker/R2.
+      await _invalidateStaleAudioFromSongs(dir, songsFile, songsBody);
       await songsFile.writeAsString(songsBody, flush: true);
       await foldersFile.writeAsString(foldersBody, flush: true);
       if (indexFresh) await indexFile.writeAsString(indexBody!, flush: true);
@@ -251,10 +254,18 @@ class LibraryStore implements LibrarySource {
     }
   }
 
-  /// Extrae un `{id → audio}` de un JSON de catálogo. Solo entradas con ambos campos string no vacíos.
+  /// Extrae un `{id → audio}` de un JSON de catálogo. Acepta tanto el formato nuevo (`{songs: [...]}`,
+  /// catalog.json del Worker) como el antiguo (`[...]`, songs.json de data/). Solo entradas con ambos
+  /// campos string no vacíos.
   Map<String, String> _audioMap(dynamic json) {
-    if (json is! Map) return const {};
-    final songs = (json['songs'] as List?) ?? const [];
+    final List<dynamic> songs;
+    if (json is Map) {
+      songs = (json['songs'] as List?) ?? const [];
+    } else if (json is List) {
+      songs = json;
+    } else {
+      return const {};
+    }
     final out = <String, String>{};
     for (final entry in songs) {
       if (entry is! Map) continue;
@@ -265,6 +276,39 @@ class LibraryStore implements LibrarySource {
       }
     }
     return out;
+  }
+
+  /// Variante de [_invalidateStaleAudio] para el flujo antiguo (data/songs.json): compara el songs.json
+  /// nuevo que estamos a punto de guardar con el guardado en disco, y borra el audio local de las
+  /// canciones cuyo campo `audio` cambió (ADR-0053: recorte en la web añade `?v=<sha256[:8]>`).
+  Future<void> _invalidateStaleAudioFromSongs(
+    Directory dir,
+    File songsFile,
+    String newSongsBody,
+  ) async {
+    if (!await songsFile.exists()) return;
+    final Map<String, String> oldAudios;
+    final Map<String, String> newAudios;
+    try {
+      oldAudios = _audioMap(jsonDecode(await songsFile.readAsString()));
+      newAudios = _audioMap(jsonDecode(newSongsBody));
+    } catch (_) {
+      return;
+    }
+    if (oldAudios.isEmpty || newAudios.isEmpty) return;
+    final audioDir = Directory('${dir.path}/audio');
+    if (!await audioDir.exists()) return;
+    for (final entry in newAudios.entries) {
+      final id = entry.key;
+      final oldAudio = oldAudios[id];
+      if (oldAudio == null || oldAudio == entry.value) continue;
+      try {
+        final f = File('${audioDir.path}/$id.opus');
+        if (await f.exists()) await f.delete();
+      } catch (_) {
+        // ignorar: la próxima reproducción usará el audio viejo del disco.
+      }
+    }
   }
 
   LibraryData _parseCatalog(String body, {required bool fromNetwork}) {

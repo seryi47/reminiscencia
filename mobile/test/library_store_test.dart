@@ -293,4 +293,56 @@ void main() {
     expect(await s1Opus.exists(), isTrue, reason: 'canción no modificada: su audio local se preserva');
     expect(await s2Opus.exists(), isFalse, reason: 'canción recortada: el audio local se invalida');
   });
+
+  // ADR-0053: el flujo antiguo (data/songs.json) también debe invalidar audio cacheado al cambiar la URL.
+  // Edge case: solo se activa cuando el Worker da 503 y se cae al fallback antiguo; cubrirlo evita que una
+  // canción recortada siga sonando desactualizada si el Worker está caído justo durante el sync.
+  test('flujo antiguo (songs.json): invalida audio cacheado cuando cambia la URL (fallback 503)', () async {
+    final root = _tempRoot(tmp);
+    // Estado anterior: songs.json con S1 intacta y S2 con URL original, audios cacheados.
+    final oldSongs = [
+      {'id': 'S1', 'title': 'Intacta', 'artist': '', 'year': null, 'tags': [], 'folder_id': null,
+       'duration_s': 100.0, 'license': 'PD', 'audio': 'audio/S1.opus'},
+      {'id': 'S2', 'title': 'Recortada', 'artist': '', 'year': null, 'tags': [], 'folder_id': null,
+       'duration_s': 100.0, 'license': 'PD', 'audio': 'audio/S2.opus'},
+    ];
+    await File('${root.path}/songs.json').writeAsString(jsonEncode(oldSongs));
+    final audioDir = Directory('${root.path}/audio')..createSync(recursive: true);
+    final s1Opus = File('${audioDir.path}/S1.opus')..writeAsStringSync('viejo-s1');
+    final s2Opus = File('${audioDir.path}/S2.opus')..writeAsStringSync('viejo-s2');
+
+    // Worker da 503 → cae al flujo antiguo. Nuevo songs.json con S2 recortada.
+    final newSongs = [
+      {'id': 'S1', 'title': 'Intacta', 'artist': '', 'year': null, 'tags': [], 'folder_id': null,
+       'duration_s': 100.0, 'license': 'PD', 'audio': 'audio/S1.opus'},
+      {'id': 'S2', 'title': 'Recortada', 'artist': '', 'year': null, 'tags': [], 'folder_id': null,
+       'duration_s': 85.0, 'license': 'PD', 'audio': 'audio/S2.opus?v=abc12345'},
+    ];
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/api/catalogo/latest') {
+        return http.Response(jsonEncode({'ok': false}), 503);
+      }
+      if (path.endsWith('/data/songs.json')) {
+        return http.Response(jsonEncode(newSongs), 200);
+      }
+      if (path.endsWith('/data/folders.json')) {
+        return http.Response('[]', 200);
+      }
+      return http.Response('no', 404);
+    });
+    final store = LibraryStore(
+      root: () async => root,
+      client: client,
+      catalogClient: WorkerCatalogClient(
+        auth: SharedPreferencesAuthStore(),
+        client: client,
+        routes: _fakeRoutes,
+      ),
+    );
+    await store.load();
+
+    expect(await s1Opus.exists(), isTrue, reason: 'S1 sin cambio: se preserva');
+    expect(await s2Opus.exists(), isFalse, reason: 'S2 recortada (URL cambió): se invalida también en el flujo antiguo');
+  });
 }
