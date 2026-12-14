@@ -1,5 +1,7 @@
 # ADR-0007: Catálogo en el repositorio y flujo de trabajo desde Vercel
 
+> **Nota de actualización (2026-12-14).** Vercel fue retirado como hosting activo: `reminiscencia.vercel.app` ahora redirige 301 permanente a `reminiscencia.cometia.es` (commit `1582535`). Las funciones de Vercel (`api/editar`, `api/subir`, `api/youtube/*`) ya no se despliegan: todas las ejecuta el Worker en `reminiscencia.cometia.es`. Netlify es el único upstream restante para `/api/youtube/search` y `/api/youtube/playlist`, con fallback propio del Worker por scraping. Las menciones a Vercel en este ADR deben leerse como contexto histórico.
+
 - Estado: aceptada. Los puntos 4 y 5 están superados por ADR-0008; su texto se conserva como historial.
 - Fecha: 2026-10-31
 - Sustituye: la base de datos SQLite local como fuente de verdad (ADR-0001 para la base de datos local queda para desarrollo sin Vercel)

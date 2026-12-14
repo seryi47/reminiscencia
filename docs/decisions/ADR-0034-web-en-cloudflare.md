@@ -1,5 +1,7 @@
 # ADR-0034: La web en Cloudflare, con el Worker, en reminiscencia.cometia.es
 
+> **Nota de actualización (2026-12-14).** Vercel fue retirado como hosting activo: `reminiscencia.vercel.app` ahora redirige 301 permanente a `reminiscencia.cometia.es` (commit `1582535`). Las funciones de Vercel (`api/editar`, `api/subir`, `api/youtube/*`) ya no se despliegan: todas las ejecuta el Worker en `reminiscencia.cometia.es`. Netlify es el único upstream restante para `/api/youtube/search` y `/api/youtube/playlist`, con fallback propio del Worker por scraping. Las menciones a Vercel en este ADR deben leerse como contexto histórico.
+
 - Estado: aceptada (2026-11-08) y desplegada (2026-11-09): fusionada en `main`, primer `wrangler deploy` hecho y Cloudflare Workers Builds desplegando con cada push a `main` (ver «Despliegue»).
 - Fecha: 2026-11-08
 - Modifica: [ADR-0007](ADR-0007-catalogo-y-flujo-desde-vercel.md) (la web estática deja de servirse solo desde Vercel), [ADR-0029](ADR-0029-worker-cloudflare-y-portadas.md) (el Worker sirve también la web y tiene dominio propio) y [ADR-0031](ADR-0031-audio-por-el-worker.md) (en el dominio propio el audio es del mismo origen; la redirección de `vercel.json` va al dominio propio).

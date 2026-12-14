@@ -1,5 +1,7 @@
 # ADR-0013: Audio subido desde el teléfono, solo en la APK
 
+> **Nota de actualización (2026-12-14).** Vercel fue retirado como hosting activo: `reminiscencia.vercel.app` ahora redirige 301 permanente a `reminiscencia.cometia.es` (commit `1582535`). Las funciones de Vercel (`api/editar`, `api/subir`, `api/youtube/*`) ya no se despliegan: todas las ejecuta el Worker en `reminiscencia.cometia.es`. Netlify es el único upstream restante para `/api/youtube/search` y `/api/youtube/playlist`, con fallback propio del Worker por scraping. Las menciones a Vercel en este ADR deben leerse como contexto histórico.
+
 - Estado: aceptada; la subida de canciones nuevas solo en el teléfono queda sustituida por [ADR-0017](ADR-0017-subida-directa-github-web-publica.md) el 2026-11-03 (ver la nota de estado)
 - Fecha: 2026-11-02
 - Relaciona: ADR-0012 (misma decisión en la web; este ADR la extiende a la APK y cambia su línea «no se tocan ... la APK»), ADR-0004 (app Android), ADR-0007 (catálogo desde la web) y ADR-0009 (datos locales del cuidador).

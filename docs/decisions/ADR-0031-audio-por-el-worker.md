@@ -1,5 +1,7 @@
 # ADR-0031: Audio público por el Worker, con r2.dev de respaldo
 
+> **Nota de actualización (2026-12-14).** Vercel fue retirado como hosting activo: `reminiscencia.vercel.app` ahora redirige 301 permanente a `reminiscencia.cometia.es` (commit `1582535`). Las funciones de Vercel (`api/editar`, `api/subir`, `api/youtube/*`) ya no se despliegan: todas las ejecuta el Worker en `reminiscencia.cometia.es`. Netlify es el único upstream restante para `/api/youtube/search` y `/api/youtube/playlist`, con fallback propio del Worker por scraping. Las menciones a Vercel en este ADR deben leerse como contexto histórico.
+
 - Estado: aceptada (2026-11-06), en la rama `feature/audio-por-worker`. **Sin desplegar**: hay que desplegar primero el Worker y después la web (ver «Despliegue»).
 - Fecha: 2026-11-06
 - Modifica: [ADR-0020](ADR-0020-audio-en-r2.md), fase 3 (el audio ya no se pide primero a `r2.dev` ni la redirección de `vercel.json` va al bucket).

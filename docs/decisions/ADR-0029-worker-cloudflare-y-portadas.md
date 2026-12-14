@@ -1,5 +1,7 @@
 # ADR-0029: Worker de Cloudflare para el API y portadas al instante en R2
 
+> **Nota de actualización (2026-12-14).** Vercel fue retirado como hosting activo: `reminiscencia.vercel.app` ahora redirige 301 permanente a `reminiscencia.cometia.es` (commit `1582535`). Las funciones de Vercel (`api/editar`, `api/subir`, `api/youtube/*`) ya no se despliegan: todas las ejecuta el Worker en `reminiscencia.cometia.es`. Netlify es el único upstream restante para `/api/youtube/search` y `/api/youtube/playlist`, con fallback propio del Worker por scraping. Las menciones a Vercel en este ADR deben leerse como contexto histórico.
+
 - Estado: aceptada (2026-11-06), en la rama `feature/worker-portadas`. **Sin desplegar**: el Worker no existe todavía en Cloudflare y la constante de su dirección está vacía, así que la web y la APK siguen usando Vercel como hasta ahora.
 - Fecha: 2026-11-06
 - Amplía: [ADR-0017](ADR-0017-subida-directa-github-web-publica.md) y [ADR-0024](ADR-0024-audio-privado-en-r2.md) (`/api/subir`, ahora también en un Worker), [ADR-0022](ADR-0022-editar-sin-github.md) (`/api/editar`, también en el Worker) y [ADR-0027](ADR-0027-ediciones-pendientes.md) (portadas confirmadas por el índice).
