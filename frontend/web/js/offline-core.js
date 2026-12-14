@@ -85,6 +85,7 @@ export const SHELL_ASSETS = Object.freeze([
   '/manifest.webmanifest',
   '/css/tokens.css',
   '/css/app.css',
+  '/css/audio-editor.css',
   '/fonts/figtree-400.woff2',
   '/fonts/figtree-600.woff2',
   '/fonts/figtree-700.woff2',

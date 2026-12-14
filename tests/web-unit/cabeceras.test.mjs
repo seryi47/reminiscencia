@@ -84,11 +84,12 @@ describe("_headers: Content-Security-Policy (ADR-0034)", () => {
     }
   });
 
-  it("connect-src: r2.dev, Worker (workers.dev + dominio propio), r2.cloudflarestorage.com (ADR-0052), Spotify, unpkg y Cloudflare Analytics", () => {
+  it("connect-src: r2.dev, Worker (workers.dev + dominio propio), r2.cloudflarestorage.com (ADR-0052), Spotify, unpkg, Cloudflare Analytics y blob: (recortador ADR-0053)", () => {
     const { directives } = universalCSP();
     const connect = directives.get("connect-src");
     for (const origin of [
       "'self'",
+      "blob:", // ADR-0053: WaveSurfer carga el audio desde una Blob URL vía fetch(); sin blob: la carga falla con CSP.
       AUDIO_ORIGIN,
       WORKERS_DEV,
       SITE,

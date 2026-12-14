@@ -1,0 +1,342 @@
+/* Recortador de audio (ADR-0053). Usa los tokens de tokens.css para coherencia con el resto de la web
+   (DESIGN §2, estética Spotify). El modal vive dentro de <dialog class="dialog audio-editor">: hereda
+   el chasis de .dialog (ancho, backdrop, radio) y encima pinta las piezas propias del editor. */
+
+.audio-editor {
+  width: min(720px, calc(100vw - 32px));
+  max-height: 90vh;
+  max-height: 90dvh;
+  padding: 0;
+  background: var(--surface);
+  color: var(--text);
+  border: none;
+  border-radius: calc(var(--radius) * 2);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+}
+
+.audio-editor::backdrop {
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.audio-editor[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Cabecera */
+.ae-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 24px 12px;
+}
+
+.ae-title-wrap { min-width: 0; }
+
+.ae-eyebrow {
+  margin: 0 0 4px;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+}
+
+.ae-title {
+  margin: 0;
+  font-size: var(--text-l);
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ae-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  background: var(--tile);
+  color: var(--text);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+
+.ae-icon-btn:hover { background: var(--tile-hover); }
+.ae-icon-btn:active { transform: scale(0.95); }
+.ae-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Info */
+.ae-info {
+  margin: 0;
+  padding: 0 24px 16px;
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: 1.45;
+}
+
+/* Waveform */
+.ae-waveform {
+  margin: 0 24px;
+  padding: 16px;
+  min-height: 160px;
+  background: var(--elevated);
+  border-radius: var(--radius);
+  position: relative;
+}
+
+/* Toolbar */
+.ae-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 24px 4px;
+}
+
+.ae-duration {
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.ae-duration-label {
+  font-size: var(--text-xs);
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+}
+
+.ae-duration-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.ae-duration-value {
+  font-size: var(--text-m);
+  color: var(--text);
+}
+
+.ae-duration-value.ae-duration-new {
+  color: var(--accent);
+}
+
+.ae-duration-value.ae-duration-new.ae-duration-dim {
+  color: var(--text-2);
+}
+
+.ae-arrow {
+  color: var(--text-2);
+  font-weight: 700;
+}
+
+/* Hint y lista de regiones */
+.ae-hint {
+  margin: 12px 24px 8px;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.ae-regions-list {
+  list-style: none;
+  margin: 0 24px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.ae-regions-empty {
+  color: var(--text-2);
+  font-size: var(--text-s);
+  font-style: italic;
+  padding: 8px 12px;
+  background: var(--elevated);
+  border-radius: var(--radius-small);
+}
+
+.ae-region {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--card);
+  border-radius: var(--radius-small);
+  border: 1px solid rgba(233, 20, 41, 0.35);
+}
+
+.ae-region-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.ae-region-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ae-region-length {
+  color: var(--text-2);
+  font-size: var(--text-s);
+  font-variant-numeric: tabular-nums;
+}
+
+.ae-region-remove {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 50%;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ae-region-remove:hover {
+  background: var(--row-hover);
+  color: var(--danger);
+}
+
+.ae-region-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Botones */
+.ae-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border: none;
+  border-radius: 999px;
+  background: var(--highlight);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--text-s);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+
+.ae-btn:hover { background: var(--card-hover); }
+.ae-btn:active { transform: scale(0.98); }
+.ae-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+.ae-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.ae-btn-icon svg { flex-shrink: 0; }
+
+.ae-btn-ghost {
+  background: transparent;
+  color: var(--text-2);
+}
+
+.ae-btn-ghost:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.ae-btn-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 12px 24px;
+}
+
+.ae-btn-primary:hover { background: var(--accent-hover); }
+
+.ae-btn-label {
+  font-weight: 700;
+}
+
+/* Barra de progreso */
+.ae-progress {
+  margin: 12px 24px 0;
+  height: 6px;
+  background: var(--slider-track);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.ae-progress[hidden] { display: none; }
+
+.ae-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent) 0%, var(--accent-hover) 100%);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+/* Estado */
+.ae-status {
+  margin: 10px 24px 0;
+  min-height: 1.4em;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.ae-status:not(:empty) {
+  padding: 8px 12px;
+  background: var(--elevated);
+  border-radius: var(--radius-small);
+  color: var(--text);
+}
+
+/* Acciones del pie */
+.ae-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 20px 24px 24px;
+  margin-top: auto;
+}
+
+/* Responsive */
+@media (max-width: 767px) {
+  .audio-editor {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 100vh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .ae-header { padding: 16px 16px 10px; }
+  .ae-info, .ae-hint, .ae-status { margin-left: 16px; margin-right: 16px; }
+  .ae-waveform { margin: 0 16px; padding: 12px; min-height: 140px; }
+  .ae-toolbar { padding: 12px 16px 4px; }
+  .ae-regions-list { margin: 0 16px; }
+  .ae-progress { margin: 10px 16px 0; }
+  .ae-actions { padding: 16px; }
+  .ae-duration { margin-left: 0; width: 100%; align-items: flex-start; }
+  .ae-title { font-size: var(--text-m); white-space: normal; }
+}
