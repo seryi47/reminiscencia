@@ -1067,21 +1067,26 @@ class UploadTracker extends ChangeNotifier {
       _changed();
       onPublished?.call(entry);
       await _persist();
-    } on BuzonDuplicateException catch (error) {
-      entry
-        ..stage = UploadStage.failed
-        ..error = failureReason(error.message);
+    } on BuzonDuplicateException catch (_) {
+      // 2026-12-14: antes se marcaba como failed, pero un sha256 duplicado significa que la canción YA está en
+      // el catálogo (no es un fallo). Alinear con el web (app.js:1486) y marcar como published. El audio local
+      // se limpia igual porque la canción pública ya existe.
+      entry.stage = UploadStage.published;
       _changed();
+      onPublished?.call(entry);
       await _persist();
     } catch (error) {
-      debugPrint('buzón: publicación por Worker falló, cayendo a polling: $error');
-      _inBackground(() async {
-        final baseline = await _fetchBaseline();
-        entry.baseline = baseline;
-        _ensurePolling();
-        await _persist();
-      }());
-      _ensurePolling();
+      // 2026-12-14: antes caía silenciosamente al polling. Resultado: entradas R2 huérfanas sin publicar al
+      // catálogo (caso del import de playlist YouTube que creó 191 entradas sin publicar hoy). Ahora
+      // marcamos la entry como failed con error real para que el user pueda pulsar "Reintentar" desde la UI,
+      // que vuelve a llamar al publish (tras arreglar el server-side del folder auto-create, los reintentos
+      // ahora sí pasan).
+      debugPrint('buzón: publicación por Worker falló: $error');
+      entry
+        ..stage = UploadStage.failed
+        ..error = failureReason(error.toString());
+      _changed();
+      await _persist();
     }
   }
 

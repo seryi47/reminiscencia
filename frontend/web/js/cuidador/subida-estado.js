@@ -668,11 +668,41 @@ export function createUploadTracker(deps = {}) {
       // Encolamos la publicación en FIFO: solo 1 en vuelo, con espaciado publishSpacingMs.
       publishChain = publishChain
         .then(async () => {
-          try {
-            await publishToCatalog(publishPayload);
-          } catch (error) {
-            // No propagamos: si falla, el polling detectará la canción cuando aparezca o la marcará SLOW.
-            console.warn('Reminiscencia: no se ha podido publicar al catálogo tras subir.', error);
+          // 2026-12-14: antes se tragaba cualquier error del publish silenciosamente. Resultado: 191 entradas
+          // huérfanas en R2 privado (sin publicar al catálogo) tras el bug "folder_id = PLINZpJvQaDXA" del import
+          // de playlist YouTube. Ahora clasificamos:
+          //   - 409 duplicado: silencio OK (el app.js/APK capa superior ya lo mapea a success).
+          //   - 423/503/network: reintentos con backoff.
+          //   - resto: fail explícito → tracker marca la entrada ERROR/retryable y el audio en R2 no queda
+          //     indefinidamente huérfano. El user puede pulsar "Reintentar" desde la UI.
+          const transientStatuses = new Set([423, 503, 504, 429]);
+          const maxAttempts = 3;
+          let lastError;
+          for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+            try {
+              await publishToCatalog(publishPayload);
+              lastError = null;
+              break;
+            } catch (error) {
+              lastError = error;
+              const status = error?.status ?? error?.response?.status;
+              if (status === 409 || error?.name === 'BuzonDuplicateError') {
+                // Duplicado sha256: la canción ya está publicada, nada que reintentar.
+                lastError = null;
+                break;
+              }
+              const isTransient = transientStatuses.has(status) || !status; // sin status = error de red
+              if (!isTransient || attempt === maxAttempts) break;
+              // Backoff exponencial: 1s, 2s, 4s.
+              await new Promise((resolve) => setTimer(resolve, Math.min(4000, 1000 * (2 ** (attempt - 1)))));
+            }
+          }
+          if (lastError) {
+            console.warn('Reminiscencia: no se ha podido publicar al catálogo tras subir.', lastError);
+            // Despacha fail al entry para que el tracker lo marque como ERROR retryable (visible en UI + persistido).
+            // El audio en R2 privado queda esperando; al reintentar desde UI el cliente vuelve a llamar al publish.
+            const message = lastError?.message || 'No se ha podido publicar en el catálogo.';
+            dispatch(entry, { type: 'error', message, retryable: true });
           }
           if (publishSpacingMs > 0) {
             await new Promise((resolve) => setTimer(resolve, publishSpacingMs));
