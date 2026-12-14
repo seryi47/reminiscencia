@@ -64,7 +64,9 @@ const restoreSong1 = () => overrides.set(SONG_1_PATH, { file: TEST_AUDIO_FILE, t
 const stallSong1 = () => overrides.set(SONG_1_PATH, { file: TEST_AUDIO_FILE, type: AUDIO_TYPE, stallAfterBytes: HALF_SONG_BYTES });
 
 describe("red colgada a media canción", () => {
-  prueba("reintenta una vez desde el mismo punto y después avisa y pasa a la siguiente", async () => {
+  // Nota 2026-12-14: el watchdog admite hasta STALL_MAX_RETRIES (=2 en player.js) reintentos desde 2026-11-24
+  // (incidencia de parones reportada). Antes era 1 reintento; este test se adapta a la cifra real.
+  prueba("reintenta hasta STALL_MAX_RETRIES veces desde el mismo punto y después avisa y pasa a la siguiente", async () => {
     stallSong1();
     try {
       await withPage(browser, VIEWPORTS.escritorio, async (page) => {
@@ -79,9 +81,10 @@ describe("red colgada a media canción", () => {
         const waited = Date.now() - started;
         const events = await audioEvents(page);
         const loads = events.filter((event) => event.type === "loadstart" && event.src === `${SONG_1}.opus`);
-        assert.equal(loads.length, 2, `la canción se carga y se vuelve a pedir una vez: ${JSON.stringify(events)}`);
+        // 1 carga inicial + STALL_MAX_RETRIES reintentos = 3 cargas totales antes del aviso.
+        assert.equal(loads.length, 3, `la canción se carga y se vuelve a pedir dos veces: ${JSON.stringify(events)}`);
         assert.ok(events.some((event) => event.src === `${SONG_1}.opus` && (event.type === "waiting" || event.type === "stalled")), "el elemento avisa de que espera datos");
-        assert.ok(waited >= 25_000, `dos plazos del vigilante antes del aviso (${waited} ms)`);
+        assert.ok(waited >= 25_000, `plazos del vigilante antes del aviso (${waited} ms)`);
         // Tras el aviso (ERROR_SKIP_MS), la siguiente suena.
         await playerTitleIs(page, "Canción de prueba 02", 15_000);
         await page.waitForFunction(() => !document.getElementById("audio").paused && document.getElementById("audio").currentTime > 0.2, { timeout: 15_000 });

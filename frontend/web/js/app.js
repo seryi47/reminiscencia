@@ -1023,6 +1023,10 @@ function renderSidebar() {
   dom.sidebar.replaceChildren(...libraryPanel(ctx, 'sidebar'), dom.uploadIndicator, dom.resize);
   const list = dom.sidebar.querySelector('.library-list');
   if (list) list.scrollTop = sidebarScroll;
+  // Bump de renderGen porque acabamos de reemplazar los .library-item del sidebar: sin esto, syncPlaying
+  // reusa el NodeList cacheado con nodos huérfanos y el álbum/lista que suena NO recibe `is-playing`
+  // (regresión detectada en los E2E «botón verde» y «aleatorio de álbum», 2026-12-14).
+  state.renderGen = (state.renderGen + 1) | 0;
   syncPlaying(true);
   if (focusKey) focusByKey(focusKey);
 }
