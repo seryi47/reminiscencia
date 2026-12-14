@@ -121,19 +121,21 @@ void main() {
       expect(routes.audioBase, '$base/');
       final none = ApiRoutes(base: '')..reportWorkerFailure();
       expect(none.audioBase, isEmpty);
-      // La web y la redirección de vercel.json usan la misma dirección para el audio.
+      // Desde 2026-12-14 vercel.json ya no define redirects específicos de `/audio/`: todo el tráfico
+      // de reminiscencia.vercel.app se redirige 301 a reminiscencia.cometia.es con un catch-all
+      // `/(.*)`, que ya cubre `/audio/<id>.opus`. La web en cometia.es sirve el audio directamente
+      // desde el Worker (mismo origen).
       final vercel =
           jsonDecode(File('../frontend/web/vercel.json').readAsStringSync())
               as Map<String, dynamic>;
-      final redirect = (vercel['redirects'] as List).cast<Map>().firstWhere(
-        (rule) => rule['source'] == '/audio/:file',
+      final catchAll = (vercel['redirects'] as List).cast<Map>().firstWhere(
+        (rule) => rule['source'] == '/(.*)',
       );
       expect(
-        redirect['destination'],
-        production.isEmpty
-            ? startsWith('https://pub-')
-            : '$production/audio/:file',
+        catchAll['destination'],
+        'https://reminiscencia.cometia.es/\$1',
       );
+      expect(catchAll['statusCode'], 301);
     },
   );
 
