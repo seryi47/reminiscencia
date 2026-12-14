@@ -41,21 +41,34 @@ export async function handleRescateRoute(path, request, env) {
 }
 
 async function handleListEntradas(env) {
-  const entries = new Map(); // uploadId -> { parts: [key, size][], manifest: key|null, totalBytes }
+  // uploadId -> { parts: [...], manifest: key|null, totalBytes, presignedFile: {key, size, filename}|null }
+  const entries = new Map();
   let cursor;
   do {
     const batch = await env.PRIVATE_BUCKET.list({ prefix: 'entrada/', cursor, limit: 1000 });
     for (const obj of batch.objects) {
-      // entrada/<uuid>/<n>.part o entrada/<uuid>/manifiesto.json
+      // Flujos aceptados:
+      //   entrada/<uuid>/manifiesto.json      (legacy /api/subir)
+      //   entrada/<uuid>/<n>.part             (legacy chunks)
+      //   entrada/<uuid>/combined.opus        (intermedio del propio rescate: se ignora aquí)
+      //   entrada/<uuid>/<filename>           (presigned PUT directo, ADR-0052; una sola pieza)
       const parts = obj.key.split('/');
       if (parts.length < 3) continue;
       const uploadId = parts[1];
       const tail = parts[2];
-      const entry = entries.get(uploadId) ?? { uploadId, parts: [], manifest: null, totalBytes: 0 };
+      const entry = entries.get(uploadId) ?? {
+        uploadId, parts: [], manifest: null, totalBytes: 0, presignedFile: null,
+      };
       if (tail === 'manifiesto.json') {
         entry.manifest = obj.key;
       } else if (/^\d+\.part$/.test(tail)) {
         entry.parts.push({ key: obj.key, size: obj.size, index: parseInt(tail, 10) });
+        entry.totalBytes += obj.size;
+      } else if (tail === 'combined.opus') {
+        // intermedio del rescate, no computa como fichero "subido por el usuario"
+      } else {
+        // flujo presigned: un único fichero con el nombre original (p.ej. "canción.opus")
+        entry.presignedFile = { key: obj.key, size: obj.size, filename: tail };
         entry.totalBytes += obj.size;
       }
       entries.set(uploadId, entry);
@@ -67,6 +80,7 @@ async function handleListEntradas(env) {
     hasManifest: Boolean(e.manifest),
     partsCount: e.parts.length,
     totalBytes: e.totalBytes,
+    presignedFilename: e.presignedFile ? e.presignedFile.filename : null,
   }));
   return jsonResponse(200, { ok: true, entries: list, total: list.length });
 }
@@ -120,22 +134,53 @@ async function sha256Hex(bytes) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Busca un fichero presigned directo bajo entrada/<uuid>/ (ignora manifiesto.json, *.part y combined.opus). */
+async function findPresignedFile(env, uploadId) {
+  const listing = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 100 });
+  for (const obj of listing.objects) {
+    const parts = obj.key.split('/');
+    if (parts.length < 3) continue;
+    const tail = parts[2];
+    if (tail === 'manifiesto.json') continue;
+    if (/^\d+\.part$/.test(tail)) continue;
+    if (tail === 'combined.opus') continue;
+    return { key: obj.key, size: obj.size, filename: tail };
+  }
+  return null;
+}
+
 async function handlePreparar(request, env) {
   if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'POST.' });
   const url = new URL(request.url);
   const uploadId = url.searchParams.get('uploadId');
   if (!uploadId) return jsonResponse(400, { ok: false, error: 'Falta uploadId.' });
+
+  let opus;
+  let title;
+
   const manifest = await readManifest(env, uploadId);
-  if (!manifest) return jsonResponse(404, { ok: false, error: `Sin manifiesto para ${uploadId}.` });
-  const partesCount = manifest.partes ?? manifest.parts;
-  if (!Number.isInteger(partesCount) || partesCount < 1) {
-    return jsonResponse(400, { ok: false, error: `Manifiesto inválido: ${JSON.stringify(manifest)}` });
+  if (manifest) {
+    const partesCount = manifest.partes ?? manifest.parts;
+    if (!Number.isInteger(partesCount) || partesCount < 1) {
+      return jsonResponse(400, { ok: false, error: `Manifiesto inválido: ${JSON.stringify(manifest)}` });
+    }
+    opus = await fusionarChunks(env, uploadId, partesCount);
+    title = (manifest.nombre ?? '').replace(/\.opus$/i, '') || uploadId;
+  } else {
+    // Flujo presigned (ADR-0052): un solo fichero directo entrada/<uuid>/<filename>.
+    const presigned = await findPresignedFile(env, uploadId);
+    if (!presigned) {
+      return jsonResponse(404, { ok: false, error: `Sin manifiesto ni fichero presigned para ${uploadId}.` });
+    }
+    const obj = await env.PRIVATE_BUCKET.get(presigned.key);
+    if (!obj) return jsonResponse(404, { ok: false, error: `No pude leer ${presigned.key}.` });
+    opus = new Uint8Array(await obj.arrayBuffer());
+    title = presigned.filename.replace(/\.(opus|ogg|oga)$/i, '') || uploadId;
   }
-  const opus = await fusionarChunks(env, uploadId, partesCount);
+
   const sha256 = await sha256Hex(opus);
   const durationS = durationOggOpus(opus);
   const sizeBytes = opus.length;
-  const title = (manifest.nombre ?? '').replace(/\.opus$/i, '') || uploadId;
   // Guardamos el opus unido en un buffer temporal dentro del propio bucket privado, para poder moverlo rápido al
   // público en `finalizar` sin volver a leer todos los chunks.
   await env.PRIVATE_BUCKET.put(`entrada/${uploadId}/combined.opus`, opus, {
