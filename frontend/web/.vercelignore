@@ -1,0 +1,7 @@
+# Vercel retirado el 2026-12-14. El deploy auto a vercel.app solo debe empaquetar el redirect
+# del propio vercel.json, sin Serverless Functions. En el plan Hobby hay un tope de 12 funciones
+# y este repo tiene muchas más, así que cada push a main hace que Vercel marque el deploy como
+# "failed" por tope (aunque el redirect manual previo sigue sirviendo). Ignorar `api/` (todas las
+# funciones) y `server/` (su código compartido) elimina el fallo y el deploy pasa.
+api/
+server/

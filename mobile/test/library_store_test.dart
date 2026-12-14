@@ -233,4 +233,64 @@ void main() {
     expect(saved.fromNetwork, isFalse);
     expect(saved.songs.single.title, 'Guardada');
   });
+
+  // ADR-0053: cuando el recortador de audio reemplaza el .opus en R2 y cambia la URL de `song.audio`
+  // (`audio/<id>.opus` → `audio/<id>.opus?v=<sha256[:8]>`), la APK debe borrar el .opus local cacheado
+  // para esa canción. Si no, el reproductor servirá el audio viejo del disco y el recorte no llegará
+  // al usuario hasta reinstalar la app.
+  test('al sincronizar un catálogo nuevo, invalida el audio cacheado de las canciones cuyo audio cambió', () async {
+    final root = _tempRoot(tmp);
+    // Catálogo anterior y audio local cacheado previamente.
+    final oldCatalog = {
+      'version': 10,
+      'folders': [],
+      'songs': [
+        {'id': 'S1', 'title': 'Intacta', 'artist': '', 'year': null, 'tags': [], 'folder_id': null,
+         'duration_s': 100.0, 'license': 'PD', 'audio': 'audio/S1.opus'},
+        {'id': 'S2', 'title': 'Recortada', 'artist': '', 'year': null, 'tags': [], 'folder_id': null,
+         'duration_s': 100.0, 'license': 'PD', 'audio': 'audio/S2.opus'},
+      ],
+    };
+    await File('${root.path}/catalog.json').writeAsString(jsonEncode(oldCatalog));
+    final audioDir = Directory('${root.path}/audio')..createSync(recursive: true);
+    final s1Opus = File('${audioDir.path}/S1.opus')..writeAsStringSync('viejo-s1');
+    final s2Opus = File('${audioDir.path}/S2.opus')..writeAsStringSync('viejo-s2');
+    expect(await s1Opus.exists(), isTrue);
+    expect(await s2Opus.exists(), isTrue);
+
+    // Catálogo nuevo: S1 no cambia, S2 tiene `?v=` nuevo (recortada).
+    final newCatalog = {
+      'version': 11,
+      'updated_at': 'x',
+      'folders': [],
+      'songs': [
+        {'id': 'S1', 'title': 'Intacta', 'artist': '', 'year': null, 'tags': [], 'folder_id': null,
+         'duration_s': 100.0, 'license': 'PD', 'audio': 'audio/S1.opus'},
+        {'id': 'S2', 'title': 'Recortada', 'artist': '', 'year': null, 'tags': [], 'folder_id': null,
+         'duration_s': 85.0, 'license': 'PD', 'audio': 'audio/S2.opus?v=abc12345'},
+      ],
+    };
+    final client = MockClient((request) async {
+      expect(request.url.path, '/api/catalogo/latest');
+      return http.Response(
+        jsonEncode(newCatalog),
+        200,
+        headers: {'content-type': 'application/json', 'etag': 'W/"v11"'},
+      );
+    });
+    final store = LibraryStore(
+      root: () async => root,
+      client: client,
+      catalogClient: WorkerCatalogClient(
+        auth: SharedPreferencesAuthStore(),
+        client: client,
+        routes: _fakeRoutes,
+      ),
+    );
+    await store.load();
+
+    // S1 intacta en disco (no ha cambiado su audio), S2 borrada (debe re-descargarse).
+    expect(await s1Opus.exists(), isTrue, reason: 'canción no modificada: su audio local se preserva');
+    expect(await s2Opus.exists(), isFalse, reason: 'canción recortada: el audio local se invalida');
+  });
 }

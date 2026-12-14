@@ -62,3 +62,4 @@ audio-library/staging/
 # Salida de la compilación de Netlify y su estado local (ADR-0037)
 netlify-dist/
 .netlify/
+.vercel

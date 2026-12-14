@@ -195,6 +195,7 @@ class LibraryStore implements LibrarySource {
       return _parseCatalog(await catalogFile.readAsString(), fromNetwork: true);
     }
     final jsonText = jsonEncode(latest.body);
+    await _invalidateStaleAudio(dir, jsonText);
     await catalogFile.writeAsString(jsonText, flush: true);
     if (latest.etag.isNotEmpty) {
       await prefs.setString(kCatalogEtagPreferenceKey, latest.etag);
@@ -209,12 +210,61 @@ class LibraryStore implements LibrarySource {
     final dir = await _dir();
     final catalogFile = File('${dir.path}/catalog.json');
     final jsonText = jsonEncode(catalog.body);
+    await _invalidateStaleAudio(dir, jsonText);
     await catalogFile.writeAsString(jsonText, flush: true);
     if (catalog.etag.isNotEmpty) {
       final prefs = await _prefsLoader();
       await prefs.setString(kCatalogEtagPreferenceKey, catalog.etag);
     }
     return _parseCatalog(jsonText, fromNetwork: true);
+  }
+
+  /// Compara el catálogo NUEVO que estamos a punto de persistir con el ANTIGUO en disco y borra el audio
+  /// cacheado de las canciones cuyo campo `audio` cambió (p. ej. tras recortar una canción por ADR-0053,
+  /// que añade `?v=<sha256[:8]>`). Las canciones cuyo `audio` no ha variado mantienen su .opus local.
+  /// Silencioso ante cualquier error de lectura/parsing: en el peor caso la APK sigue sirviendo el audio
+  /// viejo (el mismo comportamiento previo a esta función).
+  Future<void> _invalidateStaleAudio(Directory dir, String newJsonText) async {
+    final catalogFile = File('${dir.path}/catalog.json');
+    if (!await catalogFile.exists()) return;
+    final Map<String, String> oldAudios;
+    final Map<String, String> newAudios;
+    try {
+      oldAudios = _audioMap(jsonDecode(await catalogFile.readAsString()));
+      newAudios = _audioMap(jsonDecode(newJsonText));
+    } catch (_) {
+      return;
+    }
+    if (oldAudios.isEmpty || newAudios.isEmpty) return;
+    final audioDir = Directory('${dir.path}/audio');
+    if (!await audioDir.exists()) return;
+    for (final entry in newAudios.entries) {
+      final id = entry.key;
+      final oldAudio = oldAudios[id];
+      if (oldAudio == null || oldAudio == entry.value) continue;
+      try {
+        final f = File('${audioDir.path}/$id.opus');
+        if (await f.exists()) await f.delete();
+      } catch (_) {
+        // ignorar: si no se puede borrar, la próxima reproducción seguirá con el audio viejo.
+      }
+    }
+  }
+
+  /// Extrae un `{id → audio}` de un JSON de catálogo. Solo entradas con ambos campos string no vacíos.
+  Map<String, String> _audioMap(dynamic json) {
+    if (json is! Map) return const {};
+    final songs = (json['songs'] as List?) ?? const [];
+    final out = <String, String>{};
+    for (final entry in songs) {
+      if (entry is! Map) continue;
+      final id = entry['id'];
+      final audio = entry['audio'];
+      if (id is String && id.isNotEmpty && audio is String && audio.isNotEmpty) {
+        out[id] = audio;
+      }
+    }
+    return out;
   }
 
   LibraryData _parseCatalog(String body, {required bool fromNetwork}) {
