@@ -86,10 +86,13 @@ YOUTUBE_UPSTREAMS = "https://reminiscencia.netlify.app"
 
 # Pool de upstreams de conversión (ADR-0054, 2026-12-19). El Worker prueba el 1º, si falla con red/5xx/429
 # lo marca "caído 5 min" y pasa al siguiente. El jobId se devuelve prefijado con el índice del upstream para
-# que /status y /download sepan a cuál ir. convert.cometia.es = yt-dlp local del Mac vía Cloudflare Tunnel
-# (servicio Python en ~/Library/Application Support/reminiscencia-convert/, 8 workers, sin cuota). Si el Mac
-# está apagado, cae automáticamente a yttowav (actual, 40/día/IP).
-CONVERT_UPSTREAMS = "https://convert.cometia.es,https://api.yttowav.org"
+# que /status y /download sepan a cuál ir.
+#   1) convert.cometia.es  = yt-dlp local Mac vía Cloudflare Tunnel (8 workers, sin cuota, el más rápido).
+#   2) Render (onrender.com) = backup Docker en Render free (4 workers, always-on vía cron horario del Worker).
+#                              Convierte en ~60-90s por canción. Se duerme con 15min inactividad; nuestro cron
+#                              horario /api/admin/convert-pool-health lo mantiene despierto.
+#   3) yttowav.org = último respaldo externo (40/día/IP, cola compartida con otros usuarios).
+CONVERT_UPSTREAMS = "https://convert.cometia.es,https://reminiscencia-convert.onrender.com,https://api.yttowav.org"
 
 # Secreto (no va aquí): GITHUB_TOKEN, con «wrangler secret put GITHUB_TOKEN». El mismo tipo de token que Vercel:
 # grano fino, solo seryi47/reminiscencia, Contents e Issues en escritura.
