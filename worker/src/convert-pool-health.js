@@ -45,9 +45,11 @@ export function handleConvertPoolHealth(request, env) {
   });
 }
 
-/** Lanzado desde el cron horario (ADR-0054). Comprueba cada upstream y actualiza el pool. */
+/** Lanzado desde el cron horario (ADR-0054). Comprueba cada upstream y actualiza el pool.
+ *  Si env.NTFY_TOPIC está puesta, notifica push vía ntfy.sh cuando un upstream lleva ≥3h caído. */
 export async function runConvertPoolHealthCheck(env, { fetchImpl = globalThis.fetch } = {}) {
   const upstreams = converterUpstreams(env);
   if (upstreams.length === 0) return;
-  await checkConvertPoolHealth({ upstreams, fetchImpl });
+  const ntfyTopic = typeof env?.NTFY_TOPIC === 'string' ? env.NTFY_TOPIC.trim() : '';
+  await checkConvertPoolHealth({ upstreams, fetchImpl, ntfyTopic });
 }

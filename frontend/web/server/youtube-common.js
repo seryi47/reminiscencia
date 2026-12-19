@@ -73,8 +73,10 @@ export const CONVERT_UPSTREAM_ALERT_STREAK = 3;
 
 /** Comprueba la salud de cada upstream del pool haciendo GET al root path con timeout corto.
  *  Marca caído en el pool si falla y mantiene una racha por upstream. Logea ALERTA cuando racha ≥ 3.
+ *  Si env.NTFY_TOPIC está puesta, además lanza una notificación push vía https://ntfy.sh/<topic>
+ *  (free, sin registro; user debe suscribirse al mismo topic desde la app ntfy en móvil).
  *  Pensado para el cron horario del Worker. Devuelve el snapshot actualizado. */
-export async function checkConvertPoolHealth({ upstreams, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = 5_000 } = {}) {
+export async function checkConvertPoolHealth({ upstreams, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = 5_000, ntfyTopic = '' } = {}) {
   for (const url of upstreams) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -96,6 +98,19 @@ export async function checkConvertPoolHealth({ upstreams, fetchImpl = globalThis
       convertFailureStreaks.set(url, streak);
       if (streak >= CONVERT_UPSTREAM_ALERT_STREAK) {
         console.error(`ALERTA: ${url} down durante ${streak}× check consecutivos`);
+        if (ntfyTopic) {
+          try {
+            await fetchImpl(`https://ntfy.sh/${ntfyTopic}`, {
+              method: 'POST',
+              headers: {
+                'Title': '🚨 Reminiscencia: upstream caído',
+                'Priority': 'high',
+                'Tags': 'warning',
+              },
+              body: `${url} lleva ${streak}h sin responder. Revisa Mac + Render dashboard.`,
+            });
+          } catch (_) { /* no bloquear el cron si ntfy.sh también falla */ }
+        }
       }
     }
   }

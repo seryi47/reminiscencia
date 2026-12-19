@@ -53,6 +53,32 @@ gh workflow run convert-server-ytdlp-bump.yml
 El Dockerfile ya incluye `--upgrade yt-dlp` en el build, así que cualquier redeploy
 (aunque sea manual) saca la última versión.
 
+## Notificaciones (ntfy.sh)
+
+Cuando un upstream del pool (Mac, Render, yttowav) lleva 3 checks horarios caído
+seguidos (~3 horas), el Worker lanza una notificación push vía
+[ntfy.sh](https://ntfy.sh) (gratis, sin registro) al topic `NTFY_TOPIC` de
+`worker/wrangler.toml`.
+
+**Suscribirse para recibir las notificaciones** (una vez, 2 minutos):
+
+1. Instala la app **ntfy** en el móvil:
+   - iOS: https://apps.apple.com/app/ntfy/id1625396347
+   - Android: https://play.google.com/store/apps/details?id=io.heckel.ntfy
+2. Abre la app → **"+ Subscribe to topic"** → escribe el valor literal de
+   `NTFY_TOPIC` (lo encuentras en `worker/wrangler.toml`, línea con `NTFY_TOPIC = "..."`).
+3. Server: deja `https://ntfy.sh/` (por defecto).
+4. Listo. Cuando un upstream se caiga 3h, recibes push automática en el móvil.
+
+**Probar manualmente** desde terminal:
+```bash
+curl -X POST "https://ntfy.sh/<topic>" -d "test desde terminal"
+```
+→ En segundos llega la notificación al móvil (si estás suscrito).
+
+Si NTFY_TOPIC está vacío en `wrangler.toml`, el cron solo logea `console.error` (visible
+con `wrangler tail`) sin enviar push.
+
 ## Free tier limits (Render)
 
 - 512 MB RAM
