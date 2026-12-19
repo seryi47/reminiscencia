@@ -29,9 +29,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-# Render asigna el puerto via $PORT. Default 10000 para test local.
-HOST = "0.0.0.0"
-PORT = int(os.environ.get("PORT", "10000"))
+# Configuración de red (env vars):
+#   - PORT: Render lo asigna (10000 default). Mac local: puerto fijo 7823 (tunnel apunta ahí).
+#   - HOST: 0.0.0.0 en Render (contenedor Docker, acepta cualquier interface).
+#           127.0.0.1 en Mac (solo loopback, el tunnel de Cloudflare expone a internet).
+# Por defecto son los valores del Mac (127.0.0.1:7823) para que al copiar tal cual al ~/Library/ del Mac
+# funcione sin tocar nada. Render ya setea PORT y HOST desde render.yaml.
+HOST = os.environ.get("HOST", "127.0.0.1")
+PORT = int(os.environ.get("PORT", "7823"))
 # Render free tier solo tiene 512MB RAM; reducimos workers y hacemos yt-dlp ligero.
 WORKERS = int(os.environ.get("WORKERS", "4"))
 JOB_TTL_SECONDS = 3600

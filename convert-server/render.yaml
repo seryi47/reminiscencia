@@ -18,6 +18,9 @@ services:
     envVars:
       - key: WORKERS
         value: "4"
+      # Render sirve en 0.0.0.0 (contenedor) + el puerto que Render asigne (var PORT la mete Render).
+      - key: HOST
+        value: "0.0.0.0"
       # Render no tiene navegadores: evitamos el intento de `--cookies-from-browser safari` que fallaría.
       # Si el user sube `convert-server/youtube-cookies.txt` al repo privado (NO lo haga — está en .gitignore),
       # ese fichero tendría prioridad sobre la ausencia de navegador. Para Render, el flujo normal es sin cookies
