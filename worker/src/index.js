@@ -48,6 +48,11 @@ import { serializeCoverIndex } from '../../frontend/web/js/cover-index.js';
 import { handleCatalogRoute, isCatalogRoute } from './catalog-api.js';
 import { handlePresign, handleComplete } from './upload-presign.js';
 import { handleReplaceAudio, isReplaceAudioRoute } from './replace-audio.js';
+import {
+  handleConvertPoolHealth,
+  isConvertPoolHealthRoute,
+  runConvertPoolHealthCheck,
+} from './convert-pool-health.js';
 import { handlePushRoute, isPushRoute } from './push-api.js';
 import { handleRescateRoute, isRescateRoute } from './rescate.js';
 import { handleStorageReport } from './storage-report.js';
@@ -564,6 +569,10 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   if (isRescateRoute(path)) {
     return finish(await handleRescateRoute(path, request, env), origin);
   }
+  // Salud del pool de conversores (ADR-0054): admin con X-Auth, snapshot por upstream.
+  if (isConvertPoolHealthRoute(path)) {
+    return finish(await handleConvertPoolHealth(request, env), origin);
+  }
   // Informe de ocupación en R2 (ADR-0052): agrupa tamaño por prefijo para ver el uso del plan gratuito.
   if (path === '/api/catalogo/storage-report') {
     return finish(await handleStorageReport(request, env), origin);
@@ -644,16 +653,35 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
 
 import { pruneOldVersionSnapshots } from './snapshots-gc.js';
 
-/** Handler del cron `[triggers] crons` (ADR-0052). Poda snapshots viejas semanalmente. */
+/** Handler del cron `[triggers] crons`.
+ *  - `0 3 * * SUN` (ADR-0052): poda snapshots viejas semanalmente.
+ *  - `0 * * * *`  (ADR-0054, 2026-12-19): check horario de salud del pool de conversores; alerta
+ *    en logs tras 3 fallos consecutivos (≈3 h) por upstream.
+ */
 export async function handleScheduled(event, env, ctx) {
-  if (!env?.PUBLIC_BUCKET) return;
-  const work = pruneOldVersionSnapshots(env.PUBLIC_BUCKET)
-    .then(({ kept, pruned }) => {
-      console.log(`snapshots-gc: kept=${kept.length} pruned=${pruned.length}`);
-    })
-    .catch((error) => {
-      console.error('snapshots-gc: fallo', error?.message ?? error);
-    });
+  const cron = typeof event?.cron === 'string' ? event.cron : '';
+  const tasks = [];
+  // Cron semanal: poda de snapshots.
+  if ((cron === '0 3 * * SUN' || cron === '') && env?.PUBLIC_BUCKET) {
+    tasks.push(
+      pruneOldVersionSnapshots(env.PUBLIC_BUCKET)
+        .then(({ kept, pruned }) => {
+          console.log(`snapshots-gc: kept=${kept.length} pruned=${pruned.length}`);
+        })
+        .catch((error) => {
+          console.error('snapshots-gc: fallo', error?.message ?? error);
+        }),
+    );
+  }
+  // Cron horario: salud del pool de conversores.
+  if (cron === '0 * * * *' || cron === '') {
+    tasks.push(
+      runConvertPoolHealthCheck(env).catch((error) => {
+        console.error('convert-pool-health: fallo', error?.message ?? error);
+      }),
+    );
+  }
+  const work = Promise.allSettled(tasks);
   if (ctx?.waitUntil) ctx.waitUntil(work);
   else await work;
 }

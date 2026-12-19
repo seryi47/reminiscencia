@@ -97,4 +97,8 @@ CONVERT_UPSTREAMS = "https://convert.cometia.es,https://api.yttowav.org"
 # ADR-0052: Cron del Worker para poda de snapshots viejas (domingos 3 AM UTC).
 # El handler scheduled() de src/index.js llama a pruneOldVersionSnapshots(bucket) con los defaults.
 [triggers]
-crons = ["0 3 * * SUN"]
+# - "0 3 * * SUN" (ADR-0052): poda semanal de snapshots viejas.
+# - "0 * * * *"  (ADR-0054, 2026-12-19): check horario de salud de cada upstream del pool de
+#   conversores. Si convert.cometia.es (o cualquier otro upstream) falla 3× seguidas (≈3 h),
+#   ALERTA en logs del Worker (visible con `wrangler tail`).
+crons = ["0 3 * * SUN", "0 * * * *"]

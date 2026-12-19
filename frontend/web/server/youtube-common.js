@@ -51,6 +51,66 @@ export function markConverterUpstreamDown(upstream, now = Date.now()) {
   convertersDown.set(upstream, now + CONVERT_UPSTREAM_DOWN_TTL_MS);
 }
 
+/** Snapshot del estado del pool para debugging. Devuelve una lista con un entry por upstream con su url,
+ *  si está marcado caído, hasta cuándo, y cuántos ms quedan. Pensado para el endpoint admin de salud. */
+export function snapshotConverterUpstreamHealth(upstreams, now = Date.now()) {
+  return upstreams.map((url) => {
+    const downUntil = convertersDown.get(url) ?? null;
+    const up = downUntil === null || downUntil <= now;
+    return {
+      url,
+      up,
+      downUntil: up ? null : downUntil,
+      msRemaining: up ? 0 : Math.max(0, downUntil - now),
+    };
+  });
+}
+
+/** Racha de fallos consecutivos por upstream (reseteada a 0 tras un check OK). Cuando alcanza
+ *  CONVERT_UPSTREAM_ALERT_STREAK, el handler scheduled logea una alerta. Memoria por isolate. */
+const convertFailureStreaks = new Map();
+export const CONVERT_UPSTREAM_ALERT_STREAK = 3;
+
+/** Comprueba la salud de cada upstream del pool haciendo GET al root path con timeout corto.
+ *  Marca caído en el pool si falla y mantiene una racha por upstream. Logea ALERTA cuando racha ≥ 3.
+ *  Pensado para el cron horario del Worker. Devuelve el snapshot actualizado. */
+export async function checkConvertPoolHealth({ upstreams, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = 5_000 } = {}) {
+  for (const url of upstreams) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let ok = false;
+    try {
+      const response = await fetchImpl(`${url.replace(/\/+$/, '')}/`, { signal: controller.signal });
+      ok = response.ok;
+    } catch (_) {
+      ok = false;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (ok) {
+      convertFailureStreaks.delete(url);
+      convertersDown.delete(url);
+    } else {
+      markConverterUpstreamDown(url, now());
+      const streak = (convertFailureStreaks.get(url) ?? 0) + 1;
+      convertFailureStreaks.set(url, streak);
+      if (streak >= CONVERT_UPSTREAM_ALERT_STREAK) {
+        console.error(`ALERTA: ${url} down durante ${streak}× check consecutivos`);
+      }
+    }
+  }
+  return snapshotConverterUpstreamHealth(upstreams, now());
+}
+
+/** Solo para pruebas: olvida las rachas de fallos acumuladas. */
+export function resetConverterFailureStreaks() {
+  convertFailureStreaks.clear();
+}
+
+export function converterFailureStreak(url) {
+  return convertFailureStreaks.get(url) ?? 0;
+}
+
 /** Prefija un jobId con el índice del upstream (0, 1, ...). Si solo hay un upstream, no prefija (compat). */
 export function encodeConverterJobId(upstreamIndex, rawJobId, upstreamCount = 1) {
   if (upstreamCount <= 1) return rawJobId;

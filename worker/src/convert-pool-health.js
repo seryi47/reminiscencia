@@ -1,0 +1,53 @@
+// Endpoint admin y cron check de salud del pool de conversores (ADR-0054, 2026-12-19).
+//
+// Rutas expuestas:
+//   GET /api/admin/convert-pool-health   (X-Auth)   → {upstreams: [{url, up, downUntil, msRemaining}], checkedAt}
+//
+// Cron horario (0 * * * *): checkConvertPoolHealth() sobre todos los upstreams de env.CONVERT_UPSTREAMS.
+// Si un upstream falla 3× consecutivas (≈ 3 h) → console.error('ALERTA: <url> down …').
+
+import { isAuthorized } from './auth.js';
+import {
+  converterUpstreams,
+  snapshotConverterUpstreamHealth,
+  checkConvertPoolHealth,
+  converterFailureStreak,
+} from '../../frontend/web/server/youtube-common.js';
+
+function jsonResponse(status, body, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...extraHeaders,
+    },
+  });
+}
+
+export function isConvertPoolHealthRoute(path) {
+  return path === '/api/admin/convert-pool-health';
+}
+
+export function handleConvertPoolHealth(request, env) {
+  if (!isAuthorized(request, env)) {
+    return jsonResponse(401, { ok: false, error: 'Falta o no coincide X-Auth.' });
+  }
+  const upstreams = converterUpstreams(env);
+  const snapshot = snapshotConverterUpstreamHealth(upstreams).map((entry) => ({
+    ...entry,
+    failureStreak: converterFailureStreak(entry.url),
+  }));
+  return jsonResponse(200, {
+    ok: true,
+    checkedAt: new Date().toISOString(),
+    upstreams: snapshot,
+  });
+}
+
+/** Lanzado desde el cron horario (ADR-0054). Comprueba cada upstream y actualiza el pool. */
+export async function runConvertPoolHealthCheck(env, { fetchImpl = globalThis.fetch } = {}) {
+  const upstreams = converterUpstreams(env);
+  if (upstreams.length === 0) return;
+  await checkConvertPoolHealth({ upstreams, fetchImpl });
+}
