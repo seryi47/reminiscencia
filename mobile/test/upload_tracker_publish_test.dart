@@ -148,7 +148,10 @@ void main() {
     expect(workerRequests.any((r) => r.url.path == '/api/buzon/publish'), isTrue);
   });
 
-  test('409 duplicado: entry marcada como failed con mensaje claro', () async {
+  test('409 duplicado: entry marcada como published (sha256 ya existía = canción en catálogo)', () async {
+    // 2026-12-14 (commit 3ea06b2): un 409 sha256 duplicado significa que la canción YA ESTÁ publicada,
+    // no es un error. Alineado con el web (app.js:1486). Antes marcábamos failed y el user se asustaba;
+    // ahora published (la canción pública ya existe, el upload local se limpia igual).
     final catalog = workerClient((req, n) {
       if (req.url.path == '/api/catalogo/latest') {
         return http.Response(
@@ -178,11 +181,10 @@ void main() {
     await tracker.start([PickedAudioFile(name: 'Dup.mp3', path: '/x/Dup.mp3')]);
     for (var i = 0; i < 40; i++) {
       await _pump();
-      if (tracker.entries.any((e) => e.stage == UploadStage.failed)) break;
+      if (tracker.entries.any((e) => e.stage == UploadStage.published)) break;
     }
     final entry = tracker.entries.single;
-    expect(entry.stage, UploadStage.failed);
-    expect(entry.error, contains('ya existía'));
+    expect(entry.stage, UploadStage.published, reason: 'duplicado = canción ya en catálogo, no es fallo');
   });
 
   test('412 → refetch → 200: publicación acaba OK', () async {

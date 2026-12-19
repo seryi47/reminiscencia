@@ -442,7 +442,23 @@ class LibraryStore implements LibrarySource {
     return File('${audioDir.path}/${song.id}.opus');
   }
 
-  Future<bool> isCached(Song song) async => (await audioFile(song)).exists();
+  /// Hay fichero local Y su tamaño parece completo. Se usa un suelo por duración (mismo umbral 3500 B/s de
+  /// `_downloadOne`, ADR-0046) para evitar el caso en el que `LockCachingAudioSource` del reproductor dejó un
+  /// `.opus` parcial y la descarga offline lo daría por bueno (bug detectado 2026-12-19). Para canciones
+  /// locales o sin duración, solo comprueba existencia.
+  Future<bool> isCached(Song song) async {
+    final file = await audioFile(song);
+    if (!await file.exists()) return false;
+    final actual = await file.length();
+    if (actual <= 0) return false;
+    if (song.durationS > 1) {
+      const minOpusBytesPerSecond = 3500;
+      final floor = (song.durationS * minOpusBytesPerSecond).round();
+      return actual >= floor;
+    }
+    // Canciones locales o sin duración: existencia es suficiente (el reproductor tolera).
+    return true;
+  }
 
   @override
   Future<Set<String>> cachedAudioIds() async {
@@ -578,16 +594,29 @@ class LibraryStore implements LibrarySource {
     final part = File('${file.path}.$_partSeq.part');
     // Las direcciones se fijan al empezar la canción: si el Worker cae a mitad, el siguiente intento sigue siendo r2.dev.
     final sources = audioUris(song);
+    // Bytes ya escritos en el .part de ESTA sesión (acumula entre intentos para reanudar con Range; ADR 2026-12-19).
+    var alreadyOnDisk = 0;
     for (var attempt = 1; attempt <= 3; attempt++) {
       if (cancel?.cancelled ?? false) return false;
+      // Backoff exponencial entre reintentos: 1s, 2s. Primer intento sin espera. Da respiro al servidor si está
+      // sobrecargado (503) y reduce la ráfaga de 3 intentos en <1s que ocurría antes.
+      if (attempt > 1) {
+        try {
+          await Future.delayed(Duration(seconds: 1 << (attempt - 2)));
+        } on Object catch (_) {/* ignorar cancelación aquí: el loop la verifica abajo */}
+        if (cancel?.cancelled ?? false) return false;
+      }
       final uri = sources[(attempt - 1) % sources.length];
       var received = 0;
       try {
         final http.StreamedResponse response;
         try {
-          response = await _client
-              .send(http.Request('GET', uri))
-              .timeout(const Duration(seconds: 30));
+          final request = http.Request('GET', uri);
+          // HTTP Range para reanudar si ya tenemos bytes del intento anterior (red inestable, ADR 2026-12-19).
+          if (alreadyOnDisk > 0) {
+            request.headers['Range'] = 'bytes=$alreadyOnDisk-';
+          }
+          response = await _client.send(request).timeout(const Duration(seconds: 30));
         } catch (_) {
           if (_isWorkerAudio(uri)) _api.reportWorkerFailure();
           rethrow;
@@ -596,13 +625,21 @@ class LibraryStore implements LibrarySource {
             !response.headers.containsKey(kWorkerHeader)) {
           _api.reportWorkerFailure();
         }
-        if (response.statusCode != 200) {
+        // 206 Partial Content → reanudamos; 200 OK → el servidor ignoró el Range, truncamos y empezamos de 0.
+        final append = alreadyOnDisk > 0 && response.statusCode == 206;
+        if (response.statusCode != 200 && response.statusCode != 206) {
           throw HttpException('HTTP ${response.statusCode}', uri: uri);
         }
-        final sink = part.openWrite();
+        if (!append && alreadyOnDisk > 0) {
+          // Servidor no soportó Range: empezamos de cero en el .part.
+          if (await part.exists()) await part.delete();
+          onBytes?.call(-alreadyOnDisk);
+          alreadyOnDisk = 0;
+        }
+        final sink = part.openWrite(mode: append ? FileMode.append : FileMode.write);
         final finished = Completer<void>();
         final subscription = response.stream
-            .timeout(const Duration(seconds: 60))
+            .timeout(const Duration(seconds: 90))
             .listen(
               (chunk) {
                 sink.add(chunk);
@@ -631,28 +668,28 @@ class LibraryStore implements LibrarySource {
           stopListening?.call();
           await sink.close();
         }
+        final totalOnDisk = alreadyOnDisk + received;
         // Si el servidor dijo cuánto mide, el fichero tiene que medir eso: nunca se da por guardada una canción
-        // cortada (el reproductor la tomaría como completa y sonaría a medias).
-        final expected = response.contentLength;
-        if (expected != null && expected >= 0 && received != expected) {
+        // cortada (el reproductor la tomaría como completa y sonaría a medias). Para 206 el contentLength es el
+        // tamaño del TROZO; para 200 es el tamaño total. Normalizamos con `expectedTotal`.
+        final chunkLength = response.contentLength;
+        final expectedTotal = append && chunkLength != null && chunkLength >= 0
+            ? alreadyOnDisk + chunkLength
+            : chunkLength;
+        if (expectedTotal != null && expectedTotal >= 0 && totalOnDisk != expectedTotal) {
           throw HttpException(
-            'descarga incompleta: $received de $expected bytes',
+            'descarga incompleta: $totalOnDisk de $expectedTotal bytes',
             uri: uri,
           );
         }
-        // Sin Content-Length no se puede comparar byte a byte, así que se usa un SUELO por duración (ADR-0046): un Opus
-        // estéreo ronda 48 kbps (~6 KB/s) y el mono 32 kbps (~4 KB/s). El suelo de 3 KB/s queda por debajo del mono
-        // (no rechaza ficheros íntegros) pero atrapa descargas cortadas a la mitad, que antes se colaban (suelo de 2 KB/s)
-        // y hacían que el reproductor tomara el fichero como completo y saltara sola a la siguiente.
-        // 22-nov-2026: subido de 3000 a 3500 B/s tras incidencias de «salta sola» con Opus 48k (ADR-0051): en
-        // ocasiones el servidor no manda Content-Length y colaban descargas al 50-60 %. 3500 queda aún por debajo
-        // del mono bitrate real (~4000 B/s) y atrapa los cortados en al menos el 85 %.
+        // Sin Content-Length no se puede comparar byte a byte: suelo por duración (ADR-0046/0051). 3500 B/s queda
+        // por debajo del mono bitrate real (~4000 B/s) y atrapa los cortados en al menos el 85 %.
         const minOpusBytesPerSecond = 3500;
-        if ((expected == null || expected < 0) && song.durationS > 1) {
+        if ((expectedTotal == null || expectedTotal < 0) && song.durationS > 1) {
           final floor = (song.durationS * minOpusBytesPerSecond).round();
-          if (received < floor) {
+          if (totalOnDisk < floor) {
             throw HttpException(
-              'descarga incompleta: $received bytes para ${song.durationS.round()} s (mínimo $floor)',
+              'descarga incompleta: $totalOnDisk bytes para ${song.durationS.round()} s (mínimo $floor)',
               uri: uri,
             );
           }
@@ -660,11 +697,21 @@ class LibraryStore implements LibrarySource {
         await part.rename(file.path);
         return true;
       } catch (error) {
-        if (received > 0) onBytes?.call(-received);
-        if (await part.exists()) await part.delete();
-        if (error is OfflineCancelled) return false;
-        debugPrint('biblioteca: ${song.title}, intento $attempt: $error');
+        // Conservar .part para que el PRÓXIMO intento haga Range y reanude (ADR 2026-12-19). Antes se borraba.
+        if (error is OfflineCancelled) {
+          if (await part.exists()) await part.delete();
+          if (received > 0) onBytes?.call(-received);
+          return false;
+        }
+        alreadyOnDisk += received;
+        debugPrint('biblioteca: ${song.title}, intento $attempt: $error · bytes acumulados=$alreadyOnDisk');
       }
+    }
+    // Tras 3 intentos fallidos limpiamos el .part para no dejar basura residual.
+    if (await part.exists()) {
+      final leftover = await part.length();
+      await part.delete();
+      if (leftover > 0) onBytes?.call(-leftover);
     }
     return false;
   }
