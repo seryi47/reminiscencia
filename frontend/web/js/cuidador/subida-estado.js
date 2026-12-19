@@ -378,6 +378,11 @@ export function serializeItems(items) {
     .filter((item) => WAITING_STATES.includes(item.state) || item.state === S.SLOW || item.localId)
     .map((item) => ({
       key: item.key, name: item.name, title: item.title, state: item.state, localId: item.localId, expectedId: item.expectedId ?? null,
+      // 2026-12-14: persistimos sha256 completo (cuando el servidor nos lo devuelva tras el upload) para que el
+      // polling pueda matchear por sha256 completo contra el catálogo, no solo por expectedId (sha256[:16]). Si el
+      // catálogo de la canción expone sha256 (canciones del flujo ADR-0052), se usa como matcher primario ante del
+      // fallback al título (brittle con duplicados homónimos).
+      sha256: typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/.test(item.sha256) ? item.sha256 : null,
       serverName: item.serverName, knownIds: item.knownIds, savedAt: item.savedAt, error: item.error, createdAt: item.createdAt,
       group: item.group ?? null,
       album: item.album ?? null,
@@ -416,6 +421,7 @@ export function parseItems(raw) {
       }),
       localId: isText(entry.localId) ? entry.localId : null,
       expectedId: /^S[0-9a-f]{16}$/.test(entry.expectedId ?? '') ? entry.expectedId : null,
+      sha256: /^[0-9a-f]{64}$/.test(entry.sha256 ?? '') ? entry.sha256 : null,
       serverName: isText(entry.serverName) ? entry.serverName : null,
       knownIds: Array.isArray(entry.knownIds) ? entry.knownIds.filter(isText) : [],
       savedAt: Number.isFinite(entry.savedAt) ? entry.savedAt : null,

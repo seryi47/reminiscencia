@@ -15,6 +15,56 @@ export const CONVERTER_ORIGIN = new URL(CONVERTER_API).origin;
 export const MAX_PLAYLIST_ITEMS = 200;
 export const MAX_JOB_ID_LENGTH = 200;
 
+/** Lista por defecto del pool de conversores si env.CONVERT_UPSTREAMS está vacío. yttowav sigue como fallback.
+ *  Para activar el conversor local del Mac (yt-dlp vía Cloudflare Tunnel), el usuario pone en wrangler.toml:
+ *    CONVERT_UPSTREAMS = "https://convert.cometia.es,https://api.yttowav.org"
+ *  El Worker prueba el 1º, marca caído 5 min si falla, y usa el siguiente. (2026-12-14, ADR-0045 ampliado). */
+export const DEFAULT_CONVERT_UPSTREAMS = Object.freeze([CONVERTER_API]);
+export const CONVERT_UPSTREAM_DOWN_TTL_MS = 5 * 60 * 1000;
+
+/** Memoria por isolate de upstreams caídos: `url → until_ms`. Caduca sola; se comparte entre handlers. */
+const convertersDown = new Map();
+
+/** Solo para pruebas: olvida el estado de salud memorizado. */
+export function resetConverterUpstreamHealth() {
+  convertersDown.clear();
+}
+
+/** Lista efectiva de upstreams de conversión: env.CONVERT_UPSTREAMS (coma separada) o el default. */
+export function converterUpstreams(env = {}) {
+  const raw = typeof env?.CONVERT_UPSTREAMS === 'string' ? env.CONVERT_UPSTREAMS : '';
+  const list = raw.split(',').map((item) => item.trim().replace(/\/+$/, '')).filter(Boolean);
+  return list.length ? list : [...DEFAULT_CONVERT_UPSTREAMS];
+}
+
+export function isConverterUpstreamUp(upstream, now = Date.now()) {
+  const until = convertersDown.get(upstream);
+  if (!until) return true;
+  if (until <= now) {
+    convertersDown.delete(upstream);
+    return true;
+  }
+  return false;
+}
+
+export function markConverterUpstreamDown(upstream, now = Date.now()) {
+  convertersDown.set(upstream, now + CONVERT_UPSTREAM_DOWN_TTL_MS);
+}
+
+/** Prefija un jobId con el índice del upstream (0, 1, ...). Si solo hay un upstream, no prefija (compat). */
+export function encodeConverterJobId(upstreamIndex, rawJobId, upstreamCount = 1) {
+  if (upstreamCount <= 1) return rawJobId;
+  return `${upstreamIndex}#${rawJobId}`;
+}
+
+/** Decodifica un jobId prefijado. Si no lleva prefijo, asume upstream 0 (compat con jobIds anteriores). */
+export function decodeConverterJobId(jobId) {
+  if (typeof jobId !== 'string') return { upstreamIndex: 0, rawJobId: '' };
+  const match = /^(\d+)#(.+)$/.exec(jobId);
+  if (match) return { upstreamIndex: Number(match[1]), rawJobId: match[2] };
+  return { upstreamIndex: 0, rawJobId: jobId };
+}
+
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const PLAYLIST_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const JOB_ID = /^[A-Za-z0-9_-]{1,200}$/;
