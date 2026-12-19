@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'api_config.dart';
 import 'app_error.dart';
 import 'auth_store.dart';
+import 'shared_http.dart';
 
 /// Cliente de los endpoints del catálogo del Worker (ADR-0052).
 ///
@@ -29,7 +30,7 @@ class WorkerCatalogClient {
     Future<void> Function(Duration)? delay,
     DateTime Function()? clock,
     // ignore: prefer_initializing_formals
-  }) : _client = client ?? http.Client(),
+  }) : _client = client ?? sharedHttpClient,
        // ignore: prefer_initializing_formals
        _routes = routes,
        // ignore: prefer_initializing_formals

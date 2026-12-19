@@ -7,6 +7,8 @@ import 'package:flutter/painting.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'shared_http.dart';
+
 /// Portadas publicadas en la web: `covers/<id>.jpg` (contrato de data/songs.json y data/folders.json), o las del índice
 /// de portadas de R2 (`portadas/<id>-<hash>.jpg`, ADR-0029; lib/cover_index.dart), que se piden al bucket público.
 /// Solo se aceptan rutas relativas con un nombre simple: nada de direcciones ni «..».
@@ -118,7 +120,7 @@ class CoverCache extends ChangeNotifier implements CoverImages, CoverStore {
     this.bucketBase = kCoverBucketBase,
     DateTime Function()? clock,
   }) : _resolveRoot = root ?? _documentsRoot,
-       _client = client ?? http.Client(),
+       _client = client ?? sharedHttpClient,
        _clock = clock ?? DateTime.now;
 
   /// Dirección de la web; las rutas `covers/…` son relativas a ella.

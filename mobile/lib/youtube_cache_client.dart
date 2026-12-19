@@ -8,6 +8,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'shared_http.dart';
+
 /// Resultado del preflight.
 class YoutubeCacheCheckResult {
   const YoutubeCacheCheckResult({
@@ -62,8 +64,8 @@ Future<YoutubeCacheCheckResult> youtubeCacheCheck(
   if (urls.isEmpty) {
     return const YoutubeCacheCheckResult(hits: [], misses: [], invalid: []);
   }
-  final ownClient = client == null;
-  final c = client ?? http.Client();
+  // `c` viene del `sharedHttpClient` global salvo que el test inyecte uno propio; nunca se cierra.
+  final c = client ?? sharedHttpClient;
   try {
     final response = await c
         .post(
@@ -103,8 +105,6 @@ Future<YoutubeCacheCheckResult> youtubeCacheCheck(
     return YoutubeCacheCheckResult(hits: hits, misses: misses, invalid: invalid);
   } catch (_) {
     return _allMisses(urls);
-  } finally {
-    if (ownClient) c.close();
   }
 }
 

@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
 import 'app.dart';
 import 'auth_store.dart';
@@ -21,6 +20,7 @@ import 'offline_choice.dart';
 import 'playlist_covers.dart';
 import 'services.dart';
 import 'settings_store.dart';
+import 'shared_http.dart';
 import 'shared_upload.dart';
 import 'sonidos_audio_handler.dart';
 import 'upload_tracker.dart';
@@ -76,7 +76,8 @@ Future<void> _bootstrap(ErrorLog? errorLog) async {
     return;
   }
   final settings = SettingsController(store: SettingsStore());
-  final client = http.Client();
+  // Cliente HTTP único para toda la app (shared_http.dart): reutiliza conexiones TCP/TLS entre features.
+  final client = sharedHttpClient;
   final collections = CollectionsController(
     repository: FileCollectionsRepository(),
     covers: playlistCovers,

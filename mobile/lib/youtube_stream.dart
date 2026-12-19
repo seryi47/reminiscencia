@@ -2,6 +2,7 @@ import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import 'app_error.dart';
+import 'shared_http.dart';
 
 /// Audio de un vídeo de YouTube listo para reproducir ahora mismo (ADR-0021).
 class YoutubeStream {
@@ -22,10 +23,12 @@ abstract interface class YoutubeStreamResolver {
 class ExplodeStreamResolver implements YoutubeStreamResolver {
   ExplodeStreamResolver({YoutubeExplode? explode, http.Client? client})
     : _explode = explode ?? YoutubeExplode(),
-      _client = client ?? http.Client();
+      _client = client ?? sharedHttpClient,
+      _ownsClient = client != null;
 
   final YoutubeExplode _explode;
   final http.Client _client;
+  final bool _ownsClient;
 
   /// Con algunos vídeos YouTube solo sirve el primer ~1 MB sin un token de integridad (responde 403 más allá):
   /// la canción se cortaría al minuto. Se comprueba pidiendo el final del archivo.
@@ -84,6 +87,6 @@ class ExplodeStreamResolver implements YoutubeStreamResolver {
 
   void close() {
     _explode.close();
-    _client.close();
+    if (_ownsClient) _client.close();
   }
 }

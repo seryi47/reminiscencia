@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../duplicates.dart';
 import '../local_audio.dart';
 import '../services.dart';
+import '../shared_http.dart';
 import '../spotify_transfer.dart';
 import '../theme.dart';
 import '../youtube_importer.dart';
@@ -81,8 +81,9 @@ class _Collection {
 }
 
 class _TransferirSheetState extends State<_TransferirSheet> {
-  late final http.Client _client = http.Client();
-  late final SpotifyTransfer _spotify = widget.services.spotify ?? SpotifyTransfer(client: _client);
+  // Antes cada apertura de la hoja creaba su propio http.Client (otro pool TCP, otro handshake TLS).
+  // Ahora reutilizamos el global; el dispose() ya no lo cierra.
+  late final SpotifyTransfer _spotify = widget.services.spotify ?? SpotifyTransfer(client: sharedHttpClient);
   final TextEditingController _link = TextEditingController();
   final TextEditingController _search = TextEditingController();
 
@@ -152,7 +153,6 @@ class _TransferirSheetState extends State<_TransferirSheet> {
   @override
   void dispose() {
     _cancel?.cancel();
-    _client.close();
     _link.dispose();
     _search.dispose();
     super.dispose();

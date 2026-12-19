@@ -16,6 +16,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:webview_flutter/webview_flutter.dart';
 
+import 'shared_http.dart';
+
 const String _tokenUrl =
     'https://open.spotify.com/get_access_token?reason=transport&productType=web-player';
 const String _loginUrl =
@@ -84,7 +86,8 @@ Future<List<Map<String, dynamic>>?> fetchPlaylistTracksFromWebPlayer({
   } catch (_) {
     return null;
   }
-  final client = httpClient ?? http.Client();
+  // `client` viene del `sharedHttpClient` global salvo que el test inyecte uno propio; no se cierra.
+  final client = httpClient ?? sharedHttpClient;
   final items = <Map<String, dynamic>>[];
   try {
     for (var page = 0, offset = 0; page < _maxPages; page += 1, offset += _limit) {
@@ -107,8 +110,8 @@ Future<List<Map<String, dynamic>>?> fetchPlaylistTracksFromWebPlayer({
       items.addAll(pageItems.map((e) => Map<String, dynamic>.from(e)));
       if (pageItems.length < _limit) break;
     }
-  } finally {
-    if (httpClient == null) client.close();
+  } catch (_) {
+    // Si rompe la red, devolvemos lo que hayamos juntado hasta ese momento.
   }
   return items;
 }

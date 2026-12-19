@@ -3,6 +3,8 @@
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 
+import 'shared_http.dart';
+
 /// Audio de YouTube servido por Dart en vez de por el reproductor del sistema.
 /// Para algunos vídeos YouTube rechaza con 403 las peticiones sin rango o con rangos de más de ~1 MB, que es lo
 /// que pide el reproductor nativo y se ve como «Source error». Aquí el audio se descarga en trozos pequeños y se
@@ -14,10 +16,7 @@ class YoutubeAudioSource extends StreamAudioSource {
     http.Client? client,
     this.chunkBytes = 512 * 1024,
     super.tag,
-  }) : _client = client ?? _sharedClient;
-
-  /// Un solo cliente para todas las fuentes de YouTube: antes cada fuente creaba el suyo y nunca lo cerraba.
-  static final http.Client _sharedClient = http.Client();
+  }) : _client = client ?? sharedHttpClient;
 
   final Uri uri;
   final Map<String, String>? headers;

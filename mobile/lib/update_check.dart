@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'app_version.dart';
+import 'shared_http.dart';
 import 'versos_romanticos.dart';
 
 /// Chequeo de actualización de la APK (ADR-0047). Como la app no está en Google Play, al abrir mira la última release de
@@ -110,7 +111,7 @@ Future<CheckUpdateResult> checkForUpdateWithStatus({
   String currentVersion = kAppVersionName,
   Uri? endpoint,
 }) async {
-  final own = client ?? http.Client();
+  final own = client ?? sharedHttpClient;
   try {
     final response = await own
         .get(endpoint ?? kReleasesLatestUrl, headers: {
@@ -153,9 +154,9 @@ Future<CheckUpdateResult> checkForUpdateWithStatus({
     return CheckUpdateResult.available(UpdateInfo(version: version, url: url, notes: notes));
   } catch (_) {
     return const CheckUpdateResult.failed();
-  } finally {
-    if (client == null) own.close();
   }
+  // No cerramos `own`: viene del `sharedHttpClient` global salvo que el test inyecte uno propio.
+  // Los tests cierran su MockClient ellos mismos.
 }
 
 /// Descarga el APK de [info] a la caché interna de la app para instalarlo con el instalador del sistema (ADR-0047).
@@ -170,7 +171,7 @@ Future<String?> downloadApk(
   void Function(int received, int total)? onProgress,
 }) async {
   if (!info.url.endsWith('.apk')) return null; // la URL llevaba a la página de la release, no al APK directo
-  final own = client ?? http.Client();
+  final own = client ?? sharedHttpClient;
   File? partial;
   try {
     final cacheDir = await getApplicationCacheDirectory();
@@ -231,7 +232,6 @@ Future<String?> downloadApk(
   } catch (_) {
     try { if (partial != null && await partial.exists()) await partial.delete(); } catch (_) {}
     return null;
-  } finally {
-    if (client == null) own.close();
   }
+  // Mismo criterio: `own` es casi siempre el `sharedHttpClient` global; no se cierra.
 }

@@ -13,6 +13,7 @@ import 'auth_store.dart';
 import 'cover_index.dart';
 import 'local_audio.dart';
 import 'offline_downloads.dart';
+import 'shared_http.dart';
 import 'song.dart';
 import 'worker_catalog_client.dart';
 
@@ -78,7 +79,7 @@ class LibraryStore implements LibrarySource {
     Future<SharedPreferences> Function()? prefs,
     AuthStore? authStore,
   }) : _resolveRoot = root ?? _documentsRoot,
-       _client = client ?? http.Client(),
+       _client = client ?? sharedHttpClient,
        // ignore: prefer_initializing_formals
        _routes = routes,
        _authStore = authStore ?? SharedPreferencesAuthStore(prefs),

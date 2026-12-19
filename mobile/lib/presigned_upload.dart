@@ -14,6 +14,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'auth_store.dart';
+import 'shared_http.dart';
 
 class PresignedUploadException implements Exception {
   PresignedUploadException(this.message, {this.phase = 'unknown', this.statusCode = 0});
@@ -36,11 +37,13 @@ class PresignedUploader {
     required this.baseUrl,
     required this.authStore,
     http.Client? httpClient,
-  }) : _http = httpClient ?? http.Client();
+  }) : _http = httpClient ?? sharedHttpClient,
+       _ownsHttp = httpClient != null;
 
   final Uri baseUrl;
   final AuthStore authStore;
   final http.Client _http;
+  final bool _ownsHttp;
 
   Future<PresignedUploadResult> upload(File file, {String? fileName}) async {
     final bytes = await file.readAsBytes();
@@ -128,5 +131,7 @@ class PresignedUploader {
     }
   }
 
-  void close() => _http.close();
+  void close() {
+    if (_ownsHttp) _http.close();
+  }
 }

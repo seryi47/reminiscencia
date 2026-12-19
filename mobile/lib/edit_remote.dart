@@ -8,6 +8,7 @@ import 'app_error.dart';
 import 'cover_index.dart';
 import 'library_requests.dart';
 import 'library_store.dart';
+import 'shared_http.dart';
 
 /// Respuesta de /api/editar a un cambio aceptado: el mensaje para la persona, el número de la incidencia que lo
 /// aplicará (null en las portadas, que no abren incidencia) y, si la portada la guardó el Worker de Cloudflare
@@ -71,7 +72,7 @@ Future<EditReceipt> _post(
   Object body, {
   String? coverId,
 }) async {
-  final http_ = client ?? http.Client();
+  final http_ = client ?? sharedHttpClient;
   try {
     final response = await (routes ?? apiRoutes).send(
       http_,
@@ -108,9 +109,8 @@ Future<EditReceipt> _post(
     throw const AppException(
       'No se ha podido conectar. Revisa la conexión y vuelve a intentarlo.',
     );
-  } finally {
-    if (client == null) http_.close();
   }
+  // No se cierra `http_`: viene del `sharedHttpClient` global salvo que el test inyecte uno propio.
 }
 
 /// Implementación real de [EditStatusFetcher]: `GET /api/editar?incidencia=N`, que consulta GitHub con el token del
@@ -121,26 +121,23 @@ Future<String> fetchEditStatus(
   ApiRoutes? routes,
 }) async {
   if (issue <= 0) throw ArgumentError.value(issue, 'issue');
-  final http_ = client ?? http.Client();
-  try {
-    final response = await (routes ?? apiRoutes).send(
-      http_,
-      'GET',
-      '$kEditPath?incidencia=$issue',
-      timeout: const Duration(seconds: 20),
+  // `http_` viene del `sharedHttpClient` global salvo que el test inyecte uno propio; no se cierra.
+  final http_ = client ?? sharedHttpClient;
+  final response = await (routes ?? apiRoutes).send(
+    http_,
+    'GET',
+    '$kEditPath?incidencia=$issue',
+    timeout: const Duration(seconds: 20),
+  );
+  if (response.statusCode != 200) {
+    throw AppException(
+      'Estado no disponible (código ${response.statusCode}).',
     );
-    if (response.statusCode != 200) {
-      throw AppException(
-        'Estado no disponible (código ${response.statusCode}).',
-      );
-    }
-    final json = jsonDecode(utf8.decode(response.bodyBytes));
-    final state = json is Map ? json['estado'] : null;
-    if (state is! String || !kEditStatuses.contains(state)) {
-      throw const AppException('Respuesta de estado no válida.');
-    }
-    return state;
-  } finally {
-    if (client == null) http_.close();
   }
+  final json = jsonDecode(utf8.decode(response.bodyBytes));
+  final state = json is Map ? json['estado'] : null;
+  if (state is! String || !kEditStatuses.contains(state)) {
+    throw const AppException('Respuesta de estado no válida.');
+  }
+  return state;
 }

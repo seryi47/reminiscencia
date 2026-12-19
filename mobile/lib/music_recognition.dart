@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'api_config.dart';
 import 'fingerprint.dart';
 import 'mic_capture.dart';
+import 'shared_http.dart';
 
 /// Reconocedor musical propio (ADR-0048). Captura un fragmento del micro, calcula la huella Shazam-style y la manda al
 /// Worker para buscarla en nuestra biblioteca pre-huellada. Si hay match, devuelve la canción ya existente.
@@ -67,10 +68,14 @@ String recognizeEndpoint = '$kWorkerApiBase/api/recognize';
 String recognizeLyricsEndpoint = '$kWorkerApiBase/api/recognize-lyrics';
 
 class MusicRecognizer {
-  MusicRecognizer({MicCapture? mic, http.Client? client}) : _mic = mic ?? MicCapture(), _client = client ?? http.Client();
+  MusicRecognizer({MicCapture? mic, http.Client? client})
+    : _mic = mic ?? MicCapture(),
+      _client = client ?? sharedHttpClient,
+      _ownsClient = client != null;
 
   final MicCapture _mic;
   final http.Client _client;
+  final bool _ownsClient;
 
   /// Hace una pasada entera: micro → huella → consulta. Avisa por [onProgress] en cada cambio de estado. [cancel] (si se
   /// completa) aborta la captura. Nunca lanza: devuelve un resultado con `matched: false` y el motivo.
@@ -223,7 +228,7 @@ class MusicRecognizer {
 
   Future<void> dispose() async {
     await _mic.dispose();
-    _client.close();
+    if (_ownsClient) _client.close();
   }
 }
 
