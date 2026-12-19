@@ -133,10 +133,13 @@ async function changeAlbumCover(page, color) {
   await saveEdit(page, "cover-save");
 }
 
-// TODO(deuda, investigado 2026-12-19): REQUIERE REWRITE porque asume el modelo viejo donde el Worker era opcional
-// y había fallback a Vercel. Hoy (ADR-0034 + commit 1582535) el Worker es el único, Vercel solo redirige 301 a
-// cometia.es, y el audio va por `run_worker_first` directo. Varios tests aquí no tienen contraparte en el nuevo
-// modelo y habría que RETIRARLOS en lugar de migrar. Trabajo estimado: 2-3h de audit + reescritura/retirada.
+// TODO(deuda, re-investigado 2026-12-19 2º intento): además de los 2 subtests OBSOLETOS marcados con
+// `it.skip` abajo (Vercel fallback + chunks /api/subir), al desskipear el describe los OTROS 4 tests
+// fallan todos con "Falta data-testid=collection-title no aparece visible en 8s" (`waitVisible` en
+// `openCollection`). El worker simulado (`startFakeWorker` en helpers/worker.mjs) ya no cumple el
+// contrato que la app actual espera para cargar el catálogo y mostrar la vista del álbum. Este helper
+// también necesita rewrite para los endpoints nuevos (/api/catalogo/latest, presigned-R2) además de
+// mantener compat con /api/portadas y /audio/<id>.opus. Trabajo estimado: 3-4h.
 describe.skip("Worker de Cloudflare (ADR-0029)", () => {
   prueba("Al abrir, el índice de portadas de R2 manda sobre la portada del catálogo", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
@@ -177,7 +180,11 @@ describe.skip("Worker de Cloudflare (ADR-0029)", () => {
     }),
   );
 
-  prueba("«Subir canciones» envía los trozos al Worker: bucket privado, manifiesto y aviso al workflow", () =>
+  // 2026-12-19: OBSOLETO. El flujo chunks /api/subir con `manifiesto.json` se sustituyó por presigned-R2
+  // directo (ADR-0052 ampliación 2026-11-26) + `/api/upload/complete`. Reescribir asserts para el flujo
+  // nuevo (bucket privado + sha256 + buzon_publish). Trabajo: 2-3h, compartir fixtures con el bloque
+  // "Subir canciones" de funcional.e2e.mjs (skipeado por la misma razón).
+  it.skip("«Subir canciones» envía los trozos al Worker: bucket privado, manifiesto y aviso al workflow", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
       vercel.length = 0;
       await openApp(page, server.url);
@@ -245,7 +252,12 @@ describe.skip("Worker de Cloudflare (ADR-0029)", () => {
     }),
   );
 
-  prueba("Si el Worker no responde, la portada y la subida vuelven a Vercel", () =>
+  // 2026-12-19: OBSOLETO. Vercel se retiró como hosting activo (commit 1582535): no hay fallback a sus
+  // funciones porque ya no existen. Si el Worker cae, hoy el cliente muestra error (lo controla el
+  // tracker tras el fix de silent-swallow, commit 3ea06b2) en lugar de hacer un fallback silencioso.
+  // Este test no tiene contraparte en el modelo nuevo; se retirará junto con `fakeVercel` cuando se
+  // reescriba el bloque entero. Trabajo: &lt;1h de retirada.
+  it.skip("Si el Worker no responde, la portada y la subida vuelven a Vercel", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
       vercel.length = 0;
       worker.state.down = true;

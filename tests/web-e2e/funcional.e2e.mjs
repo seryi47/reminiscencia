@@ -659,13 +659,17 @@ describe("Listas locales y «Me gusta»", () => {
   );
 });
 
-// TODO(deuda-adr-0052, investigado 2026-12-19): el cliente con FEATURE_CATALOGO_R2 + sin Worker cae al camino
-// legacy `/api/editar` (edit-remote.js:68-80), así que el servidor de pruebas sigue sirviendo. PERO al desskipearlo
-// hoy falla al menos en "«Editar detalles» y «Cambiar portada» de un álbum" (funcional.e2e.mjs:747) porque el
-// menú contextual del álbum tiene una entrada NUEVA ("Eliminar álbum") que no existía cuando se escribió el test.
-// Es un test obsoleto por UI, no por API. Fix: actualizar array esperado a los 7 items (añadir "Eliminar álbum").
-// Puede haber más desincronizaciones UI similares. Trabajo estimado: 1-2h para revisar las ~10 pruebas de este
-// bloque y actualizar asserts a la UI actual. NO requiere cambios de código de producción.
+// TODO(deuda-adr-0052, re-investigado 2026-12-19 2º intento): hay DOS blockers acumulados:
+//   1) Desfase UI menor: el menú de álbum tiene un item nuevo "Eliminar álbum" (collection.js:231, ADR-0027).
+//      FIX ya aplicado abajo: assert esperado pasa de 6 a 7 items.
+//   2) BLOCKER DE PRODUCCIÓN: TODOS los subtests que llaman a `saveEdit(...)` fallan con TimeoutError 5s
+//      esperando que el botón "Guardar" pase a aria-disabled=false tras rellenar los campos. El helper
+//      `fillField` dispara events correctamente (verificado con dispatch explícito de input+change tras
+//      el `.type()`), y los testids coinciden con `textIssueSheet` (edit.js:148). Sospecha: `openDialog`
+//      o `textIssueSheet.refresh()` no corre cuando debería tras la escritura del input. Necesita debug
+//      con screenshot/trace del browser en el instante del timeout. Requiere ~3h.
+// Sin resolver (2), 8-9 de los 10 subtests de este bloque fallan por timeout. Solo "Una canción subida a
+// este navegador no se edita en GitHub" pasa sin saveEdit.
 describe.skip("Editar canciones y álbumes (se guardan por /api/editar, sin GitHub)", () => {
   prueba("«Editar detalles» de una canción guarda edit_song con el título y el artista, sin abrir GitHub", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
@@ -748,7 +752,8 @@ describe.skip("Editar canciones y álbumes (se guardan por /api/editar, sin GitH
       await openApp(page, server.url);
       await openCollection(page, FOLDER_A);
       const opciones = await openCollectionMenu(page);
-      assert.deepEqual(opciones, ["Añadir a la cola", "Añadir canciones", "Seleccionar canciones", "Ordenar canciones", "Editar detalles", "Cambiar portada"]);
+      // 2026-12-19: añadido "Eliminar álbum" (ADR-0027, collection.js:231).
+      assert.deepEqual(opciones, ["Añadir a la cola", "Añadir canciones", "Seleccionar canciones", "Ordenar canciones", "Editar detalles", "Cambiar portada", "Eliminar álbum"]);
       await page.keyboard.press("Escape");
       await clickTestid(page, "collection-edit", "Editar detalles desde la portada");
       await waitVisible(page, "edit-album");
@@ -892,10 +897,9 @@ describe.skip("Editar canciones y álbumes (se guardan por /api/editar, sin GitH
   );
 });
 
-// TODO(deuda-adr-0052, investigado 2026-12-19): igual que "Editar canciones y álbumes" — camino legacy
-// `/api/editar` sigue funcionando con FEATURE_CATALOGO_R2 + sin Worker. Falla por desincronización UI, no por API.
-// Fix: audit del bloque + actualización de asserts a la UI vigente. El mock `fakeEditFunction` del servidor sigue
-// siendo válido. Trabajo estimado: 1-2h.
+// TODO(deuda-adr-0052, re-investigado 2026-12-19 2º intento): mismo blocker que el bloque anterior —
+// los 3 subtests dependen de `saveEdit(...)` que falla por TimeoutError 5s esperando aria-disabled=false
+// del botón "Guardar". Ver análisis extendido en el TODO del describe anterior.
 describe.skip("Ediciones pendientes (ADR-0027): se ven al momento, se confirman o se deshacen con aviso", () => {
   const SONG_3 = "S0000000000000003";
   const avisoEs = (page, text) => page.waitForFunction((t) => document.querySelector('[data-testid="toast"]')?.textContent === t, { timeout: 10000 }, text);
@@ -1011,9 +1015,9 @@ describe.skip("Ediciones pendientes (ADR-0027): se ven al momento, se confirman 
   );
 });
 
-// TODO(deuda-adr-0052, investigado 2026-12-19): move_songs/order_album vía /api/editar legacy siguen funcionando
-// con FEATURE_CATALOGO_R2 + sin Worker. Mismo tipo de desfase UI que los bloques anteriores. El mock sirve igual.
-// Trabajo estimado: 1-2h de revisión + actualización de selectores/asserts vigentes.
+// TODO(deuda-adr-0052, re-investigado 2026-12-19 2º intento): mismo blocker — `saveEdit` TimeoutError
+// en 3/4 subtests. El 4º ("Un álbum con números de pista...") no usa saveEdit y PASA en &lt;250ms, así que
+// cuando se arregle saveEdit, este bloque es el más fácil de todos. Ver TODO del bloque "Editar" arriba.
 describe.skip("Álbumes: seleccionar varias y ordenar (ADR-0026)", () => {
   const casillas = (page) => page.$$eval('[data-testid="album-select-check"]', (boxes) => boxes.map((box) => [box.dataset.songId, box.checked]));
   const marcar = (page, songId) => page.click(`[data-testid="album-select-option"][data-song-id="${songId}"]`);
