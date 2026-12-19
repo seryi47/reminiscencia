@@ -226,6 +226,25 @@ const ACTIONS = {
     if (Object.keys(changes).length === 0) throw new ActionError(400, 'set_song_fields: no hay campos que actualizar.');
     return { kind: 'set_song_fields', song_id: song.id, changes };
   },
+  // Rescate de huérfanas (2026-12-20): canciones con metadatos (duration_s, title, artist) pero
+  // `audio=null` en el catálogo cuyo fichero `audio/<id>.opus` SÍ existe en el bucket público. Esto
+  // ocurrió para 239 canciones por un bug del pipeline antiguo (biblioteca.yml, retirado por
+  // ADR-0052) que escribía al bucket pero no actualizaba el campo `audio`. El caller verifica con
+  // una HEAD a /audio/<id>.opus que el fichero existe antes de llamar a la acción, y pasa su
+  // size_bytes del Content-Length. No calcula sha256 ni gain_db (se recomputan en el próximo
+  // pipeline que las toque); solo re-engancha la canción al fichero ya presente.
+  link_audio_by_id(catalog, params) {
+    const song = findSong(catalog, params?.song_id);
+    if (song.audio) throw new ActionError(409, `link_audio_by_id: la canción ${song.id} ya tiene audio.`);
+    const sizeBytes = Number(params?.size_bytes);
+    if (!Number.isInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > 500 * 1024 * 1024) {
+      throw new ActionError(400, 'link_audio_by_id: size_bytes fuera de rango.');
+    }
+    song.audio = `audio/${song.id}.opus`;
+    song.size_bytes = sizeBytes;
+    return { kind: 'link_audio_by_id', song_id: song.id, audio: song.audio, size_bytes: sizeBytes };
+  },
+
   // Recortador de audio (ADR-0053): actualiza sha256, duración, tamaño y la ?v= del audio tras un recorte.
   // No cambia el id de la canción (ni la r2Key): «Me gusta» y listas siguen apuntando bien. La `audio` del
   // catálogo se sobreescribe con `audio/S<id>.opus?v=<8 hex de sha256>` para invalidar la caché inmutable.

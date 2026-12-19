@@ -106,6 +106,60 @@ describe('catalog-actions: replace_song_audio', () => {
   });
 });
 
+describe('catalog-actions: link_audio_by_id (rescate de huérfanas 2026-12-20)', () => {
+  const orphanCatalog = Object.freeze({
+    version: 10,
+    updated_at: '2026-12-20T00:00:00Z',
+    folders: [],
+    songs: [{
+      id: 'S2222222222222222',
+      title: 'Huérfana',
+      artist: 'Rescatable',
+      duration_s: 180,
+      audio: null,  // <-- huérfana
+      tags: [],
+    }, {
+      id: 'S3333333333333333',
+      title: 'Ya suena',
+      artist: 'OK',
+      audio: 'audio/S3333333333333333.opus',  // <-- ya tiene audio
+      size_bytes: 123,
+      tags: [],
+    }],
+  });
+
+  test('engancha una canción huérfana a su fichero y setea size_bytes', () => {
+    const { catalog, event } = applyAction(orphanCatalog, 'link_audio_by_id', {
+      song_id: 'S2222222222222222',
+      size_bytes: 456789,
+    });
+    const song = catalog.songs.find((s) => s.id === 'S2222222222222222');
+    assert.equal(song.audio, 'audio/S2222222222222222.opus');
+    assert.equal(song.size_bytes, 456789);
+    assert.equal(event.kind, 'link_audio_by_id');
+    assert.equal(event.audio, 'audio/S2222222222222222.opus');
+  });
+
+  test('una canción que ya tiene audio -> 409 (idempotencia opt-in del caller)', () => {
+    assert.throws(
+      () => applyAction(orphanCatalog, 'link_audio_by_id', { song_id: 'S3333333333333333', size_bytes: 123 }),
+      (e) => e.status === 409,
+    );
+  });
+
+  test('song_id inexistente -> 404', () => {
+    assert.throws(
+      () => applyAction(orphanCatalog, 'link_audio_by_id', { song_id: 'S0000000000000000', size_bytes: 1 }),
+      (e) => e.status === 404,
+    );
+  });
+
+  test('size_bytes negativo o no entero -> 400', () => {
+    assert.throws(() => applyAction(orphanCatalog, 'link_audio_by_id', { song_id: 'S2222222222222222', size_bytes: -1 }), (e) => e.status === 400);
+    assert.throws(() => applyAction(orphanCatalog, 'link_audio_by_id', { song_id: 'S2222222222222222', size_bytes: 1.5 }), (e) => e.status === 400);
+  });
+});
+
 describe('replace-audio: parseOpusMetadata', () => {
   /** Construye un Ogg Opus mínimo sintético:
    *  - Page #1: header con "OggS", granule=0, "OpusHead" (channels=1, preskip=312, rate=48000).
