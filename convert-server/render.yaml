@@ -1,0 +1,20 @@
+# Render Blueprint: Reminiscencia convert-server.
+# Deploy automático con "Blueprints" del dashboard de Render:
+#   1) Conectar repo seryi47/reminiscencia
+#   2) Elegir "New +" → "Blueprint" → apunta a este fichero (convert-server/render.yaml)
+#   3) Clic "Apply"
+# Después, añadir la URL resultante (reminiscencia-convert.onrender.com) al CONVERT_UPSTREAMS del Worker.
+
+services:
+  - type: web
+    name: reminiscencia-convert
+    runtime: docker
+    rootDir: convert-server
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: frankfurt   # El más cercano al user y a Cloudflare EU para latencia baja.
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: WORKERS
+        value: "4"
