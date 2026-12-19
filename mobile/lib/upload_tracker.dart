@@ -25,8 +25,12 @@ import 'zip_audio.dart';
 /// en primer plano. Fuera de eso no hay temporizadores ni peticiones. Lo que queda por publicar se guarda
 /// (con su Opus) y se sigue comprobando al volver.
 
-/// Cada cuánto se mira si ya está publicada.
-const Duration kPublishPollInterval = Duration(seconds: 20);
+/// Cada cuánto se mira si ya está publicada. 60 s en vez de los 20 s originales (ADR-0036
+/// ampliado 2026-12-20): el flujo nuevo ADR-0052 publica por `POST /api/buzon/publish`
+/// SINCRÓNICAMENTE tras subir cada canción — la publicación ya sale confirmada, así que este
+/// polling es una red de seguridad para configuraciones sin Worker. Con la red arriba casi
+/// nadie lo ve; antes eran 30 chequeos en 10 min, ahora 10. Reduce CPU/batería 3× en la cola.
+const Duration kPublishPollInterval = Duration(seconds: 60);
 
 /// Tras este tiempo desde que se guarda en GitHub, la canción pasa a «pendiente de aparecer».
 /// Sigue comprobándose con la app en primer plano hasta reconocerla.

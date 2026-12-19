@@ -422,7 +422,7 @@ void main() {
 
   group('publicación (songs.json simulado)', () {
     test(
-      'cada 20 s hasta que aparece una canción nueva con ese título',
+      'cada 60 s hasta que aparece una canción nueva con ese título',
       () async {
         final log = <UploadEntry>[];
         final t = tracker(publishedLog: log);
@@ -436,7 +436,7 @@ void main() {
         expect(entry.stage, UploadStage.saved);
         expect(entry.baseline, {'S1'});
         expect(timers.active, hasLength(1));
-        expect(timers.active.single.period, const Duration(seconds: 20));
+        expect(timers.active.single.period, const Duration(seconds: 60));
 
         // Primera comprobación: solo está la «Charleston» que ya había (mismo título, id conocido).
         timers.fire();
