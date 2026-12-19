@@ -1,6 +1,7 @@
 import {
-  CONVERTER_API,
   YoutubeApiError,
+  converterUpstreams,
+  decodeConverterJobId,
   diagnosticContext,
   fetchWithTimeout,
   json,
@@ -10,15 +11,23 @@ import {
   validJobId,
 } from './youtube-common.js';
 
-export async function handleStatus(request, { fetchImpl = globalThis.fetch } = {}) {
+export async function handleStatus(request, { fetchImpl = globalThis.fetch, env = {} } = {}) {
   const startedAt = Date.now();
   const diagnostic = diagnosticContext(request);
   let upstreamStatus = null;
   try {
     if (request.method !== 'GET') throw new YoutubeApiError(405, 'Solo se admite GET.');
-    const jobId = validJobId(new URL(request.url).searchParams.get('jobId'));
-    if (!jobId) throw new YoutubeApiError(400, 'El identificador de trabajo no es válido.');
-    const upstream = await fetchWithTimeout(fetchImpl, `${CONVERTER_API}/api/status?jobId=${encodeURIComponent(jobId)}`, { headers: upstreamHeaders() });
+    // 2026-12-14: el jobId puede venir prefijado con el índice del upstream (encodeConverterJobId en /convert).
+    // Decodificamos ANTES de validar porque validJobId rechaza el `#` del prefijo; validamos el rawJobId tras
+    // separar. Compat con jobIds sin prefijo (asume índice 0).
+    const rawInput = new URL(request.url).searchParams.get('jobId');
+    const { upstreamIndex, rawJobId: decoded } = decodeConverterJobId(typeof rawInput === 'string' ? rawInput : '');
+    const rawJobId = validJobId(decoded);
+    if (!rawJobId) throw new YoutubeApiError(400, 'El identificador de trabajo no es válido.');
+    const upstreams = converterUpstreams(env);
+    const base = upstreams[upstreamIndex] ?? upstreams[0];
+    if (!base) throw new YoutubeApiError(502, 'No hay conversores configurados.');
+    const upstream = await fetchWithTimeout(fetchImpl, `${base}/api/status?jobId=${encodeURIComponent(rawJobId)}`, { headers: upstreamHeaders() });
     upstreamStatus = upstream.status;
     if (!upstream.ok) {
       if (upstream.status === 404) {
@@ -92,6 +101,6 @@ function logStatus(diagnostic, details) {
   });
 }
 
-export function GET(request) {
-  return handleStatus(request, { fetchImpl: globalThis.fetch });
+export function GET(request, env) {
+  return handleStatus(request, { fetchImpl: globalThis.fetch, env });
 }

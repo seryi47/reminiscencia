@@ -1,7 +1,7 @@
 import {
-  CONVERTER_API,
-  CONVERTER_ORIGIN,
   YoutubeApiError,
+  converterUpstreams,
+  decodeConverterJobId,
   fetchWithTimeout,
   publicError,
   upstreamHeaders,
@@ -57,13 +57,21 @@ function limitWavStream(stream) {
   }));
 }
 
-export async function handleDownload(request, { fetchImpl = globalThis.fetch } = {}) {
+export async function handleDownload(request, { fetchImpl = globalThis.fetch, env = {} } = {}) {
   try {
     if (request.method !== 'GET') throw new YoutubeApiError(405, 'Solo se admite GET.');
-    const jobId = validJobId(new URL(request.url).searchParams.get('jobId'));
-    if (!jobId) throw new YoutubeApiError(400, 'El identificador de trabajo no es válido.');
+    // 2026-12-14: decodifica el jobId antes de validar (el separador `#` no pasa el regex). Compat con jobIds
+    // sin prefijo (asume índice 0 → yttowav).
+    const rawInput = new URL(request.url).searchParams.get('jobId');
+    const { upstreamIndex, rawJobId: decoded } = decodeConverterJobId(typeof rawInput === 'string' ? rawInput : '');
+    const rawJobId = validJobId(decoded);
+    if (!rawJobId) throw new YoutubeApiError(400, 'El identificador de trabajo no es válido.');
+    const upstreams = converterUpstreams(env);
+    const base = upstreams[upstreamIndex] ?? upstreams[0];
+    if (!base) throw new YoutubeApiError(502, 'No hay conversores configurados.');
+    const baseOrigin = new URL(base).origin;
 
-    const statusResponse = await fetchWithTimeout(fetchImpl, `${CONVERTER_API}/api/status?jobId=${encodeURIComponent(jobId)}`, { headers: upstreamHeaders() });
+    const statusResponse = await fetchWithTimeout(fetchImpl, `${base}/api/status?jobId=${encodeURIComponent(rawJobId)}`, { headers: upstreamHeaders() });
     if (!statusResponse.ok) throw new YoutubeApiError(502, 'No se pudo consultar el archivo convertido.');
     let status;
     try { status = await statusResponse.json(); } catch { throw new YoutubeApiError(502, 'El conversor devolvió un estado inválido.'); }
@@ -72,9 +80,9 @@ export async function handleDownload(request, { fetchImpl = globalThis.fetch } =
       throw new YoutubeApiError(409, 'La conversión todavía no está terminada.');
     }
 
-    const candidate = status.downloadUrl || status.downloadPath || status.url || `/api/download/?jobId=${encodeURIComponent(jobId)}`;
-    const downloadUrl = new URL(candidate, CONVERTER_API);
-    if (downloadUrl.origin !== CONVERTER_ORIGIN) throw new YoutubeApiError(502, 'El conversor devolvió una dirección de descarga no válida.');
+    const candidate = status.downloadUrl || status.downloadPath || status.url || `/api/download/?jobId=${encodeURIComponent(rawJobId)}`;
+    const downloadUrl = new URL(candidate, base);
+    if (downloadUrl.origin !== baseOrigin) throw new YoutubeApiError(502, 'El conversor devolvió una dirección de descarga no válida.');
     const upstream = await fetchWithTimeout(fetchImpl, downloadUrl.href, { headers: upstreamHeaders() }, 180_000);
     if (!upstream.ok || !upstream.body) throw new YoutubeApiError(502, 'No se pudo descargar el WAV convertido.');
     const declared = Number(upstream.headers.get('content-length'));
@@ -88,7 +96,7 @@ export async function handleDownload(request, { fetchImpl = globalThis.fetch } =
         'Content-Type': 'audio/wav',
         ...(Number.isFinite(declared) ? { 'Content-Length': String(declared) } : {}),
         'Cache-Control': 'no-store',
-        'Content-Disposition': `attachment; filename="${jobId}.wav"`,
+        'Content-Disposition': `attachment; filename="${rawJobId}.wav"`,
       },
     });
   } catch (error) {
@@ -96,6 +104,6 @@ export async function handleDownload(request, { fetchImpl = globalThis.fetch } =
   }
 }
 
-export function GET(request) {
-  return handleDownload(request, { fetchImpl: globalThis.fetch });
+export function GET(request, env) {
+  return handleDownload(request, { fetchImpl: globalThis.fetch, env });
 }

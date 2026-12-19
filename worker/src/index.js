@@ -198,10 +198,12 @@ async function handleCoverIndex(request, env) {
 /** Ejecuta en el propio Worker una función de YouTube que no necesita yt-dlp (convert/status/download) y marca la
  *  respuesta (ADR-0038). Cache R2 interceptando convert/status/download por videoId cuando aplique (ADR-0052). */
 async function youtubeNative(name, handler, request, env, fetchImpl) {
-  if (name === 'convert') return handleCachedConvert(request, env, (req, opts) => handler(req, opts), { fetchImpl });
-  if (name === 'status')  return handleCachedStatus(request, env, (req, opts) => handler(req, opts), { fetchImpl });
-  if (name === 'download') return handleCachedDownload(request, env, (req, opts) => handler(req, opts), { fetchImpl });
-  return markYoutube(await handler(request, { fetchImpl }));
+  // 2026-12-14: handlers ahora aceptan `env` para leer `env.CONVERT_UPSTREAMS` (pool de conversores con failover).
+  // Compat total: si env.CONVERT_UPSTREAMS no está, usan yttowav solo.
+  if (name === 'convert') return handleCachedConvert(request, env, (req, opts) => handler(req, { ...opts, env }), { fetchImpl });
+  if (name === 'status')  return handleCachedStatus(request, env, (req, opts) => handler(req, { ...opts, env }), { fetchImpl });
+  if (name === 'download') return handleCachedDownload(request, env, (req, opts) => handler(req, { ...opts, env }), { fetchImpl });
+  return markYoutube(await handler(request, { fetchImpl, env }));
 }
 
 /** Reenvía /api/youtube/search y /playlist al primer upstream que responda con la cabecera-marca (ADR-0038): mismo
