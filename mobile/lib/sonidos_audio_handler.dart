@@ -116,18 +116,22 @@ class SonidosAudioHandler extends BaseAudioHandler
           audioPipeline: AudioPipeline(androidAudioEffects: [_loudness]),
         );
     unawaited(_loudness.setEnabled(true));
-    _player.playbackEventStream.listen((_) => _broadcastStateThrottled());
+    // Todas las subs se guardan en `_playerSubs` para cancelarlas en dispose() (ADR-0036
+    // ampliado 2026-12-20). Antes las 7 subs retenían al handler indefinidamente via el
+    // closure, lo cual en tests dejaba timers/handlers vivos entre tests y en producción
+    // impedía liberar el handler si alguna vez se cerrara la app sin matar el proceso.
+    _playerSubs.add(_player.playbackEventStream.listen((_) => _broadcastStateThrottled()));
     // just_audio 0.10 da los errores por errorStream (ya no por el onError de playbackEventStream).
-    _player.errorStream.listen(_onPlayerError);
+    _playerSubs.add(_player.errorStream.listen(_onPlayerError));
     // Duración real del fichero: detecta una canción DESCARGADA truncada (acaba mucho antes de lo que dice el catálogo)
     // para re-descargarla en vez de que suene a medias y auto-avance (ADR-0046).
-    _player.durationStream.listen(_onDuration);
-    _player.playingStream.listen((_) => _broadcastState());
+    _playerSubs.add(_player.durationStream.listen(_onDuration));
+    _playerSubs.add(_player.playingStream.listen((_) => _broadcastState()));
     // Aleatorio, repetir y saltos de posición (por ejemplo, al repetir una canción) cambian lo que se ve.
-    _player.shuffleModeEnabledStream.listen((_) => _broadcastState());
-    _player.loopModeStream.listen((_) => _broadcastState());
-    _player.positionDiscontinuityStream.listen((_) => _broadcastState());
-    _player.currentIndexStream.listen((index) {
+    _playerSubs.add(_player.shuffleModeEnabledStream.listen((_) => _broadcastState()));
+    _playerSubs.add(_player.loopModeStream.listen((_) => _broadcastState()));
+    _playerSubs.add(_player.positionDiscontinuityStream.listen((_) => _broadcastState()));
+    _playerSubs.add(_player.currentIndexStream.listen((index) {
       final items = queue.value;
       if (_active && index != null && index >= 0 && index < items.length) {
         mediaItem.add(items[index]);
@@ -143,9 +147,12 @@ class SonidosAudioHandler extends BaseAudioHandler
       }
       _lastIndex = index;
       _publish();
-    });
+    }));
     if (configureSession) unawaited(_configureSession());
   }
+
+  /// Subscripciones a los streams del AudioPlayer (ver constructor). Se cancelan en dispose().
+  final List<StreamSubscription<Object?>> _playerSubs = [];
 
   final LibraryStore _store;
 
@@ -1106,6 +1113,21 @@ class SonidosAudioHandler extends BaseAudioHandler
   /// Al quitar la app de recientes se para la música y se cierra el servicio y su notificación.
   @override
   Future<void> onTaskRemoved() => stop();
+
+  /// Libera los recursos del handler (streams + player). Útil en tests y, si en el futuro el
+  /// ciclo de vida de AudioService permite tirar el handler, también para liberar memoria en
+  /// producción. En producción actual el handler vive todo el proceso, así que no se llama.
+  Future<void> dispose() async {
+    _broadcastScheduled = false;
+    _cancelTimers();
+    _connectivitySub?.cancel();
+    _connectivitySub = null;
+    for (final sub in _playerSubs) {
+      await sub.cancel();
+    }
+    _playerSubs.clear();
+    await _player.dispose();
+  }
 
   @override
   Future<void> skipToNext() => playNext();
