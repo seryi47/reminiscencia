@@ -57,6 +57,27 @@ def extract_video_id(url: str):
     return match.group(1) if match else None
 
 
+# Fichero de cookies Netscape opcional para saltarse el bloqueo "Sign in to confirm you're not a bot"
+# que YouTube aplica cada vez más a yt-dlp (2026-12-20). Cómo generarlo UNA vez:
+#   1. En Chrome/Edge/Opera, instala la extensión "Get cookies.txt LOCALLY" (open source).
+#   2. Ve a youtube.com logueado con tu cuenta.
+#   3. Pulsa la extensión → "Export" → guarda como `youtube-cookies.txt` AL LADO de este server.py
+#      (o en /etc/reminiscencia-convert/ si quieres path global).
+#   4. Las cookies duran típicamente 3-6 meses; si vuelve a bloquear, re-exporta.
+# Sin este fichero se intenta `--cookies-from-browser safari` (Mac local). En Render no hay navegador,
+# así que los vídeos bot-protegidos fallarán; el pool cae al siguiente upstream (yttowav).
+COOKIES_FILE = Path(__file__).parent / "youtube-cookies.txt"
+FALLBACK_BROWSER = os.environ.get("COOKIES_BROWSER", "safari")  # 'safari' en Mac, '' en Render
+
+
+def _cookie_args():
+    if COOKIES_FILE.exists():
+        return ["--cookies", str(COOKIES_FILE)]
+    if FALLBACK_BROWSER:
+        return ["--cookies-from-browser", FALLBACK_BROWSER]
+    return []
+
+
 def run_convert(job_id: str, url: str, title: str):
     out_dir = WORK_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -70,6 +91,7 @@ def run_convert(job_id: str, url: str, title: str):
         "--audio-format", "wav",
         "--audio-quality", "0",
         "-o", out_tpl,
+        *_cookie_args(),
         url,
     ]
     with jobs_lock:

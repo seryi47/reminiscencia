@@ -63,3 +63,13 @@ audio-library/staging/
 netlify-dist/
 .netlify/
 .vercel
+
+# Cookies de YouTube para yt-dlp del convert-server (ADR-0054 ampliado 2026-12-20).
+# NUNCA commitear: contienen la sesión personal del user.
+convert-server/youtube-cookies.txt
+youtube-cookies.txt
+**/youtube-cookies.txt
+
+# Basura macOS
+.DS_Store
+**/.DS_Store
