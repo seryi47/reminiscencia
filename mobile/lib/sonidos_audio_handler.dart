@@ -116,7 +116,7 @@ class SonidosAudioHandler extends BaseAudioHandler
           audioPipeline: AudioPipeline(androidAudioEffects: [_loudness]),
         );
     unawaited(_loudness.setEnabled(true));
-    _player.playbackEventStream.listen((_) => _broadcastState());
+    _player.playbackEventStream.listen((_) => _broadcastStateThrottled());
     // just_audio 0.10 da los errores por errorStream (ya no por el onError de playbackEventStream).
     _player.errorStream.listen(_onPlayerError);
     // Duración real del fichero: detecta una canción DESCARGADA truncada (acaba mucho antes de lo que dice el catálogo)
@@ -224,6 +224,15 @@ class SonidosAudioHandler extends BaseAudioHandler
   final Stream<bool> Function() _connectivityChanges;
   bool _waitingForNetwork = false;
   StreamSubscription<bool>? _connectivitySub;
+
+  /// Coalesce de `playbackEventStream` (ADR-0036 ampliado 2026-12-20): ese stream es el
+  /// firehose de just_audio (decenas de eventos por segundo durante la carga de una canción y
+  /// al hacer seek). Cada broadcast publica el estado al servicio nativo (binder Android), al
+  /// mediaItem y a notificadores — es la fuente dominante de IPC/CPU en reposo musical. La
+  /// bandera agrupa las llamadas del mismo tick en una sola microtask. Los demás streams
+  /// (playing, shuffle, loop, positionDiscontinuity) publican síncronos para que los tests y
+  /// la respuesta a `handleInterruption`/`togglePlayPause` no observen latencia.
+  bool _broadcastScheduled = false;
 
   Future<void> _serial = Future<void>.value();
 
@@ -1217,6 +1226,18 @@ class SonidosAudioHandler extends BaseAudioHandler
       speed: _player.speed,
       updatedAt: DateTime.now(),
     );
+  }
+
+  /// Si ya hay un broadcast encolado en el tick actual, no hace nada: el que vendrá leerá
+  /// `_player.*` cuando se ejecute y publicará el estado más reciente. Si no hay ninguno, lo
+  /// programa como microtask (misma cola del event loop).
+  void _broadcastStateThrottled() {
+    if (_broadcastScheduled) return;
+    _broadcastScheduled = true;
+    scheduleMicrotask(() {
+      _broadcastScheduled = false;
+      _broadcastState();
+    });
   }
 
   void _broadcastState() {
