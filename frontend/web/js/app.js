@@ -1190,6 +1190,26 @@ const ctx = {
   uploadLabel,
   colorOf,
   folderName: (id) => state.catalog.folderById.get(id)?.name ?? null,
+  /** Botón "Vaciar historial" de la vista "Tus subidas" (contexto `uploads`). Limpia el tracker en memoria +
+   *  localStorage + IndexedDB de audios locales (reminiscencia-audio-local). Las canciones ya publicadas en la
+   *  biblioteca pública NO se tocan. Después recarga la vista. Añadido 2026-12-14 para evitar que el user tenga
+   *  que pegar scripts en consola para limpiar fantasmas (caso del import de playlist YouTube con 191 entradas
+   *  huérfanas). */
+  clearUploadTracker: async () => {
+    try {
+      const n = uploads?.clearAll?.() ?? 0;
+      try {
+        if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
+          indexedDB.deleteDatabase('reminiscencia-audio-local');
+        }
+      } catch (_) { /* no hay IDB (navegador muy limitado): el tracker ya se vació */ }
+      toast(n > 0 ? `Historial de subidas vaciado (${n}).` : 'El historial ya estaba vacío.');
+      render({ routeChanged: false });
+    } catch (error) {
+      console.warn('No se ha podido vaciar el historial de subidas:', error);
+      toast('No se ha podido vaciar el historial.');
+    }
+  },
   albumContext,
   playlistContext,
   albumContexts,

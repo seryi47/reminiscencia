@@ -994,6 +994,24 @@ export function createUploadTracker(deps = {}) {
     },
     /** ¿Hay archivos convirtiéndose o subiéndose? (perderlos al cerrar la página sí importa). */
     busy: () => entries.some((entry) => [S.QUEUED, S.CONVERTING, S.SENDING].includes(entry.item.state)),
+    /**
+     * Vacía TODO el historial de subidas en este navegador. Útil cuando hay entries "fantasma" tras un rescate
+     * manual del servidor (caso del 2026-12-14 con 191 entradas huérfanas: el servidor se limpió pero el tracker
+     * local seguía mostrándolas como "Publicándose…" / "No se ha podido subir"). Devuelve cuántas se vaciaron.
+     *
+     * NO borra copias locales de IndexedDB (`reminiscencia-audio-local`): quien quiera reset total debe también
+     * invocar `indexedDB.deleteDatabase('reminiscencia-audio-local')`. Lo hace el botón "Vaciar historial" de la
+     * vista de subidas; aquí solo el estado del tracker.
+     */
+    clearAll() {
+      const count = entries.length;
+      if (count === 0) return 0;
+      entries.length = 0;
+      publishChain = Promise.resolve();
+      writeStorage(storage, null);
+      emit();
+      return count;
+    },
     /** Olvida entries cuyo songId asignado está en la lista (típicamente, tras eliminar la canción del catálogo).
      *  Evita acumular trackers de subidas ya borradas (dejaba el icono "No se ha podido subir"). Devuelve cuántas. */
     forgetBySongIds(songIds) {

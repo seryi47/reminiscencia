@@ -128,6 +128,27 @@ export function renderCollection(main, ctx, contextId) {
       on: { click: () => ctx.startAlbumSelection(context.folder.id) },
     }, icon('check', { size: 16 }), el('span', { class: 'album-select-label' }, 'Seleccionar')));
   }
+  // 2026-12-14: botón "Vaciar historial" en el contexto "Tus subidas". Antes la única forma de limpiar el tracker
+  // fantasma era un script de 20 líneas en consola (localStorage + IndexedDB). Ahora un click abre confirm, borra
+  // el tracker + la IndexedDB de audios locales + recarga la vista.
+  if (context.kind === 'uploads' && typeof ctx.clearUploadTracker === 'function') {
+    actions.append(el('button', {
+      type: 'button',
+      class: 'button button-outline button-small',
+      'aria-label': 'Vaciar historial de subidas en este navegador',
+      'data-testid': 'uploads-clear-all',
+      'data-key': 'uploads-clear-all',
+      on: {
+        click: async () => {
+          const ok = typeof confirm === 'function'
+            ? confirm('¿Vaciar el historial de subidas en este navegador?\n\nLas canciones ya publicadas siguen en tu biblioteca.')
+            : true;
+          if (!ok) return;
+          await ctx.clearUploadTracker();
+        },
+      },
+    }, icon('trash', { size: 16 }), el('span', null, 'Vaciar historial')));
+  }
   const menuItems = collectionMenuItems(ctx, context, editDetails);
   if (menuItems.length > 0) {
     const more = iconButton('more', `Más opciones para ${context.title}`, {
