@@ -1,10 +1,12 @@
 // Pruebas de extremo a extremo con el Worker de Cloudflare (ADR-0029): la web servida con WORKER_API_BASE apuntando al
 // Worker simulado (código real de worker/src/index.js en otro origen, con R2 en memoria; helpers/worker.mjs) sube por
-// él, cambia portadas al momento (bucket público + índice) y las confirma en segundos, lee el índice al abrir y, si el
-// Worker no responde, vuelve a las funciones de Vercel simuladas. El audio (ADR-0031) suena por el Worker simulado
-// (service worker → /audio/<id>.opus del Worker) y, si el Worker falla, desde el propio origen. Las imágenes y el
-// índice del bucket público (pub-….r2.dev) se sirven desde el bucket simulado interceptando las peticiones del
-// navegador.
+// él, cambia portadas al momento (bucket público + índice) y las confirma en segundos y lee el índice al abrir. El
+// audio (ADR-0031) suena por el Worker simulado (service worker → /audio/<id>.opus del Worker) y, si el Worker falla,
+// desde el propio origen. Las imágenes y el índice del bucket público (pub-….r2.dev) se sirven desde el bucket
+// simulado interceptando las peticiones del navegador.
+//
+// Vercel retirado como hosting activo (ADR-0034 + commit 1582535): el bloque de aislamiento comprueba que la web ya no
+// intenta llegar a ningún nombre de producción.
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,8 +15,8 @@ import { after, before, describe, it } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
 
 import { createTestCatalogOverrides, TEST_AUDIO_FILE } from "./helpers/catalogo-prueba.mjs";
-import { clickTestid, TEST_TIMEOUT_MS, textOf, waitVisible } from "./helpers/elementos.mjs";
-import { openApp, openCollection, openUpload, saveEdit, waitServiceWorker } from "./helpers/flujos.mjs";
+import { clickTestid, TEST_TIMEOUT_MS, waitVisible } from "./helpers/elementos.mjs";
+import { openApp, openCollection, saveEdit, waitServiceWorker } from "./helpers/flujos.mjs";
 import { launchBrowser, VIEWPORTS, withPage } from "./helpers/navegador.mjs";
 import { startStaticServer } from "./helpers/servidor.mjs";
 import { apiConfigOverride, startFakeWorker } from "./helpers/worker.mjs";
@@ -29,14 +31,6 @@ const prueba = (nombre, fn) => it(nombre, { timeout: TEST_TIMEOUT_MS }, fn);
 let server;
 let worker;
 let browser;
-// Funciones de Vercel simuladas (el respaldo): solo registran lo que les llega.
-const vercel = [];
-async function fakeVercel({ method, headers, body }) {
-  vercel.push({ method, type: headers["content-type"] ?? "", id: headers["x-portada-id"] ?? null, bytes: body.length });
-  if (method === "GET") return { json: { ok: true, incidencia: 1, estado: "abierta" } };
-  return { json: { ok: true, mensaje: "Guardado al momento en el catálogo.", parte: 0, partes: 1, completa: true, repetido: false, nombre: "x.opus" } };
-}
-fakeVercel.acceptsGet = true;
 
 before(async () => {
   worker = await startFakeWorker();
@@ -44,7 +38,6 @@ before(async () => {
   overrides.set("/js/api-config.js", apiConfigOverride(worker.url));
   server = await startStaticServer({
     overrides,
-    functions: new Map([["/api/subir", fakeVercel], ["/api/editar", fakeVercel]]),
     extraConnectSrc: [worker.url],
   });
   browser = await launchBrowser();
@@ -133,13 +126,13 @@ async function changeAlbumCover(page, color) {
   await saveEdit(page, "cover-save");
 }
 
-// TODO(deuda, re-investigado 2026-12-19 2º intento): además de los 2 subtests OBSOLETOS marcados con
-// `it.skip` abajo (Vercel fallback + chunks /api/subir), al desskipear el describe los OTROS 4 tests
-// fallan todos con "Falta data-testid=collection-title no aparece visible en 8s" (`waitVisible` en
-// `openCollection`). El worker simulado (`startFakeWorker` en helpers/worker.mjs) ya no cumple el
-// contrato que la app actual espera para cargar el catálogo y mostrar la vista del álbum. Este helper
-// también necesita rewrite para los endpoints nuevos (/api/catalogo/latest, presigned-R2) además de
-// mantener compat con /api/portadas y /audio/<id>.opus. Trabajo estimado: 3-4h.
+// TODO(deuda, 2026-12-20): los 4 tests de abajo quedaron skipeados tras ADR-0052 porque el worker
+// simulado (`startFakeWorker` en helpers/worker.mjs) ya no cumple el contrato que la app actual espera
+// para cargar el catálogo (los 4 fallan con "Falta data-testid=collection-title" en `waitVisible`). El
+// helper necesita rewrite para los endpoints nuevos (/api/catalogo/latest, presigned-R2) manteniendo
+// compat con /api/portadas y /audio/<id>.opus. Trabajo estimado: 3-4h. Ya se retiraron los 2 subtests
+// OBSOLETOS (Vercel fallback + chunks /api/subir con `manifiesto.json`) y el helper `fakeVercel`:
+// Vercel ya no es hosting activo (commit 1582535) y los chunks se sustituyeron por presigned-R2.
 describe.skip("Worker de Cloudflare (ADR-0029)", () => {
   prueba("Al abrir, el índice de portadas de R2 manda sobre la portada del catálogo", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
@@ -160,7 +153,6 @@ describe.skip("Worker de Cloudflare (ADR-0029)", () => {
 
   prueba("«Cambiar portada» va al Worker: bucket público e índice al momento, sin GitHub, y se confirma en segundos", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
-      vercel.length = 0;
       const githubBefore = worker.github.length;
       await serveBucket(page);
       await openApp(page, server.url);
@@ -172,38 +164,10 @@ describe.skip("Worker de Cloudflare (ADR-0029)", () => {
       assert.equal(image.httpMetadata.contentType, "image/jpeg");
       assert.deepEqual([image.bytes[0], image.bytes[1]], [0xff, 0xd8]);
       assert.equal(worker.github.length, githubBefore, "La portada no pasa por GitHub.");
-      assert.equal(vercel.length, 0, "Con el Worker vivo no se usa Vercel.");
       // Pendiente al momento y confirmada en la primera revisión (3 s): el índice ya la refleja.
       await page.waitForFunction(() => document.querySelector('[data-testid="toast"]')?.textContent === "Ya está guardado: «Álbum de prueba A».", { timeout: 15000 });
       await page.waitForFunction(() => !document.querySelector('[data-testid="sidebar-edits"]'), { timeout: 5000 });
       await page.waitForFunction((src) => document.querySelector('[data-testid="collection-header"] .collection-cover img')?.src === src, { timeout: 5000 }, `${AUDIO_ORIGIN}/${key}`);
-    }),
-  );
-
-  // 2026-12-19: OBSOLETO. El flujo chunks /api/subir con `manifiesto.json` se sustituyó por presigned-R2
-  // directo (ADR-0052 ampliación 2026-11-26) + `/api/upload/complete`. Reescribir asserts para el flujo
-  // nuevo (bucket privado + sha256 + buzon_publish). Trabajo: 2-3h, compartir fixtures con el bloque
-  // "Subir canciones" de funcional.e2e.mjs (skipeado por la misma razón).
-  it.skip("«Subir canciones» envía los trozos al Worker: bucket privado, manifiesto y aviso al workflow", () =>
-    withPage(browser, VIEWPORTS.escritorio, async (page) => {
-      vercel.length = 0;
-      await openApp(page, server.url);
-      await openUpload(page, VIEWPORTS.escritorio);
-      const soporte = await textOf(page, "upload-support").catch(() => "");
-      assert.equal(soporte, "", `Este Chrome no convierte a Opus: ${soporte}`);
-      await (await page.$('[data-testid="upload-file-input"]')).uploadFile(await tempFile("Tono por el Worker.wav", wavTone(1.5)));
-      await page.waitForFunction(() => {
-        const rows = [...document.querySelectorAll('[data-testid="upload-item"]')];
-        return rows.length === 1 && !["cola", "convirtiendo", "subiendo"].includes(rows[0].dataset.state);
-      }, { timeout: 60000 });
-      const manifests = [...worker.privateBucket.objects.keys()].filter((key) => key.endsWith("/manifiesto.json"));
-      assert.equal(manifests.length, 1);
-      assert.deepEqual(JSON.parse(worker.privateBucket.text(manifests[0])), { nombre: "Tono por el Worker.opus", partes: 1 });
-      const id = manifests[0].split("/")[1];
-      assert.ok(worker.privateBucket.objects.has(`entrada/${id}/0.part`));
-      assert.ok(worker.github.some((call) => call.path.endsWith("/dispatches") && call.body?.client_payload?.id === id));
-      assert.ok(worker.state.requests.includes("GET /api/salud"), "Antes de subir se pregunta al Worker.");
-      assert.equal(vercel.length, 0);
     }),
   );
 
@@ -252,31 +216,6 @@ describe.skip("Worker de Cloudflare (ADR-0029)", () => {
     }),
   );
 
-  // 2026-12-19: OBSOLETO. Vercel se retiró como hosting activo (commit 1582535): no hay fallback a sus
-  // funciones porque ya no existen. Si el Worker cae, hoy el cliente muestra error (lo controla el
-  // tracker tras el fix de silent-swallow, commit 3ea06b2) en lugar de hacer un fallback silencioso.
-  // Este test no tiene contraparte en el modelo nuevo; se retirará junto con `fakeVercel` cuando se
-  // reescriba el bloque entero. Trabajo: &lt;1h de retirada.
-  it.skip("Si el Worker no responde, la portada y la subida vuelven a Vercel", () =>
-    withPage(browser, VIEWPORTS.escritorio, async (page) => {
-      vercel.length = 0;
-      worker.state.down = true;
-      try {
-        await openApp(page, server.url);
-        await changeAlbumCover(page, [30, 30, 200]);
-        assert.deepEqual(vercel.map(({ method, type, id }) => ({ method, type, id })), [{ method: "POST", type: "image/jpeg", id: ALBUM_A }]);
-        await openUpload(page, VIEWPORTS.escritorio);
-        await (await page.$('[data-testid="upload-file-input"]')).uploadFile(await tempFile("Tono por Vercel.wav", wavTone(1)));
-        await page.waitForFunction(() => {
-          const rows = [...document.querySelectorAll('[data-testid="upload-item"]')];
-          return rows.length === 1 && !["cola", "convirtiendo", "subiendo"].includes(rows[0].dataset.state);
-        }, { timeout: 60000 });
-        assert.ok(vercel.some(({ method, type }) => method === "POST" && type === "audio/ogg"), JSON.stringify(vercel));
-      } finally {
-        worker.state.down = false;
-      }
-    }),
-  );
 });
 
 describe("Aislamiento de producción (incidente del 2026-11-06; ADR-0034)", () => {
