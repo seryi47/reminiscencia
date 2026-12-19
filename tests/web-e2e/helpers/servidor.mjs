@@ -32,12 +32,25 @@ const MIME_TYPES = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-// Cabecera Content-Security-Policy de vercel.json (regla «/(.*)»).
+// Cabecera Content-Security-Policy de _headers de Cloudflare (regla «/*»). Antes vivía en vercel.json, pero desde
+// 2026-12-14 vercel.json es solo un redirect 301 a cometia.es (commit 1582535): la fuente de verdad pasa a _headers.
 function readCsp(root) {
   try {
-    const config = JSON.parse(readFileSync(join(root, "vercel.json"), "utf8"));
-    const rule = config.headers?.find((item) => item.source === "/(.*)");
-    return rule?.headers?.find((item) => item.key === "Content-Security-Policy")?.value ?? null;
+    const text = readFileSync(join(root, "_headers"), "utf8");
+    // Fichero _headers: ruta sin sangría ("/*") seguida por cabeceras con sangría ("  Nombre: valor").
+    const lines = text.split(/\r?\n/);
+    let inUniversal = false;
+    for (const line of lines) {
+      if (line.trim() === "" || line.trim().startsWith("#")) continue;
+      if (!/^\s/.test(line)) {
+        inUniversal = line.trim() === "/*";
+        continue;
+      }
+      if (!inUniversal) continue;
+      const match = /^\s+Content-Security-Policy\s*:\s*(.+)$/i.exec(line);
+      if (match) return match[1].trim();
+    }
+    return null;
   } catch {
     return null;
   }

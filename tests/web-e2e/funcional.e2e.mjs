@@ -659,9 +659,13 @@ describe("Listas locales y «Me gusta»", () => {
   );
 });
 
-// TODO(deuda-adr-0052): migrar estos tests del `/api/editar` retirado (410 Gone) al nuevo
-// `/api/catalogo/edit` (X-Auth, catálogo en R2). Llevan rojos desde 2026-11-16 (commit 300d97f).
-// Reescribir los asserts y los fixtures de red del servidor de pruebas (tests/web-e2e/helpers/).
+// TODO(deuda-adr-0052, investigado 2026-12-19): el cliente con FEATURE_CATALOGO_R2 + sin Worker cae al camino
+// legacy `/api/editar` (edit-remote.js:68-80), así que el servidor de pruebas sigue sirviendo. PERO al desskipearlo
+// hoy falla al menos en "«Editar detalles» y «Cambiar portada» de un álbum" (funcional.e2e.mjs:747) porque el
+// menú contextual del álbum tiene una entrada NUEVA ("Eliminar álbum") que no existía cuando se escribió el test.
+// Es un test obsoleto por UI, no por API. Fix: actualizar array esperado a los 7 items (añadir "Eliminar álbum").
+// Puede haber más desincronizaciones UI similares. Trabajo estimado: 1-2h para revisar las ~10 pruebas de este
+// bloque y actualizar asserts a la UI actual. NO requiere cambios de código de producción.
 describe.skip("Editar canciones y álbumes (se guardan por /api/editar, sin GitHub)", () => {
   prueba("«Editar detalles» de una canción guarda edit_song con el título y el artista, sin abrir GitHub", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
@@ -888,7 +892,10 @@ describe.skip("Editar canciones y álbumes (se guardan por /api/editar, sin GitH
   );
 });
 
-// TODO(deuda-adr-0052): mismas ediciones por `/api/catalogo/edit` que arriba. Skip hasta migrar.
+// TODO(deuda-adr-0052, investigado 2026-12-19): igual que "Editar canciones y álbumes" — camino legacy
+// `/api/editar` sigue funcionando con FEATURE_CATALOGO_R2 + sin Worker. Falla por desincronización UI, no por API.
+// Fix: audit del bloque + actualización de asserts a la UI vigente. El mock `fakeEditFunction` del servidor sigue
+// siendo válido. Trabajo estimado: 1-2h.
 describe.skip("Ediciones pendientes (ADR-0027): se ven al momento, se confirman o se deshacen con aviso", () => {
   const SONG_3 = "S0000000000000003";
   const avisoEs = (page, text) => page.waitForFunction((t) => document.querySelector('[data-testid="toast"]')?.textContent === t, { timeout: 10000 }, text);
@@ -1004,7 +1011,9 @@ describe.skip("Ediciones pendientes (ADR-0027): se ven al momento, se confirman 
   );
 });
 
-// TODO(deuda-adr-0052): usan move_songs/order_album vía `/api/editar`. Migrar a `/api/catalogo/edit`.
+// TODO(deuda-adr-0052, investigado 2026-12-19): move_songs/order_album vía /api/editar legacy siguen funcionando
+// con FEATURE_CATALOGO_R2 + sin Worker. Mismo tipo de desfase UI que los bloques anteriores. El mock sirve igual.
+// Trabajo estimado: 1-2h de revisión + actualización de selectores/asserts vigentes.
 describe.skip("Álbumes: seleccionar varias y ordenar (ADR-0026)", () => {
   const casillas = (page) => page.$$eval('[data-testid="album-select-check"]', (boxes) => boxes.map((box) => [box.dataset.songId, box.checked]));
   const marcar = (page, songId) => page.click(`[data-testid="album-select-option"][data-song-id="${songId}"]`);
@@ -1160,9 +1169,14 @@ describe.skip("Álbumes: seleccionar varias y ordenar (ADR-0026)", () => {
   );
 });
 
-// TODO(deuda-adr-0052-ampliacion-2026-11-26): el `/api/subir` por trozos se sustituyó por subida
-// directa presigned-R2 + `/api/upload/complete`. Estos tests siguen mockeando la subida antigua.
-// Rojos desde 2026-11-16. Reescribir fixtures y asserts cuando se migre.
+// TODO(deuda-adr-0052-ampliacion-2026-11-26, investigado 2026-12-19): ESTE es el único bloque que REQUIERE
+// cambios de fixtures reales (no solo UI). Los tests mockean /api/subir por trozos, pero el cliente nuevo usa:
+//   1) POST /api/upload/presigned → { uploadUrl, uploadId }
+//   2) PUT <uploadUrl> con el Opus → 200
+//   3) POST /api/upload/complete body { uploadId, size_bytes } → { sha256 }
+//   4) POST /api/buzon/publish body { songs: [{ sha256, title, artist, ... }] } → { ok, version, event }
+// El helper `fakeUploadFunction` del servidor de pruebas (funcional.e2e.mjs:40-64) necesita rewrite completo
+// para los 4 endpoints. Trabajo estimado: 2-3h. NO requiere cambios de código de producción.
 describe.skip("Subir canciones", () => {
   const ESTADOS_EN_MARCHA = ["cola", "convirtiendo", "subiendo"];
 

@@ -223,8 +223,9 @@ function wav(seconds) {
   return buffer;
 }
 
-// TODO(deuda-adr-0052-ampliacion-2026-11-26): subida directa presigned-R2 en lugar de chunks a
-// `/api/subir`. Rojos desde 2026-11-16. Migrar fixtures al flujo nuevo.
+// TODO(deuda-adr-0052-ampliacion-2026-11-26, investigado 2026-12-19): mismo rewrite que "Subir canciones" del
+// funcional.e2e.mjs (4 endpoints nuevos). El `fakeUploadFunction` tiene que mockear la cadena presigned-R2
+// completa. Trabajo estimado: 1-2h una vez que el bloque de funcional esté migrado (compartir fixtures).
 describe.skip("Teléfono: hoja «Subir canciones» (ADR-0033)", () => {
   prueba("Filas sin desbordar, «Reintentar» bajo el texto, barra con su hueco, «Esperando para subir» y aviso en Tu biblioteca al cerrar (360 px)", () =>
     withPage(browser, TELEFONOS[0][1], async (page) => {

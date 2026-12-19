@@ -133,9 +133,10 @@ async function changeAlbumCover(page, color) {
   await saveEdit(page, "cover-save");
 }
 
-// TODO(deuda): la mayoría de estos tests asume que el audio pasa por `/api/editar` del Worker con
-// fallback a Vercel. Vercel retirado 2026-12-14 (commit 1582535) + la ruta de audio cambió a
-// `run_worker_first` directo (ADR-0034). Rojos desde 2026-11-16. Reescribir sin Vercel.
+// TODO(deuda, investigado 2026-12-19): REQUIERE REWRITE porque asume el modelo viejo donde el Worker era opcional
+// y había fallback a Vercel. Hoy (ADR-0034 + commit 1582535) el Worker es el único, Vercel solo redirige 301 a
+// cometia.es, y el audio va por `run_worker_first` directo. Varios tests aquí no tienen contraparte en el nuevo
+// modelo y habría que RETIRARLOS en lugar de migrar. Trabajo estimado: 2-3h de audit + reescritura/retirada.
 describe.skip("Worker de Cloudflare (ADR-0029)", () => {
   prueba("Al abrir, el índice de portadas de R2 manda sobre la portada del catálogo", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
