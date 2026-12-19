@@ -23,8 +23,16 @@ export const RIGHTS_TEXT = 'Al subir, declaras que tienes derecho a publicar est
 export const DONE_TEXT = 'Subida al momento a la biblioteca.';
 
 /** Activar/desactivar presigned-first. true por defecto desde ADR-0052 (2026-11-26) cuando el Worker tiene los
- *  secretos R2_* configurados. Si `false`, se usa siempre el flujo clásico de trozos por /api/subir. */
-export const FEATURE_PRESIGNED_UPLOAD = true;
+ *  secretos R2_* configurados. Si `false`, se usa siempre el flujo clásico de trozos por /api/subir.
+ *  Se puede desactivar antes de cargar la app con `globalThis.FEATURE_PRESIGNED_UPLOAD = false` (útil en e2e). */
+export const FEATURE_PRESIGNED_UPLOAD = (() => {
+  try {
+    if (typeof globalThis !== 'undefined' && 'FEATURE_PRESIGNED_UPLOAD' in globalThis) {
+      return globalThis.FEATURE_PRESIGNED_UPLOAD !== false;
+    }
+  } catch { /* sandbox */ }
+  return true;
+})();
 export const PUBLIC_UNSUPPORTED_TEXT = UNSUPPORTED_TEXT;
 const NETWORK_TEXT = 'No se ha podido conectar con el servidor. Comprueba la conexión e inténtalo de nuevo.';
 const RETRIES = 2; // reintentos de un trozo ante un fallo de red o un error temporal del servidor

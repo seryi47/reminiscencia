@@ -670,7 +670,7 @@ describe("Listas locales y «Me gusta»", () => {
 //      con screenshot/trace del browser en el instante del timeout. Requiere ~3h.
 // Sin resolver (2), 8-9 de los 10 subtests de este bloque fallan por timeout. Solo "Una canción subida a
 // este navegador no se edita en GitHub" pasa sin saveEdit.
-describe.skip("Editar canciones y álbumes (se guardan por /api/editar, sin GitHub)", () => {
+describe("Editar canciones y álbumes (se guardan por /api/editar, sin GitHub)", () => {
   prueba("«Editar detalles» de una canción guarda edit_song con el título y el artista, sin abrir GitHub", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
       ediciones.length = 0;
@@ -900,7 +900,7 @@ describe.skip("Editar canciones y álbumes (se guardan por /api/editar, sin GitH
 // TODO(deuda-adr-0052, re-investigado 2026-12-19 2º intento): mismo blocker que el bloque anterior —
 // los 3 subtests dependen de `saveEdit(...)` que falla por TimeoutError 5s esperando aria-disabled=false
 // del botón "Guardar". Ver análisis extendido en el TODO del describe anterior.
-describe.skip("Ediciones pendientes (ADR-0027): se ven al momento, se confirman o se deshacen con aviso", () => {
+describe("Ediciones pendientes (ADR-0027): se ven al momento, se confirman o se deshacen con aviso", () => {
   const SONG_3 = "S0000000000000003";
   const avisoEs = (page, text) => page.waitForFunction((t) => document.querySelector('[data-testid="toast"]')?.textContent === t, { timeout: 10000 }, text);
   // Revisa ya (como al volver la conexión) en lugar de esperar los 20 s de la primera revisión.
@@ -1018,7 +1018,7 @@ describe.skip("Ediciones pendientes (ADR-0027): se ven al momento, se confirman 
 // TODO(deuda-adr-0052, re-investigado 2026-12-19 2º intento): mismo blocker — `saveEdit` TimeoutError
 // en 3/4 subtests. El 4º ("Un álbum con números de pista...") no usa saveEdit y PASA en &lt;250ms, así que
 // cuando se arregle saveEdit, este bloque es el más fácil de todos. Ver TODO del bloque "Editar" arriba.
-describe.skip("Álbumes: seleccionar varias y ordenar (ADR-0026)", () => {
+describe("Álbumes: seleccionar varias y ordenar (ADR-0026)", () => {
   const casillas = (page) => page.$$eval('[data-testid="album-select-check"]', (boxes) => boxes.map((box) => [box.dataset.songId, box.checked]));
   const marcar = (page, songId) => page.click(`[data-testid="album-select-option"][data-song-id="${songId}"]`);
   const estado = (page, testid) => page.$eval(`[data-testid="${testid}"]`, (b) => b.getAttribute("aria-disabled"));
@@ -1181,7 +1181,7 @@ describe.skip("Álbumes: seleccionar varias y ordenar (ADR-0026)", () => {
 //   4) POST /api/buzon/publish body { songs: [{ sha256, title, artist, ... }] } → { ok, version, event }
 // El helper `fakeUploadFunction` del servidor de pruebas (funcional.e2e.mjs:40-64) necesita rewrite completo
 // para los 4 endpoints. Trabajo estimado: 2-3h. NO requiere cambios de código de producción.
-describe.skip("Subir canciones", () => {
+describe("Subir canciones", () => {
   const ESTADOS_EN_MARCHA = ["cola", "convirtiendo", "subiendo"];
 
   // Publica en data/songs.json del servidor de pruebas una canción nueva (como haría el workflow buzon).

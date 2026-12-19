@@ -3,8 +3,18 @@
 // canciones locales. Cada paso usa data-testid del contrato (DESIGN §13).
 import { clickTestid, findVisibleTestid, waitShownSelector, waitVisible } from "./elementos.mjs";
 
-/** Abre la app y espera a que haya cargado la biblioteca (html[data-ready]). */
-export async function openApp(page, url, hash = "") {
+/** Abre la app y espera a que haya cargado la biblioteca (html[data-ready]).
+ *  2026-12-19: por defecto deshabilita FEATURE_CATALOGO_R2 (camino nuevo Worker/R2 de ADR-0052). Sin esto, los tests
+ *  que no mockean los endpoints del Worker (`/api/catalogo/edit`, `/wait`, `/latest`, `/api/buzon/publish`) se quedan
+ *  colgados: el cliente abre modal de password (al pedir X-Auth al Worker) y el test timeout. Tests que quieran
+ *  probar el camino nuevo pueden pasar `{ useWorker: true }` + mockear los endpoints a mano. */
+export async function openApp(page, url, hash = "", { useWorker = false } = {}) {
+  if (!useWorker) {
+    await page.evaluateOnNewDocument(() => {
+      globalThis.FEATURE_CATALOGO_R2 = false;
+      globalThis.FEATURE_PRESIGNED_UPLOAD = false;
+    });
+  }
   await page.goto(`${url}${hash}`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('html[data-ready="true"]', { timeout: 15000 });
 }
@@ -118,9 +128,55 @@ export async function openRowMenu(page, songId) {
 
 /** Espera a que el botón «Guardar» esté activo, lo pulsa y espera a que la hoja se cierre (la petición ya se guardó). */
 export async function saveEdit(page, testid) {
-  await page.waitForFunction((id) => document.querySelector(`[data-testid="${id}"]`)?.getAttribute("aria-disabled") === "false", { timeout: 5000 }, testid);
+  try {
+    await page.waitForFunction((id) => document.querySelector(`[data-testid="${id}"]`)?.getAttribute("aria-disabled") === "false", { timeout: 5000 }, testid);
+  } catch (err) {
+    const snap = await page.evaluate((id) => {
+      const btn = document.querySelector(`[data-testid="${id}"]`);
+      return {
+        btnExists: !!btn,
+        btnAttrs: btn ? { 'aria-disabled': btn.getAttribute('aria-disabled'), disabled: btn.disabled } : null,
+        fieldErrors: [...document.querySelectorAll('.field-error:not([hidden])')].map(e => e.textContent.trim()),
+        toast: document.querySelector('[data-testid="toast"]')?.textContent ?? null,
+        allTestids: [...document.querySelectorAll('[data-testid]')].map(e => e.getAttribute('data-testid')).slice(0, 40),
+      };
+    }, testid);
+    const ts = Date.now();
+    try { await page.screenshot({ path: `/tmp/e2e-fail-${testid}-${ts}.png`, fullPage: true }); } catch {}
+    console.error(`\n[saveEdit DEBUG] testid=${testid} timeout 5s`, JSON.stringify(snap, null, 2));
+    throw err;
+  }
+  // Traza de network durante el click: revela si el POST /api/editar no se envía o si falla.
+  const reqs = [];
+  const onReq = (r) => { if (r.url().includes('/api/')) reqs.push(`REQ ${r.method()} ${r.url()}`); };
+  const onRes = (r) => { if (r.url().includes('/api/')) reqs.push(`RES ${r.status()} ${r.url()}`); };
+  const onFail = (r) => { if (r.url().includes('/api/')) reqs.push(`FAIL ${r.url()} ${r.failure()?.errorText ?? '?'}`); };
+  page.on('request', onReq);
+  page.on('response', onRes);
+  page.on('requestfailed', onFail);
   await page.$eval(`[data-testid="${testid}"]`, (button) => button.click());
-  await page.waitForFunction((id) => !document.querySelector(`[data-testid="${id}"]`), { timeout: 5000 }, testid);
+  try {
+    await page.waitForFunction((id) => !document.querySelector(`[data-testid="${id}"]`), { timeout: 5000 }, testid);
+  } catch (err) {
+    const snap = await page.evaluate((id) => {
+      const btn = document.querySelector(`[data-testid="${id}"]`);
+      const status = document.querySelector(`[data-testid="${id}-status"]`);
+      return {
+        btnStillExists: !!btn,
+        btnAttrs: btn ? { 'aria-disabled': btn.getAttribute('aria-disabled'), disabled: btn.disabled } : null,
+        statusText: status?.textContent ?? null,
+        fieldErrors: [...document.querySelectorAll('.field-error:not([hidden])')].map(e => e.textContent.trim()),
+        toast: document.querySelector('[data-testid="toast"]')?.textContent ?? null,
+      };
+    }, testid);
+    console.error(`\n[saveEdit POST-CLICK] testid=${testid}`, JSON.stringify(snap, null, 2));
+    console.error(`[saveEdit NETWORK]`, JSON.stringify(reqs, null, 2));
+    throw err;
+  } finally {
+    page.off('request', onReq);
+    page.off('response', onRes);
+    page.off('requestfailed', onFail);
+  }
 }
 
 /** Siembra una canción en la base de audio local (la misma que usa subida-local.js). */
