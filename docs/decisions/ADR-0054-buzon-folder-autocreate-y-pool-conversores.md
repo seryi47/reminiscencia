@@ -77,3 +77,8 @@ Fuera del alcance estricto del ADR pero del mismo incidente: tras el bug, el ún
 - **Hacer que el cliente cree la carpeta antes de subir.** Correcto pero grande: tocar homeostasia + spotify-transfer + lógica de ordenamiento + mapa playlist→folder en el catálogo. Lo dejamos para la iteración de limpieza (apunte 🟡 arriba). Entretanto, el auto-create del server tapa el 404 y devuelve al usuario una biblioteca funcional.
 - **Montar yt-dlp en un VPS propio o en Oracle Free Tier.** El usuario pidió explícitamente no usar VPS ni cuentas nuevas. El pool permite reemplazar o complementar `yttowav.org` con cualquier otro converter sin comprometerse con una plataforma concreta.
 - **Rotación ciega sin memoria de caídas.** El patrón de `YOUTUBE_UPSTREAMS` ya tiene memoria 5 min por host; copiarlo evita machacar a un upstream caído mientras el otro responde bien.
+
+## Post-publicación
+
+- **2026-12-19:** añadido 3er upstream `reminiscencia-convert.onrender.com` (Docker en Render free, backup always-on cuando el Mac está apagado). Pool final: `[Mac, Render, yttowav]`. Render se duerme a los 15 min sin tráfico; el cron horario `0 * * * *` del Worker (`/api/admin/convert-pool-health`) lo mantiene despierto.
+- **2026-12-19:** auto-update semanal de `yt-dlp` en Render vía `.github/workflows/convert-server-ytdlp-bump.yml` (cron domingos 05:00 UTC). Modifica `convert-server/.ytdlp-bump` → push → Render redeploya → Dockerfile ejecuta `pip install --upgrade yt-dlp`. Lanzable a mano con `gh workflow run convert-server-ytdlp-bump.yml` cuando YouTube rompa APIs entre semana.

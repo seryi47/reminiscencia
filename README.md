@@ -137,6 +137,25 @@ payload: {"op":"edit_song","song_id":"S<16 caracteres hexadecimales>","public":t
 
 El workflow `biblioteca` valida la petición, aplica el cambio al catálogo, guarda el resultado en `main` y responde en la incidencia. Si todo sale bien, la cierra. Si algo falla, le añade la etiqueta `error` y la deja abierta. En la prueba real del 2 de noviembre de 2026 (incidencias #1 a #3), cada petición tardó menos de dos minutos. La web se actualiza cuando Vercel despliega `main`.
 
+## Conversor de YouTube
+
+El Worker reenvía las descargas de YouTube (`convert`/`status`/`download`) a un **pool de tres upstreams** con failover automático (ADR-0054). El objetivo: resiliencia (nunca depender de un único servicio) sin pago (free tiers + Mac personal) y sin cuota (el Mac no comparte IP con otros usuarios).
+
+| # | Upstream | Dónde corre | Workers | Cuándo se usa |
+|---|---|---|---|---|
+| 1 | `convert.cometia.es` | Mac del dev vía Cloudflare Tunnel | 8 | Siempre que el Mac esté encendido (lo normal) |
+| 2 | `reminiscencia-convert.onrender.com` | Render.com free (Docker) | 4 | Fallback cuando el Mac apagado (24/7, mantenido vivo por cron horario) |
+| 3 | `api.yttowav.org` | Externo (yttowav, 40/día/IP) | — | Último respaldo si los dos propios caen |
+
+El Worker prueba por orden. Si un upstream falla con red / 5xx / 429 / 408, lo marca «caído 5 min» y pasa al siguiente. El `jobId` devuelto va prefijado con el índice del upstream (`0#…`, `1#…`, `2#…`) para que `/status` y `/download` enruten de vuelta al mismo. La lista se cambia en `env.CONVERT_UPSTREAMS` de `worker/wrangler.toml` sin tocar código.
+
+Monitorización:
+- `GET /api/admin/convert-pool-health` (con `X-Auth`) devuelve el estado de cada upstream (`up`, `downUntil`, `failureStreak`). Útil para debug.
+- Cron horario del Worker (`0 * * * *`) hace health check contra cada upstream; al 3º fallo consecutivo (~3 h) logea `console.error('ALERTA: <url> down …')` visible desde `wrangler tail`.
+- En el Mac, launchd `com.reminiscencia.convert-healthcheck` lanza notificación nativa macOS si el server Python local se cae.
+
+Más detalle y setup en [`convert-server/README.md`](convert-server/README.md) y [ADR-0054](docs/decisions/ADR-0054-buzon-folder-autocreate-y-pool-conversores.md).
+
 ## Documentación
 
 - [CLAUDE.md](CLAUDE.md): reglas de trabajo, restricciones y arquitectura.

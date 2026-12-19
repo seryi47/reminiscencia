@@ -1,0 +1,50 @@
+# Auto-update semanal de yt-dlp en Render (ADR-0054).
+# Render auto-deploy on push a main solo re-construye si cambia algo en convert-server/.
+# Este cron modifica convert-server/.ytdlp-bump semanalmente → push → Render redeploya
+# → Dockerfile ejecuta `pip install --no-cache-dir --upgrade yt-dlp` → nueva versión.
+#
+# yt-dlp cambia cada 2-3 semanas y YouTube rompe APIs sin avisar; redeploy semanal evita
+# que la Render se quede con una versión rota.
+#
+# Lanzar manualmente: `gh workflow run convert-server-ytdlp-bump.yml` o desde Actions UI.
+name: convert-server ytdlp bump
+
+on:
+  schedule:
+    - cron: "0 5 * * SUN"  # Domingos 05:00 UTC.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Bump convert-server/.ytdlp-bump
+        run: |
+          date -u +%Y-%m-%dT%H:%M:%SZ > convert-server/.ytdlp-bump
+          echo "Nuevo contenido:" && cat convert-server/.ytdlp-bump
+
+      - name: Commit y push si hay cambios
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "Sin cambios; skip."
+            exit 0
+          fi
+          git add convert-server/.ytdlp-bump
+          git commit -m "chore(convert-server): bump yt-dlp vía redeploy semanal
+
+          Toque semanal programado (ADR-0054) para forzar que Render re-construya el
+          Docker de reminiscencia-convert y ejecute 'pip install --upgrade yt-dlp'.
+          yt-dlp cambia cada 2-3 semanas y YouTube rompe APIs sin avisar.
+
+          Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>"
+          git push

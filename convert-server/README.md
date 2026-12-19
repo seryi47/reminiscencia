@@ -36,6 +36,23 @@ docker run -p 10000:10000 reminiscencia-convert
 curl http://localhost:10000/
 ```
 
+## Auto-update yt-dlp
+
+yt-dlp cambia cada 2-3 semanas (YouTube rompe APIs sin avisar). Render auto-deploy on
+push a `main` solo re-construye si cambia algo en `convert-server/`. Para forzar un
+redeploy semanal, el workflow `.github/workflows/convert-server-ytdlp-bump.yml` toca
+`convert-server/.ytdlp-bump` cada domingo a las 05:00 UTC y hace commit → Render
+redeploya → Dockerfile ejecuta `pip install --no-cache-dir --upgrade yt-dlp`.
+
+Para lanzarlo manualmente (si YouTube rompe algo entre semana):
+```bash
+gh workflow run convert-server-ytdlp-bump.yml
+# o desde GitHub Actions UI → "convert-server ytdlp bump" → Run workflow
+```
+
+El Dockerfile ya incluye `--upgrade yt-dlp` en el build, así que cualquier redeploy
+(aunque sea manual) saca la última versión.
+
 ## Free tier limits (Render)
 
 - 512 MB RAM
