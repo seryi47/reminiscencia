@@ -1,0 +1,42 @@
+# Sincroniza `frontend/web/data/{songs,folders,catalog}.json` con el R2 (fuente de verdad desde ADR-0052).
+# Estos ficheros son el FALLBACK que leen la APK y la web cuando `/api/catalogo/latest` del Worker no
+# responde (503, red mala, primera carga sin conexión). Sin esta sincronización, un Worker caído deja al
+# cliente con un catálogo congelado meses atrás. El pipeline antiguo (biblioteca.yml) que los mantenía
+# vivos quedó retirado con ADR-0052.
+#
+# Cada 6 h baja `/api/catalogo/latest`, regenera los 3 ficheros, y si hay cambios hace commit y push a main.
+# Idempotente: si el catálogo no cambió, el `git diff` está vacío y no se commitea.
+
+name: sync-data
+on:
+  schedule:
+    - cron: "0 */6 * * *"  # cada 6h
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-data
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Regenerar data/*.json desde R2
+        run: node scripts/sync_data_from_r2.mjs
+      - name: Commit + push si hay cambios
+        run: |
+          git config user.name "sync-data[bot]"
+          git config user.email "sync-data@users.noreply.github.com"
+          if git diff --quiet frontend/web/data/; then
+            echo "Sin cambios: el R2 no ha avanzado desde el último sync."
+            exit 0
+          fi
+          git add frontend/web/data/songs.json frontend/web/data/folders.json frontend/web/data/catalog.json
+          git commit -m "chore(data): sincronización automática con R2"
+          git push origin HEAD:main
