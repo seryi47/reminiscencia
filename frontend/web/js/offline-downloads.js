@@ -150,6 +150,12 @@ export function createOfflineDownloads(deps = {}) {
     active += 1;
     task.started = true;
     let error = null;
+    // Reanudar con HTTP Range (como hace la APK en library_store.dart) no se implementa aquí: la
+    // Cache API del navegador no admite escritura parcial a una entrada, y rehacer el ciclo
+    // fetch-combina-chunks-en-IndexedDB-y-mete-blob-en-Cache añade mucho código para poca ganancia
+    // (la web típicamente tiene mejor banda que el móvil, y los fallos a mitad son raros con el
+    // audio en R2). Si el usuario quiere reanudar, el reintento vuelve a descargar entero el
+    // fichero — la caché HTTP nativa del navegador suele servirlo desde su propio almacén.
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       if (task.controller.signal.aborted) break;
       task.bytes = 0;

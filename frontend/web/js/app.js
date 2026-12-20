@@ -1795,7 +1795,9 @@ async function loadPublicCatalog() {
       return;
     } catch (error) {
       console.warn('Reminiscencia: catálogo del Worker no disponible, caigo a /data/*.json.', error);
-      // Fallback al camino viejo si el Worker no responde (Vercel sigue sirviendo /data/songs.json).
+      // Fallback al camino viejo si el Worker no responde: el propio Worker sirve /data/songs.json
+      // como asset estático (ADR-0034, Vercel retirado en commit 1582535). Ese JSON se regenera cada
+      // 6h desde R2 por .github/workflows/sync-data.yml (2026-12-20).
     }
   }
   const [songs, folders] = await Promise.allSettled([fetchJson(DATA_URLS.songs, { cache: 'no-cache' }), fetchJson(DATA_URLS.folders, { cache: 'no-cache' })]);
