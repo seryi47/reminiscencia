@@ -520,7 +520,7 @@ void main() {
         // Una fila por archivo, con el nombre, el estado y la barra.
         expect(find.text('Canción de cuna.mp3'), findsOneWidget);
         expect(find.text('Charleston.wav'), findsOneWidget);
-        expect(find.text('Guardada en GitHub'), findsNWidgets(2));
+        expect(find.text('Guardada en la nube'), findsNWidgets(2));
         expect(
           find.descendant(
             of: find.byKey(const Key('uploads-panel')),
@@ -533,7 +533,7 @@ void main() {
         expect(find.text('Reproducir'), findsNWidgets(2));
         expect(
           tester.getSemantics(
-            find.bySemanticsLabel('Charleston.wav: Guardada en GitHub'),
+            find.bySemanticsLabel('Charleston.wav: Guardada en la nube'),
           ),
           isSemantics(isLiveRegion: true),
         );
@@ -663,7 +663,7 @@ void main() {
         await realWork(tester, t.services);
 
         expect(requests, hasLength(2));
-        expect(find.text('Guardada en GitHub'), findsOneWidget);
+        expect(find.text('Guardada en la nube'), findsOneWidget);
         expect(find.text('Reintentar'), findsNothing);
       },
     );
@@ -724,7 +724,7 @@ void main() {
           find.text('Error: «Roto.zip» está dañado o no es un ZIP válido.'),
           findsOneWidget,
         );
-        expect(find.text('Guardada en GitHub'), findsNWidgets(3));
+        expect(find.text('Guardada en la nube'), findsNWidgets(3));
         expect(find.text('0 de 3 publicadas'), findsOneWidget);
         expect(
           tester.getSemantics(

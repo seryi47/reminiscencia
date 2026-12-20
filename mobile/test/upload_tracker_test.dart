@@ -336,7 +336,7 @@ void main() {
     });
 
     test(
-      'cada paso hasta «Guardada en GitHub», con porcentaje por trozos',
+      'cada paso hasta «Guardada en la nube», con porcentaje por trozos',
       () async {
         converter = CountingConverter(bytes: 25);
         final t2 = tracker(chunkBytes: 10);
@@ -363,7 +363,7 @@ void main() {
           'Subiendo…',
           'Subiendo… 33 %',
           'Subiendo… 67 %',
-          'Guardada en GitHub',
+          'Guardada en la nube',
         ]);
         expect(requests, hasLength(3));
         // En cuanto termina la conversión ya es una canción que suena desde su copia local.

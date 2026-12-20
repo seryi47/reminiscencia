@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../app_error.dart';
 import '../local_audio.dart';
@@ -10,6 +11,12 @@ import '../theme.dart';
 import '../youtube_importer.dart';
 import '../youtube_imports_store.dart';
 import 'common.dart';
+
+/// Wrapper que permite silenciar WakeLock en tests (no hay plugin nativo disponible).
+typedef WakelockToggle = Future<void> Function(bool enable);
+WakelockToggle wakelockToggle = (enable) => enable
+    ? WakelockPlus.enable()
+    : WakelockPlus.disable();
 
 enum YoutubeDownloadState { idle, running, queued, error }
 
@@ -74,6 +81,10 @@ class YoutubeDownloads extends ChangeNotifier {
   final Map<String, YoutubeDownload> _byId = {};
   // Importaciones en curso (aún no entregadas a la cola de subidas): lo que se persiste para poder reanudarlo.
   final Map<String, PendingYoutubeImport> _pending = {};
+  // Contador de descargas activas: mantiene el WakeLock vivo mientras sea > 0, para que Android
+  // no meta el proceso en Doze y los Future.delayed/fetch del polling se queden congelados con la
+  // pantalla apagada (2026-12-20). Al llegar a 0 libera el WakeLock.
+  int _activeDownloads = 0;
   // Token de cancelación por descarga activa: permite cortar el sondeo/descarga (cancelación del usuario o pausa en
   // segundo plano). Sin esto, una importación lanzada desde el buscador no se podía detener y seguía gastando batería
   // y datos con la pantalla apagada.
@@ -120,12 +131,35 @@ class YoutubeDownloads extends ChangeNotifier {
     token.cancel();
   }
 
-  /// La app pasa a segundo plano: se cortan las descargas activas para no gastar batería ni datos con la pantalla
-  /// apagada. Se conservan en _pending (y en disco) para reanudarlas enteras al volver a primer plano.
+  /// La app pasa a segundo plano: ANTES cortábamos todo para ahorrar batería. Desde 2026-12-20 el
+  /// user quiere que las descargas continúen con la pantalla apagada: solo lo seguimos usando si
+  /// resume() quiere relanzar lo que quedó (no hay nada que cancelar). Dejado como API para no
+  /// romper tests y por si el usuario fuerza una pausa manual algún día.
   void suspend() {
-    for (final entry in _cancellations.entries) {
-      _suspended.add(entry.key);
-      entry.value.cancel();
+    // No-op desde 2026-12-20. Las descargas siguen vivas con WakeLock mientras `_activeDownloads > 0`.
+  }
+
+  /// Adquiere el WakeLock al empezar una descarga (contador: solo primera llamada lo activa).
+  Future<void> _acquireWakeLock() async {
+    _activeDownloads++;
+    if (_activeDownloads == 1) {
+      try {
+        await wakelockToggle(true);
+      } catch (_) {
+        // Sin plugin nativo (tests, desktop): seguimos sin WakeLock, la descarga se intenta igual.
+      }
+    }
+  }
+
+  /// Libera el WakeLock al terminar una descarga (contador: solo última llamada lo libera).
+  Future<void> _releaseWakeLock() async {
+    if (_activeDownloads > 0) _activeDownloads--;
+    if (_activeDownloads == 0) {
+      try {
+        await wakelockToggle(false);
+      } catch (_) {
+        // Sin plugin nativo: no hay nada que liberar.
+      }
     }
   }
 
@@ -207,6 +241,10 @@ class YoutubeDownloads extends ChangeNotifier {
     _cancellations[result.id] = cancellation;
     _userCancelled.remove(result.id);
     _suspended.remove(result.id);
+    // WakeLock: la descarga puede durar minutos y Android, con la pantalla apagada, metería el
+    // proceso en Doze congelando los Future.delayed/fetch del polling. El contador interno
+    // mantiene un único lock aunque haya N descargas simultáneas.
+    await _acquireWakeLock();
     List<YoutubeImportedAudio>? imported;
     try {
       if (!await services.library.canUpload()) {
@@ -278,6 +316,9 @@ class YoutubeDownloads extends ChangeNotifier {
     } finally {
       _cancellations.remove(result.id);
       if (imported != null) await importer.cleanup(imported);
+      // Libera el WakeLock cuando esta descarga termina. Si hay otras en curso el contador
+      // interno las sigue manteniendo activo.
+      await _releaseWakeLock();
     }
   }
 }

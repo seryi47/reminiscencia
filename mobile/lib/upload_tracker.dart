@@ -17,8 +17,11 @@ import 'song.dart';
 import 'worker_catalog_client.dart';
 import 'zip_audio.dart';
 
-/// Seguimiento de cada canción subida para todos, de principio a fin: conversión, subida por trozos,
-/// guardado en GitHub y publicación en la web (cuando aparece en `data/songs.json`).
+/// Seguimiento de cada canción subida para todos, de principio a fin: conversión, subida por trozos
+/// o por URL firmada (ADR-0052 ampliado 2026-11-26) al bucket privado de R2, y publicación en el
+/// catálogo del Worker vía `/api/buzon/publish`. Ya no pasa por GitHub (biblioteca.yml/buzon.yml
+/// quedaron retirados por ADR-0052); «data/songs.json» y «data/catalog.json» son solo fallback
+/// offline que regenera un cron desde el R2.
 ///
 /// En cuanto termina la conversión, la canción aparece en la biblioteca con «Publicándose…» y suena desde su
 /// copia Opus local. Batería: la publicación se comprueba cada 20 s, como mucho 10 minutos y SOLO con la app
@@ -32,7 +35,7 @@ import 'zip_audio.dart';
 /// nadie lo ve; antes eran 30 chequeos en 10 min, ahora 10. Reduce CPU/batería 3× en la cola.
 const Duration kPublishPollInterval = Duration(seconds: 60);
 
-/// Tras este tiempo desde que se guarda en GitHub, la canción pasa a «pendiente de aparecer».
+/// Tras este tiempo desde que se guarda en R2, la canción pasa a «pendiente de aparecer».
 /// Sigue comprobándose con la app en primer plano hasta reconocerla.
 const Duration kPublishPollLimit = Duration(minutes: 10);
 
@@ -239,7 +242,7 @@ class UploadEntry {
           : percent > 0
           ? 'Subiendo… $percent %'
           : 'Subiendo…',
-    UploadStage.saved => 'Guardada en GitHub',
+    UploadStage.saved => 'Guardada en la nube',
     UploadStage.publishing => 'Publicándose…',
     UploadStage.published =>
       alreadyPresent ? kAlreadyPublishedLabel : 'Publicada',

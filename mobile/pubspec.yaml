@@ -44,6 +44,11 @@ dependencies:
   ffmpeg_kit_flutter_new_audio: ^2.5.8
   file_picker: ^12.3.0
   connectivity_plus: ^7.3.1
+  # WakeLock para mantener la CPU despierta mientras hay descargas de YouTube activas (ADR nuevo
+  # 2026-12-20): sin él, Android mete el proceso en Doze y los Future.delayed/fetch del `_pollJob`
+  # se congelan. Se adquiere/libera solo en `youtube_downloads.start/finish` — no se deja
+  # permanentemente activo (consume batería extra).
+  wakelock_plus: ^1.2.8
   url_launcher: ^6.3.2
   image: ^4.12.0
   archive: ^4.6.0
