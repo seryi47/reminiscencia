@@ -30,12 +30,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 # Configuración de red (env vars):
-#   - PORT: Render lo asigna (10000 default). Mac local: puerto fijo 7823 (tunnel apunta ahí).
-#   - HOST: 0.0.0.0 en Render (contenedor Docker, acepta cualquier interface).
-#           127.0.0.1 en Mac (solo loopback, el tunnel de Cloudflare expone a internet).
-# Por defecto son los valores del Mac (127.0.0.1:7823) para que al copiar tal cual al ~/Library/ del Mac
-# funcione sin tocar nada. Render ya setea PORT y HOST desde render.yaml.
-HOST = os.environ.get("HOST", "127.0.0.1")
+#   - PORT: Render lo asigna (fijado a algo tipo 10000); Mac local no lo pone → default 7823 (donde apunta
+#           el tunnel de Cloudflare).
+#   - HOST: en Render debe ser 0.0.0.0 (contenedor Docker, acepta cualquier interface); en Mac basta loopback.
+# AUTODETECCIÓN: si PORT viene del entorno, estamos en un host remoto (típicamente Render/Fly/Heroku) y
+# por defecto escuchamos en 0.0.0.0; si no, estamos en Mac local y usamos 127.0.0.1. Así el deploy en
+# Render funciona aunque la env HOST explícita del render.yaml no se propague (incidente 2026-12-20:
+# render.yaml tenía HOST=0.0.0.0 pero Render arrancó con HOST default 127.0.0.1 y el port-scanner no
+# encontró puertos abiertos en 0.0.0.0).
+_PORT_FROM_ENV = "PORT" in os.environ
+HOST = os.environ.get("HOST", "0.0.0.0" if _PORT_FROM_ENV else "127.0.0.1")
 PORT = int(os.environ.get("PORT", "7823"))
 # Render free tier solo tiene 512MB RAM; reducimos workers y hacemos yt-dlp ligero.
 WORKERS = int(os.environ.get("WORKERS", "4"))
