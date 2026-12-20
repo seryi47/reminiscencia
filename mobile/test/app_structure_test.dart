@@ -697,6 +697,15 @@ void main() {
         await settle(tester);
         await tapUpload(tester, t.services);
 
+        // CI es más lento que local; `realWork` sale por timeout antes de que las 3 subidas lleguen
+        // al MockClient (2026-12-20). Esperamos activamente a que las 3 peticiones estén registradas.
+        await tester.runAsync(() async {
+          for (var i = 0; i < 200 && requests.length < 3; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        });
+        await settle(tester);
+
         expect(requests.map((r) => r.headers['X-Nombre-Archivo']), [
           '01%20Canci%C3%B3n%20de%20cuna.mp3',
           '02%20Pasodoble.flac',
