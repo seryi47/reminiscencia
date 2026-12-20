@@ -1,11 +1,11 @@
-/* Recortador de audio (ADR-0053). Usa los tokens de tokens.css para coherencia con el resto de la web
-   (DESIGN §2, estética Spotify). El modal vive dentro de <dialog class="dialog audio-editor">: hereda
-   el chasis de .dialog (ancho, backdrop, radio) y encima pinta las piezas propias del editor. */
+/* Recortador de audio (ADR-0053, rediseño 2026-12-20). Modal centrado, waveform + timeline arriba,
+   transporte (play grande + reloj + zoom + preview + duración) debajo. Usa tokens.css para
+   coherencia con el resto de la web (DESIGN §2, estética Spotify). */
 
 .audio-editor {
-  width: min(720px, calc(100vw - 32px));
-  max-height: 90vh;
-  max-height: 90dvh;
+  width: min(880px, calc(100vw - 32px));
+  max-height: 92vh;
+  max-height: 92dvh;
   padding: 0;
   background: var(--surface);
   color: var(--text);
@@ -75,40 +75,120 @@
 .ae-icon-btn:active { transform: scale(0.95); }
 .ae-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+.ae-icon-btn-sm { width: 32px; height: 32px; }
+
 /* Info */
 .ae-info {
   margin: 0;
-  padding: 0 24px 16px;
+  padding: 0 24px 12px;
   color: var(--text-2);
   font-size: var(--text-s);
   line-height: 1.45;
 }
 
-/* Waveform */
-.ae-waveform {
+/* Waveform + timeline */
+.ae-waveform-wrap {
   margin: 0 24px;
-  padding: 16px;
-  min-height: 160px;
+  padding: 12px;
   background: var(--elevated);
-  border-radius: var(--radius);
-  position: relative;
-}
-
-/* Toolbar */
-.ae-toolbar {
+  border-radius: calc(var(--radius) * 1.5);
+  border: 1px solid rgba(255, 255, 255, 0.04);
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  padding: 16px 24px 4px;
+  flex-direction: column;
+  gap: 6px;
 }
 
+.ae-timeline {
+  min-height: 18px;
+  color: var(--text-2);
+}
+
+.ae-waveform {
+  min-height: 160px;
+  position: relative;
+  /* La barra de desplazamiento del zoom va a vivir aquí (wavesurfer la crea sola). */
+  overflow: hidden;
+}
+
+/* Transporte (play + reloj + zoom + preview + duración) */
+.ae-transport {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 24px 4px;
+  flex-wrap: wrap;
+}
+
+.ae-transport-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ae-transport-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* Play grande (estilo Spotify) */
+.ae-play-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+
+.ae-play-btn:hover { background: var(--accent-hover); transform: scale(1.05); }
+.ae-play-btn:active { transform: scale(0.96); }
+.ae-play-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+.ae-play-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* Reloj 0:23 / 4:56 */
+.ae-time {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ae-time-now { font-size: var(--text-l); }
+.ae-time-sep { color: var(--text-2); font-weight: 600; }
+.ae-time-total { color: var(--text-2); font-size: var(--text-m); }
+
+/* Grupo de zoom */
+.ae-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: var(--tile);
+  border-radius: 999px;
+}
+
+/* Duración original → nueva */
 .ae-duration {
-  margin-left: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 2px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .ae-duration-label {
@@ -145,6 +225,17 @@
   font-weight: 700;
 }
 
+/* Barra «Marcar trozo a borrar» */
+.ae-add-bar {
+  display: flex;
+  padding: 4px 24px 8px;
+}
+
+.ae-add-bar .ae-btn {
+  width: 100%;
+  justify-content: center;
+}
+
 /* Hint y lista de regiones */
 .ae-hint {
   margin: 12px 24px 8px;
@@ -159,7 +250,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 160px;
+  max-height: 180px;
   overflow-y: auto;
 }
 
@@ -167,16 +258,17 @@
   color: var(--text-2);
   font-size: var(--text-s);
   font-style: italic;
-  padding: 8px 12px;
+  padding: 10px 14px;
   background: var(--elevated);
   border-radius: var(--radius-small);
+  text-align: center;
 }
 
 .ae-region {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 10px 12px;
   background: var(--card);
   border-radius: var(--radius-small);
   border: 1px solid rgba(233, 20, 41, 0.35);
@@ -186,26 +278,55 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--danger);
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   flex-shrink: 0;
 }
 
-.ae-region-time {
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
+.ae-region-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ae-region-input {
+  width: 72px;
+  padding: 6px 8px;
+  background: var(--elevated);
   color: var(--text);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--radius-small);
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-s);
+  font-weight: 700;
+  text-align: center;
+}
+
+.ae-region-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+
+.ae-region-sep {
+  color: var(--text-2);
+  font-weight: 700;
 }
 
 .ae-region-length {
   color: var(--text-2);
   font-size: var(--text-s);
   font-variant-numeric: tabular-nums;
+  min-width: 48px;
+  text-align: right;
 }
 
 .ae-region-remove {
@@ -221,6 +342,7 @@
   border-radius: 50%;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
+  flex-shrink: 0;
 }
 
 .ae-region-remove:hover {
@@ -233,7 +355,7 @@
   outline-offset: 2px;
 }
 
-/* Botones */
+/* Botones de texto */
 .ae-btn {
   display: inline-flex;
   align-items: center;
@@ -247,7 +369,7 @@
   font-size: var(--text-s);
   font-weight: 700;
   cursor: pointer;
-  transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+  transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease, border-color 0.15s ease;
 }
 
 .ae-btn:hover { background: var(--card-hover); }
@@ -267,6 +389,11 @@
   color: var(--text);
 }
 
+.ae-btn-ghost-active {
+  background: var(--row-hover);
+  color: var(--accent);
+}
+
 .ae-btn-primary {
   background: var(--accent);
   color: var(--on-accent);
@@ -275,11 +402,25 @@
 
 .ae-btn-primary:hover { background: var(--accent-hover); }
 
+/* Botón outline con color de acento (el "Marcar trozo") */
+.ae-btn-primary-outline {
+  background: transparent;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  padding: 10px 18px;
+}
+
+.ae-btn-primary-outline:hover {
+  background: rgba(233, 20, 41, 0.1);
+  color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
 .ae-btn-label {
   font-weight: 700;
 }
 
-/* Barra de progreso */
+/* Barra de progreso (al guardar) */
 .ae-progress {
   margin: 12px 24px 0;
   height: 6px;
@@ -297,7 +438,7 @@
   transition: width 0.25s ease;
 }
 
-/* Estado */
+/* Estado (texto debajo del progreso) */
 .ae-status {
   margin: 10px 24px 0;
   min-height: 1.4em;
@@ -332,11 +473,24 @@
   }
   .ae-header { padding: 16px 16px 10px; }
   .ae-info, .ae-hint, .ae-status { margin-left: 16px; margin-right: 16px; }
-  .ae-waveform { margin: 0 16px; padding: 12px; min-height: 140px; }
-  .ae-toolbar { padding: 12px 16px 4px; }
+  .ae-waveform-wrap { margin: 0 16px; padding: 10px; }
+  .ae-waveform { min-height: 140px; }
+  .ae-transport { padding: 12px 16px 4px; gap: 10px; }
+  .ae-transport-right { gap: 8px; }
+  .ae-duration { border-left: none; padding-left: 0; align-items: flex-end; }
+  .ae-add-bar { padding: 4px 16px 6px; }
   .ae-regions-list { margin: 0 16px; }
   .ae-progress { margin: 10px 16px 0; }
   .ae-actions { padding: 16px; }
-  .ae-duration { margin-left: 0; width: 100%; align-items: flex-start; }
   .ae-title { font-size: var(--text-m); white-space: normal; }
+  .ae-play-btn { width: 44px; height: 44px; }
+  .ae-region-input { width: 66px; padding: 8px 6px; }
+  .ae-region { padding: 10px 10px; }
+}
+
+/* Botón del service worker, cuando el navegador del user esté en modo high-contrast
+   (Windows). En móviles no se usa, pero los simuladores SÍ. */
+@media (prefers-contrast: more) {
+  .ae-region { border-width: 2px; }
+  .ae-region-input { border-width: 2px; }
 }

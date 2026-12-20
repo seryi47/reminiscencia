@@ -1,19 +1,22 @@
-// Recortador de audio (ADR-0053): editor cliente-side con WaveSurfer.js + ffmpeg-wasm. Abre un modal con la onda
-// completa de la canción, deja marcar una o varias "regiones a borrar" (principio, medio, final), hace el corte
-// localmente con ffmpeg-wasm (`-c copy`, LOSSLESS a nivel de página Opus) y sube el resultado a
+// Recortador de audio (ADR-0053 rev. 2026-12-20): editor cliente-side con WaveSurfer.js (waveform +
+// regions + timeline) y ffmpeg-wasm. Abre un modal con la onda completa de la canción, deja marcar
+// una o varias "regiones a borrar" (principio, medio, final), hace el corte localmente con
+// ffmpeg-wasm (`-c copy`, LOSSLESS a nivel de página Opus) y sube el resultado a
 // POST /api/song/<id>/replace_audio del Worker, que sobreescribe R2 y actualiza el catálogo.
 //
-// Carga perezosa (lazy): WaveSurfer y ffmpeg-wasm se descargan solo al abrir el editor (son ~1 MB + ~10 MB)
-// desde unpkg (admitido por script-src de la CSP).
+// Rediseño 2026-12-20 (sobre la versión 2026-12-14):
+//   - Timeline persistente encima del waveform (plugin oficial de wavesurfer).
+//   - Tiempo actual visible junto al botón play ("0:23 / 4:56") que se actualiza en tiempo real.
+//   - Zoom (menos / más / ajustar) con botones y rueda del ratón.
+//   - Vista previa del resultado: reproduce saltando las regiones rojas, exactamente como quedará
+//     el fichero guardado (sin necesidad de ffmpeg).
+//   - Inputs numéricos por región (h:m:s) para precisión que no permite el arrastre.
+//   - Separación visual clara entre conservado y marcado a borrar (badge + línea).
 //
-// Autorización: usa el X-Auth que ya guarda la sesión principal (js/auth.js). El usuario no teclea nada nuevo.
+// Carga perezosa (lazy): WaveSurfer y ffmpeg-wasm se descargan solo al abrir el editor (son ~1 MB +
+// ~10 MB) desde unpkg (admitido por script-src de la CSP).
 //
-// Nota (2026-12-14): esta revisión arregla 2 bugs que impedían el funcionamiento en producción.
-//   1) `el()` usaba `className` y `onclick:` como atributos sueltos: eso termina en setAttribute, que la CSP
-//      bloquea como "inline event handler" y el Spotify-style no mapea `className`→`class`. Ahora usamos
-//      `class` y el canal `on: { click: ... }`.
-//   2) WaveSurfer hace fetch() a una Blob URL para cargar el audio; `connect-src` de _headers no incluía
-//      `blob:`. Se añadió en el mismo commit; sin él WaveSurfer lanzaba "Failed to fetch".
+// Autorización: usa el X-Auth que ya guarda la sesión principal (js/auth.js).
 
 import { api } from './api-config.js';
 import { buildHeaders, isValidAuth, STORAGE_KEY as AUTH_STORAGE_KEY, ACTOR_KEY } from './auth.js';
@@ -40,6 +43,7 @@ function readStoredActor() {
 // CDN ESM para WaveSurfer y ffmpeg-wasm. unpkg entrega el módulo ESM listo.
 const WAVESURFER_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/wavesurfer.esm.js';
 const WAVESURFER_REGIONS_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/plugins/regions.esm.js';
+const WAVESURFER_TIMELINE_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/plugins/timeline.esm.js';
 const FFMPEG_URL = 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/esm/index.js';
 const FFMPEG_UTIL_URL = 'https://unpkg.com/@ffmpeg/util@0.12.2/dist/esm/index.js';
 const FFMPEG_CORE_URL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
@@ -47,12 +51,38 @@ const FFMPEG_WASM_URL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-
 
 let ffmpegInstance = null;
 
+/** Formato mm:ss, para toda la UI. */
 function fmtTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const total = Math.round(seconds);
   const m = Math.floor(total / 60);
   const s = String(total % 60).padStart(2, '0');
   return `${m}:${s}`;
+}
+
+/** Formato mm:ss.dec (1 decimal) para precisión en inputs numéricos. */
+export function fmtTimePrecise(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00.0';
+  const whole = Math.floor(seconds);
+  const dec = Math.round((seconds - whole) * 10);
+  const m = Math.floor(whole / 60);
+  const s = String(whole % 60).padStart(2, '0');
+  return `${m}:${s}.${dec}`;
+}
+
+/** Parsea "m:ss.d" o "ss.d" o un número → segundos. Null si inválido. */
+export function parseTime(text) {
+  if (typeof text !== 'string') return null;
+  const clean = text.trim();
+  if (clean === '') return null;
+  const asNumber = Number(clean);
+  if (Number.isFinite(asNumber) && asNumber >= 0) return asNumber;
+  const match = /^(\d+):([0-5]?\d)(?:\.(\d+))?$/.exec(clean);
+  if (!match) return null;
+  const m = Number(match[1]);
+  const s = Number(match[2]);
+  const dec = match[3] ? Number(`0.${match[3]}`) : 0;
+  return m * 60 + s + dec;
 }
 
 /** Segmentos a CONSERVAR (fuera de las regiones rojas). Se solapan, se recortan a [0, duration]. */
@@ -157,6 +187,10 @@ const ICON_CLOSE = 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.4
 const ICON_PLUS = 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z';
 const ICON_CHECK = 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z';
 const ICON_TRASH = 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z';
+const ICON_ZOOM_IN = 'M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zM9.5 14C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM12 10h-2v2H9v-2H7V9h2V7h1v2h2z';
+const ICON_ZOOM_OUT = 'M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zM9.5 14C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM7 9h5v1H7z';
+const ICON_FIT = 'M9 11H7v2h2v2H7v-1H5v3h4v2H5a2 2 0 01-2-2v-3h2v-1H3V9h2V8H3V5a2 2 0 012-2h4v2H5v3h2V8h2zM15 3h4a2 2 0 012 2v3h-2V5h-4zM19 11h2v3a2 2 0 01-2 2h-4v-2h4z';
+const ICON_PREVIEW = 'M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 110-10 5 5 0 010 10zm0-8a3 3 0 100 6 3 3 0 000-6z';
 
 /** Abre el modal del editor. song es la canción normalizada (con id, title, audio). */
 export async function openAudioEditor(song, { onReplaced } = {}) {
@@ -190,10 +224,40 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
   );
   const header = el('header', { class: 'ae-header' }, titleHost, closeBtn);
 
+  // Línea de ayuda (se completa cuando la onda está lista).
   const infoLine = el('p', { class: 'ae-info', 'data-testid': 'ae-info' }, 'Cargando onda…');
-  const waveformHost = el('div', { class: 'ae-waveform', 'data-testid': 'ae-waveform' });
 
-  // Contador de duración estilizado: original → nuevo.
+  // Timeline encima + waveform (WaveSurfer pinta su timeline dentro del dialog).
+  const timelineHost = el('div', { class: 'ae-timeline', 'data-testid': 'ae-timeline' });
+  const waveformHost = el('div', { class: 'ae-waveform', 'data-testid': 'ae-waveform' });
+  const waveformWrap = el('div', { class: 'ae-waveform-wrap' }, timelineHost, waveformHost);
+
+  // Lector de tiempo: 1:23 / 4:56 — grande, tabular-nums.
+  const timeNow = el('span', { class: 'ae-time-now', 'data-testid': 'ae-time-now' }, '0:00');
+  const timeTotal = el('span', { class: 'ae-time-total', 'data-testid': 'ae-time-total' }, '0:00');
+  const timeDisplay = el('div', { class: 'ae-time' }, timeNow, el('span', { class: 'ae-time-sep' }, '/'), timeTotal);
+
+  // Botón play principal (grande, redondo, estilo Spotify).
+  const playBtn = el('button', {
+    type: 'button',
+    class: 'ae-play-btn',
+    'data-testid': 'ae-play',
+    'aria-label': 'Reproducir',
+  }, iconSvg(ICON_PLAY, { size: 22 }));
+
+  // Zoom.
+  const zoomOutBtn = el('button', { type: 'button', class: 'ae-icon-btn ae-icon-btn-sm', 'data-testid': 'ae-zoom-out', 'aria-label': 'Reducir zoom' }, iconSvg(ICON_ZOOM_OUT, { size: 18 }));
+  const zoomInBtn = el('button', { type: 'button', class: 'ae-icon-btn ae-icon-btn-sm', 'data-testid': 'ae-zoom-in', 'aria-label': 'Aumentar zoom' }, iconSvg(ICON_ZOOM_IN, { size: 18 }));
+  const zoomFitBtn = el('button', { type: 'button', class: 'ae-icon-btn ae-icon-btn-sm', 'data-testid': 'ae-zoom-fit', 'aria-label': 'Ajustar a la ventana' }, iconSvg(ICON_FIT, { size: 18 }));
+  const zoomGroup = el('div', { class: 'ae-zoom-group', role: 'group', 'aria-label': 'Zoom' }, zoomOutBtn, zoomFitBtn, zoomInBtn);
+
+  // Vista previa del resultado (saltando regiones rojas).
+  const previewBtn = el('button', { type: 'button', class: 'ae-btn ae-btn-ghost ae-btn-icon', 'data-testid': 'ae-preview', 'aria-label': 'Previsualizar resultado' },
+    iconSvg(ICON_PREVIEW, { size: 18 }),
+    el('span', { class: 'ae-btn-label' }, 'Vista previa'),
+  );
+
+  // Contador de duración: original → nuevo.
   const origValue = el('span', { class: 'ae-duration-value', 'data-testid': 'ae-duration-orig' }, '0:00');
   const newValue = el('span', { class: 'ae-duration-value ae-duration-new', 'data-testid': 'ae-duration-new' }, '0:00');
   const durationBox = el('div', { class: 'ae-duration' },
@@ -205,20 +269,20 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
     ),
   );
 
-  const playBtn = el('button', { type: 'button', class: 'ae-btn ae-btn-icon', 'data-testid': 'ae-play', 'aria-label': 'Reproducir' },
-    iconSvg(ICON_PLAY, { size: 20 }),
-    el('span', { class: 'ae-btn-label' }, 'Reproducir'),
-  );
-  const addBtn = el('button', { type: 'button', class: 'ae-btn ae-btn-icon', 'data-testid': 'ae-add-region' },
-    iconSvg(ICON_PLUS, { size: 20 }),
+  const transportLeft = el('div', { class: 'ae-transport-left' }, playBtn, timeDisplay);
+  const transportRight = el('div', { class: 'ae-transport-right' }, zoomGroup, previewBtn, durationBox);
+  const transport = el('div', { class: 'ae-transport' }, transportLeft, transportRight);
+
+  // Botón añadir región.
+  const addBtn = el('button', { type: 'button', class: 'ae-btn ae-btn-primary-outline ae-btn-icon', 'data-testid': 'ae-add-region' },
+    iconSvg(ICON_PLUS, { size: 18 }),
     el('span', { class: 'ae-btn-label' }, 'Marcar trozo a borrar'),
   );
+  const addBar = el('div', { class: 'ae-add-bar' }, addBtn);
 
-  const toolbar = el('div', { class: 'ae-toolbar' }, playBtn, addBtn, durationBox);
-
-  const regionsHint = el('p', { class: 'ae-hint' }, 'Los trozos marcados en rojo se quitarán de la canción.');
+  const regionsHint = el('p', { class: 'ae-hint' }, 'Los trozos marcados en rojo se quitarán de la canción. Arrastra los bordes o escribe el inicio y el final.');
   const regionsListEl = el('ul', { class: 'ae-regions-list', 'data-testid': 'ae-regions-list' });
-  const regionsEmpty = el('li', { class: 'ae-regions-empty' }, 'No hay trozos marcados todavía.');
+  const regionsEmpty = el('li', { class: 'ae-regions-empty' }, 'Todavía no has marcado ningún trozo.');
   regionsListEl.appendChild(regionsEmpty);
 
   const progressBar = el('div', { class: 'ae-progress', hidden: '' },
@@ -236,8 +300,9 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
   dialog.append(
     header,
     infoLine,
-    waveformHost,
-    toolbar,
+    waveformWrap,
+    transport,
+    addBar,
     regionsHint,
     regionsListEl,
     progressBar,
@@ -254,12 +319,35 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
   let audioBuffer = null;
   const regionState = new Map();
 
+  // Preview saltos: el loop checa currentTime contra regiones ordenadas y salta a su final.
+  let previewActive = false;
+  function sortedRemoveRanges() {
+    return Array.from(regionState.values())
+      .map(({ start, end }) => [start, end])
+      .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
+      .sort((a, b) => a[0] - b[0]);
+  }
+  function maybeSkipDeletedRegion() {
+    if (!previewActive || !wavesurfer) return;
+    const t = wavesurfer.getCurrentTime();
+    for (const [a, b] of sortedRemoveRanges()) {
+      if (t >= a && t < b) {
+        try { wavesurfer.setTime(Math.min(totalDuration, b)); } catch { /* ignora */ }
+        return;
+      }
+    }
+  }
+
   function setPlayButton(playing) {
-    playBtn.replaceChildren(
-      iconSvg(playing ? ICON_PAUSE : ICON_PLAY, { size: 20 }),
-      el('span', { class: 'ae-btn-label' }, playing ? 'Pausar' : 'Reproducir'),
-    );
+    playBtn.replaceChildren(iconSvg(playing ? ICON_PAUSE : ICON_PLAY, { size: 22 }));
     playBtn.setAttribute('aria-label', playing ? 'Pausar' : 'Reproducir');
+  }
+
+  function updatePreviewLabel() {
+    const label = previewBtn.querySelector('.ae-btn-label');
+    if (label) label.textContent = previewActive ? 'Vista previa: ON' : 'Vista previa';
+    previewBtn.classList.toggle('ae-btn-ghost-active', previewActive);
+    previewBtn.setAttribute('aria-pressed', previewActive ? 'true' : 'false');
   }
 
   function paintMeta() {
@@ -268,6 +356,7 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
     origValue.textContent = fmtTime(totalDuration);
     newValue.textContent = fmtTime(kept);
     newValue.classList.toggle('ae-duration-dim', kept === totalDuration);
+    timeTotal.textContent = fmtTime(totalDuration);
 
     regionsListEl.replaceChildren();
     if (regs.length === 0) {
@@ -278,6 +367,41 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
       .slice()
       .sort((a, b) => a.start - b.start)
       .forEach((r, i) => {
+        // Inputs numéricos editables (con blur revalidating).
+        const startInput = el('input', {
+          type: 'text',
+          class: 'ae-region-input',
+          value: fmtTimePrecise(r.start),
+          'aria-label': `Inicio del trozo ${i + 1}`,
+          'data-testid': `ae-region-start-${i}`,
+        });
+        const endInput = el('input', {
+          type: 'text',
+          class: 'ae-region-input',
+          value: fmtTimePrecise(r.end),
+          'aria-label': `Final del trozo ${i + 1}`,
+          'data-testid': `ae-region-end-${i}`,
+        });
+        function commitInputs() {
+          const newStart = parseTime(startInput.value);
+          const newEnd = parseTime(endInput.value);
+          if (newStart == null || newEnd == null) {
+            startInput.value = fmtTimePrecise(r.start);
+            endInput.value = fmtTimePrecise(r.end);
+            return;
+          }
+          const clampedStart = Math.max(0, Math.min(totalDuration, newStart));
+          const clampedEnd = Math.max(clampedStart + 0.1, Math.min(totalDuration, newEnd));
+          try { r.region.setOptions({ start: clampedStart, end: clampedEnd }); } catch { /* ignora */ }
+          r.start = clampedStart;
+          r.end = clampedEnd;
+          paintMeta();
+        }
+        startInput.addEventListener('blur', commitInputs);
+        endInput.addEventListener('blur', commitInputs);
+        startInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); commitInputs(); } });
+        endInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); commitInputs(); } });
+
         const remove = el('button', {
           type: 'button',
           class: 'ae-region-remove',
@@ -289,10 +413,15 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
             paintMeta();
           } },
         }, iconSvg(ICON_TRASH, { size: 16 }));
+
         const li = el('li', { class: 'ae-region' },
           el('span', { class: 'ae-region-badge' }, String(i + 1)),
-          el('span', { class: 'ae-region-time' }, `${fmtTime(r.start)} – ${fmtTime(r.end)}`),
-          el('span', { class: 'ae-region-length' }, `(${fmtTime(r.end - r.start)})`),
+          el('span', { class: 'ae-region-range' },
+            startInput,
+            el('span', { class: 'ae-region-sep' }, '→'),
+            endInput,
+          ),
+          el('span', { class: 'ae-region-length' }, `${fmtTime(r.end - r.start)}`),
           remove,
         );
         regionsListEl.appendChild(li);
@@ -318,11 +447,19 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
     const blob = new Blob([audioBuffer], { type: 'audio/ogg' });
     const blobUrl = URL.createObjectURL(blob);
 
-    const [{ default: WaveSurfer }, { default: RegionsPlugin }] = await Promise.all([
+    const [{ default: WaveSurfer }, { default: RegionsPlugin }, { default: TimelinePlugin }] = await Promise.all([
       import(/* @vite-ignore */ WAVESURFER_URL),
       import(/* @vite-ignore */ WAVESURFER_REGIONS_URL),
+      import(/* @vite-ignore */ WAVESURFER_TIMELINE_URL),
     ]);
     regionsPlugin = RegionsPlugin.create();
+    const timelinePlugin = TimelinePlugin.create({
+      container: timelineHost,
+      height: 18,
+      timeInterval: 10,
+      primaryLabelInterval: 30,
+      style: 'font-size:10px;color:var(--text-2);',
+    });
     wavesurfer = WaveSurfer.create({
       container: waveformHost,
       waveColor: 'rgba(179, 179, 179, 0.75)',
@@ -334,12 +471,13 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
       barRadius: 1,
       height: 160,
       url: blobUrl,
-      plugins: [regionsPlugin],
+      minPxPerSec: 20,
+      plugins: [regionsPlugin, timelinePlugin],
     });
 
     wavesurfer.on('ready', () => {
       totalDuration = wavesurfer.getDuration();
-      infoLine.textContent = 'Pulsa «Marcar trozo a borrar» en el punto donde quieres quitar un trozo. Puedes arrastrar sus bordes y crear varios.';
+      infoLine.textContent = 'Marca los trozos que quieres quitar y pulsa «Guardar cambios». La «Vista previa» reproduce cómo quedará.';
       paintMeta();
     });
     wavesurfer.on('error', (err) => {
@@ -348,6 +486,16 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
     wavesurfer.on('play', () => setPlayButton(true));
     wavesurfer.on('pause', () => setPlayButton(false));
     wavesurfer.on('finish', () => setPlayButton(false));
+    wavesurfer.on('audioprocess', (seconds) => {
+      timeNow.textContent = fmtTime(seconds);
+      maybeSkipDeletedRegion();
+    });
+    wavesurfer.on('seeking', (seconds) => {
+      timeNow.textContent = fmtTime(seconds);
+    });
+    wavesurfer.on('interaction', (seconds) => {
+      timeNow.textContent = fmtTime(seconds);
+    });
 
     regionsPlugin.on('region-created', (region) => {
       region.setOptions({ color: 'rgba(233, 20, 41, 0.35)' });
@@ -372,6 +520,25 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
       const end = Math.min(totalDuration, start + 2);
       regionsPlugin.addRegion({ start, end, drag: true, resize: true, color: 'rgba(233, 20, 41, 0.35)' });
     });
+    zoomInBtn.addEventListener('click', () => {
+      try { wavesurfer.zoom(Math.min(400, (wavesurfer.options.minPxPerSec ?? 20) * 1.5)); wavesurfer.options.minPxPerSec = Math.min(400, (wavesurfer.options.minPxPerSec ?? 20) * 1.5); } catch { /* ignora */ }
+    });
+    zoomOutBtn.addEventListener('click', () => {
+      try { const z = Math.max(10, (wavesurfer.options.minPxPerSec ?? 20) / 1.5); wavesurfer.zoom(z); wavesurfer.options.minPxPerSec = z; } catch { /* ignora */ }
+    });
+    zoomFitBtn.addEventListener('click', () => {
+      try {
+        const w = waveformHost.clientWidth || 600;
+        const fit = Math.max(10, Math.floor(w / Math.max(1, totalDuration)));
+        wavesurfer.zoom(fit); wavesurfer.options.minPxPerSec = fit;
+      } catch { /* ignora */ }
+    });
+    previewBtn.addEventListener('click', () => {
+      previewActive = !previewActive;
+      updatePreviewLabel();
+      if (previewActive) maybeSkipDeletedRegion();
+    });
+
     saveBtn.addEventListener('click', async () => {
       if (regionState.size === 0) {
         status.textContent = 'No has marcado ningún trozo a borrar. Nada que guardar.';
@@ -381,6 +548,7 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
       cancelBtn.disabled = true;
       playBtn.disabled = true;
       addBtn.disabled = true;
+      previewBtn.disabled = true;
       status.textContent = 'Recortando con ffmpeg…';
       setProgress(0);
       try {
@@ -391,6 +559,7 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
           cancelBtn.disabled = false;
           playBtn.disabled = false;
           addBtn.disabled = false;
+          previewBtn.disabled = false;
           hideProgress();
           return;
         }
@@ -418,12 +587,15 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
         cancelBtn.disabled = false;
         playBtn.disabled = false;
         addBtn.disabled = false;
+        previewBtn.disabled = false;
         hideProgress();
       }
     });
   } catch (error) {
     infoLine.textContent = `No se ha podido abrir el editor: ${error?.message ?? error}`;
   }
+
+  updatePreviewLabel();
 
   dialog.addEventListener('close', () => {
     try { wavesurfer?.destroy(); } catch { /* */ }

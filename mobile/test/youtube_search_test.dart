@@ -5,10 +5,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:reminiscencia/app_error.dart';
+import 'package:reminiscencia/ui/youtube_results.dart';
 import 'package:reminiscencia/youtube_importer.dart';
 import 'package:reminiscencia/youtube_stream.dart';
 
 import 'support/fakes.dart';
+
+// 2026-12-20: stub del WakeLock para que los tests no llamen al plugin nativo (MissingPluginException).
+void _installWakelockStub() {
+  wakelockToggle = (_) async {};
+}
 
 class _FakeResolver implements YoutubeStreamResolver {
   final List<String> asked = [];
@@ -96,6 +102,8 @@ void main() {
   });
 
   group('buscador', () {
+    setUp(_installWakelockStub);
+
     testWidgets('sin coincidencias busca solo en YouTube y Escuchar reproduce', (
       tester,
     ) async {

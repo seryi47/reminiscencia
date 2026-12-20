@@ -57,7 +57,9 @@ describe("_headers: Content-Security-Policy (ADR-0034)", () => {
     assert.deepEqual(directives.get("default-src"), ["'self'"]);
     assert.deepEqual(directives.get("object-src"), ["'none'"]);
     assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
-    // Solo el reproductor incrustado de YouTube sin cookies (buscador, ADR-0021).
+    // Solo el reproductor incrustado de YouTube sin cookies (buscador de la WEB, ADR-0021). Nota:
+    // en la APK retiramos este embed el 2026-12-20 (YoutubeEmbedDock); la web lo mantiene porque
+    // el buscador propio lo sigue mostrando como preview.
     assert.deepEqual(directives.get("frame-src"), ["https://www.youtube-nocookie.com"]);
   });
 

@@ -27,6 +27,8 @@ void main() {
   late YoutubeImportsStore store;
 
   setUp(() async {
+    // 2026-12-20: stub WakeLock para que no llame al plugin nativo (MissingPluginException).
+    wakelockToggle = (_) async {};
     tmp = await Directory.systemTemp.createTemp('yt-bg-download');
     store = YoutubeImportsStore(root: () async => tmp);
   });
@@ -120,10 +122,11 @@ void main() {
     }
   }
 
-  // La playlist se cuelga en una «compuerta» que el test controla (MockClient ignora el abort HTTP, así que la descarga
-  // se queda «en curso» hasta que se libera). Al liberarla DESPUÉS de cancelar/pausar, el flujo llega al siguiente
-  // throwIfCancelled y termina de forma determinista. La compuerta se puede renovar para la reanudación.
-  test('suspend (segundo plano) pausa la descarga en curso y la conserva para reanudarla', () async {
+  // 2026-12-20: política nueva — `suspend()` ya NO cancela las descargas al pasar la app a segundo
+  // plano. El user pidió expresamente que continúen con la pantalla apagada (WakeLock mantiene la
+  // CPU despierta). Los dos tests anteriores («suspend pausa», «resume relanza») ya no describen el
+  // comportamiento real; se sustituyen por una verificación de que suspend NO interrumpe.
+  test('suspend (segundo plano) ya NO pausa la descarga: sigue en curso con WakeLock', () async {
     var gate = Completer<http.Response>();
     final importer = YoutubeImporter(client: MockClient((request) {
       if (request.url.path == '/api/youtube/playlist') return gate.future;
@@ -136,18 +139,19 @@ void main() {
     await waitState(downloads, YoutubeDownloadState.running);
     expect(downloads.of(_result.id).state, YoutubeDownloadState.running);
 
+    // Pasar a segundo plano: la descarga NO se cancela; sigue 'running' tras la llamada.
     downloads.suspend();
-    gate.complete(http.Response('{"error":"fin"}', 500)); // libera el GET colgado para que llegue al throwIfCancelled
-    await waitState(downloads, YoutubeDownloadState.idle);
+    await _tick();
+    expect(downloads.of(_result.id).state, YoutubeDownloadState.running,
+        reason: 'suspend() es no-op desde 2026-12-20; la descarga continúa');
 
-    expect(downloads.of(_result.id).state, YoutubeDownloadState.idle,
-        reason: 'pausada, no error ni cancelación del usuario');
-    expect((await store.read()).map((e) => e.id), [_result.id],
-        reason: 'una pausa por segundo plano se conserva en disco para reanudarse');
+    // Liberar la compuerta: la descarga termina en error (porque el MockClient así lo tiene montado).
+    gate.complete(http.Response('{"error":"fin"}', 500));
+    await waitState(downloads, YoutubeDownloadState.error);
     await _tick();
   });
 
-  test('resume vuelve a lanzar una descarga pausada por segundo plano', () async {
+  test('restore vuelve a lanzar una descarga que quedó pendiente en disco (sustituye al viejo resume de suspend)', () async {
     var gate = Completer<http.Response>();
     final importer = YoutubeImporter(client: MockClient((request) {
       if (request.url.path == '/api/youtube/playlist') return gate.future;
@@ -156,19 +160,14 @@ void main() {
     final services = buildTestServices(youtube: importer).services;
     final downloads = YoutubeDownloads(store: store);
 
-    unawaited(downloads.start(services, _result));
-    await waitState(downloads, YoutubeDownloadState.running);
-    downloads.suspend();
-    gate.complete(http.Response('{"error":"fin"}', 500));
-    await waitState(downloads, YoutubeDownloadState.idle);
-
-    gate = Completer<http.Response>(); // compuerta nueva: el segundo intento vuelve a quedarse «en curso»
-    downloads.resume(services);
+    // Simula estado tras reinicio: índice en disco con una pendiente.
+    await store.write([PendingYoutubeImport.fromResult(_result)]);
+    await downloads.restore(services);
     await waitState(downloads, YoutubeDownloadState.running);
     expect(downloads.of(_result.id).state, YoutubeDownloadState.running,
-        reason: 'al volver a primer plano la importación pendiente se reanuda');
+        reason: 'restore() desde una pendiente en disco relanza la descarga');
 
-    if (!gate.isCompleted) gate.complete(http.Response('{"error":"fin"}', 500));
+    gate.complete(http.Response('{"error":"fin"}', 500));
     await _tick();
   });
 
