@@ -11,7 +11,6 @@ import '../theme.dart';
 import '../playback.dart';
 import '../update_check.dart';
 import '../upload_tracker.dart';
-import '../youtube_embed.dart';
 import 'youtube_results.dart';
 import 'common.dart';
 import 'home_page.dart';
@@ -21,7 +20,6 @@ import 'player.dart';
 import 'recognize_sheet.dart';
 import 'search_page.dart';
 import 'update_flow.dart';
-import 'youtube_embed_dock.dart';
 
 /// Pestañas de la app. No hay perfiles, cuentas ni modos: la app abre siempre en Inicio.
 enum AppTab { home, search, library }
@@ -48,10 +46,8 @@ class _HomeShellState extends State<HomeShell> {
   StreamSubscription<PendingEditNotice>? _editNotices;
   late final ValueListenable<NowPlaying> _nowPlaying;
 
-  // La música y el vídeo incrustado no suenan a la vez.
-  void _closeEmbedWhenMusicPlays() {
-    if (_nowPlaying.value.playing) youtubeEmbed.close();
-  }
+  // 2026-12-20: YoutubeEmbedDock retirado. Antes había un closer automático que cerraba el embed
+  // cuando empezaba a sonar música. Ya no hace falta.
 
   static const _dismissedUpdateKey = 'dismissed_update_version';
 
@@ -106,12 +102,14 @@ class _HomeShellState extends State<HomeShell> {
       },
       onPause: () {
         library.pauseImport();
-        // Corta las descargas de YouTube en curso: no gastan batería ni datos con la pantalla apagada; se reanudan al volver.
-        youtubeDownloads.suspend();
+        // 2026-12-20: antes llamábamos `youtubeDownloads.suspend()` al pasar a segundo plano para
+        // ahorrar batería/datos, pero el user quiere que las descargas CONTINÚEN con la pantalla
+        // apagada. Ahora solo pausamos el importador de la biblioteca (`library.pauseImport()`,
+        // que es la reindexación sin red); las descargas de YouTube siguen su curso bajo el
+        // WakeLock + Foreground Service del AudioService.
       },
     );
     _nowPlaying = widget.services.playback.nowPlaying;
-    _nowPlaying.addListener(_closeEmbedWhenMusicPlays);
     // Aviso en cualquier pestaña cuando se publica una subida.
     _notices = library.uploads.notices.listen(_showNotice);
     // Aviso cuando un cambio enviado llega a todos o no se ha podido guardar (ADR-0027).
@@ -146,7 +144,6 @@ class _HomeShellState extends State<HomeShell> {
   void dispose() {
     _notices?.cancel();
     _editNotices?.cancel();
-    _nowPlaying.removeListener(_closeEmbedWhenMusicPlays);
     _lifecycle.dispose();
     super.dispose();
   }
@@ -237,7 +234,9 @@ class _HomeShellState extends State<HomeShell> {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        const YoutubeEmbedDock(),
+                        // YoutubeEmbedDock retirado 2026-12-20: el user no quiere un reproductor
+                        // visual por encima del miniplayer cuando falla el streaming directo. El
+                        // flujo nuevo es: streaming directo si funciona, si no, descarga + mensaje.
                         miniPlayer,
                       ],
                     ),
@@ -278,7 +277,7 @@ class _HomeShellState extends State<HomeShell> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const YoutubeEmbedDock(),
+                // YoutubeEmbedDock retirado 2026-12-20 (ver nota arriba).
                 miniPlayer,
                 NavigationBar(
                   selectedIndex: _tab.index,

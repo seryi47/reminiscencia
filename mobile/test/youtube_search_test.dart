@@ -5,8 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:reminiscencia/app_error.dart';
-import 'package:reminiscencia/ui/youtube_embed_dock.dart';
-import 'package:reminiscencia/youtube_embed.dart';
 import 'package:reminiscencia/youtube_importer.dart';
 import 'package:reminiscencia/youtube_stream.dart';
 
@@ -140,15 +138,10 @@ void main() {
     });
 
     testWidgets(
-      'si YouTube no deja sacar el audio, Escuchar abre el reproductor incrustado',
+      'si YouTube no deja sacar el audio, Escuchar NO abre el reproductor incrustado '
+      '(2026-12-20: el dock se retiró; se descarga y se avisa)',
       (tester) async {
         setWindow(tester, const Size(400, 900));
-        youtubeEmbedViewBuilder = (context, id) =>
-            SizedBox(key: Key('fake-embed-$id'));
-        addTearDown(() {
-          youtubeEmbed.close();
-          youtubeEmbedViewBuilder = (context, id) => const SizedBox();
-        });
         final calls = <Uri>[];
         final t = buildTestServices(
           youtube: _importer(calls),
@@ -170,13 +163,12 @@ void main() {
         );
         await tester.tap(find.byKey(const Key('youtube-listen-dQw4w9WgXcQ')));
         await settle(tester);
-        expect(find.byKey(const Key('youtube-embed')), findsOneWidget);
-        expect(find.byKey(const Key('fake-embed-dQw4w9WgXcQ')), findsOneWidget);
-        expect(t.playback.log.any((e) => e.startsWith('stream:')), isFalse);
-
-        await tester.tap(find.byKey(const Key('youtube-embed-close')));
-        await settle(tester);
+        // El embed/dock ya NO debe aparecer bajo ningún concepto.
         expect(find.byKey(const Key('youtube-embed')), findsNothing);
+        // Tampoco se reprodujo por stream (BlockedResolver siempre tira).
+        expect(t.playback.log.any((e) => e.startsWith('stream:')), isFalse);
+        // Debería haberse mostrado el aviso (SnackBar) explicando que se descarga y sonará al terminar.
+        expect(find.textContaining('descargando'), findsOneWidget);
       },
     );
 

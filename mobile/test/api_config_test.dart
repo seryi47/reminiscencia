@@ -12,7 +12,6 @@ import 'package:reminiscencia/library_requests.dart';
 import 'package:reminiscencia/library_store.dart';
 import 'package:reminiscencia/local_audio.dart';
 import 'package:reminiscencia/shared_upload.dart';
-import 'package:reminiscencia/youtube_embed.dart';
 
 // Dirección del API con respaldo en Vercel (lib/api_config.dart; ADR-0029), igual que la web (js/api-config.js).
 
@@ -55,7 +54,7 @@ void main() {
       const site = 'https://reminiscencia.cometia.es';
       expect(kLibraryBase, '$site/');
       expect(normalizeApiBase(kWorkerApiBase), site);
-      expect(kEmbedOrigin, '$site/');
+      // 2026-12-20: kEmbedOrigin retirado junto con YoutubeEmbedDock (el user no quiere embed WebView).
       expect(kUploadEndpoint, Uri.parse('$site/api/subir'));
       expect(kEditEndpoint, Uri.parse('$site/api/editar'));
       final covers = CoverCache(root: () async => Directory.systemTemp);

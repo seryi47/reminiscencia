@@ -7,7 +7,6 @@ import '../local_audio.dart';
 import '../services.dart';
 import '../shared_upload.dart';
 import '../theme.dart';
-import '../youtube_embed.dart';
 import '../youtube_importer.dart';
 import '../youtube_imports_store.dart';
 import 'common.dart';
@@ -15,10 +14,37 @@ import 'common.dart';
 enum YoutubeDownloadState { idle, running, queued, error }
 
 class YoutubeDownload {
-  const YoutubeDownload(this.state, [this.message = '']);
+  const YoutubeDownload(
+    this.state, [
+    this.message = '',
+    this.progress,
+    this.bytesReceived,
+    this.bytesTotal,
+    this.bytesPerSecond,
+    this.etaSeconds,
+    this.phase,
+  ]);
 
   final YoutubeDownloadState state;
   final String message;
+
+  /// 0-100 %, de la fase de conversión del server yttowav. null fuera de esa fase.
+  final double? progress;
+
+  /// Bytes descargados del WAV durante el streaming. null fuera de la fase descarga.
+  final int? bytesReceived;
+
+  /// Tamaño total del WAV si el server lo publicó en Content-Length. null si no se conoce.
+  final int? bytesTotal;
+
+  /// Velocidad en bytes/s (ventana móvil de ~2 s). null hasta la primera medición.
+  final int? bytesPerSecond;
+
+  /// Segundos estimados para terminar. null si no hay total o velocidad medida.
+  final int? etaSeconds;
+
+  /// Fase actual: "convirtiendo", "en cola", "procesándose (X %)", "descargando WAV"...
+  final String? phase;
 }
 
 /// Estado de la tarjeta tras enviar la canción: «En cola» solo si algo llegó a la web; si no, el motivo real.
@@ -195,7 +221,16 @@ class YoutubeDownloads extends ChangeNotifier {
           if (of(result.id).state == YoutubeDownloadState.running) {
             _set(
               result.id,
-              YoutubeDownload(YoutubeDownloadState.running, progress.message),
+              YoutubeDownload(
+                YoutubeDownloadState.running,
+                progress.message,
+                progress.progress,
+                progress.bytesReceived,
+                progress.bytesTotal,
+                progress.bytesPerSecond,
+                progress.etaSeconds,
+                progress.phase,
+              ),
             );
           }
         },
@@ -287,7 +322,6 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
   void initState() {
     super.initState();
     youtubeDownloads.addListener(_onDownloads);
-    youtubeEmbed.addListener(_onDownloads);
     _plan();
   }
 
@@ -302,7 +336,6 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
   @override
   void dispose() {
     youtubeDownloads.removeListener(_onDownloads);
-    youtubeEmbed.removeListener(_onDownloads);
     _timer?.cancel();
     _cancellation?.cancel();
     super.dispose();
@@ -363,10 +396,6 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
 
   Future<void> _listen(YoutubeSearchResult result) async {
     final services = widget.services;
-    if (youtubeEmbed.current?.id == result.id) {
-      youtubeEmbed.close();
-      return;
-    }
     setState(() => _listeningId = result.id);
     try {
       var streamed = false;
@@ -374,7 +403,6 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
       if (resolver != null) {
         try {
           final stream = await resolver.resolve(result.id);
-          youtubeEmbed.close();
           await services.playback.playStream(
             id: result.id,
             title: result.title,
@@ -387,17 +415,20 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
           );
           streamed = true;
         } catch (_) {
-          // YouTube no deja sacar el audio de algunos vídeos: se usa su reproductor incrustado, como la web.
+          // YouTube no deja sacar el audio directo de algunos vídeos (p.ej. los bot-protegidos).
+          // Antes se caía al reproductor embebido WebView (dock), pero el user no lo quiere ver
+          // (2026-12-20). El flujo nuevo: iniciar descarga y avisar; sonará cuando esté publicada.
         }
       }
-      if (!streamed) {
-        if (services.playback.nowPlaying.value.playing) {
-          await services.playback.togglePlayPause();
-        }
-        youtubeEmbed.open(result.id, result.title);
-      }
-      // La descarga empieza a la vez que suena, como pidió el diseño del buscador.
+      // La descarga arranca siempre (independiente de si pudimos escuchar directo o no), como pidió
+      // el diseño del buscador. Si el stream directo falló, el aviso informa al user.
       unawaited(youtubeDownloads.start(services, result));
+      if (!streamed) {
+        _notify(
+          'YouTube no deja escuchar «${result.title}» directamente. '
+          'Se está descargando y sonará cuando esté publicada.',
+        );
+      }
     } catch (error) {
       _notify('No se pudo escuchar «${result.title}»: ${describeError(error)}');
     } finally {
@@ -553,13 +584,7 @@ class _YoutubeResultTile extends StatelessWidget {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.play_arrow_rounded),
-                  label: Text(
-                    listening
-                        ? 'Abriendo…'
-                        : (youtubeEmbed.current?.id == result.id
-                              ? 'Cerrar'
-                              : 'Escuchar'),
-                  ),
+                  label: Text(listening ? 'Abriendo…' : 'Escuchar'),
                 ),
                 OutlinedButton.icon(
                   key: Key('youtube-download-${result.id}'),
@@ -582,15 +607,80 @@ class _YoutubeResultTile extends StatelessWidget {
             if (download.message.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  download.message,
-                  key: Key('youtube-status-${result.id}'),
-                  style: theme.textTheme.bodySmall,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      download.message,
+                      key: Key('youtube-status-${result.id}'),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    if (busy) _buildProgressBar(context, download),
+                    if (busy)
+                      Text(
+                        _formatDownloadDetail(download),
+                        key: Key('youtube-detail-${result.id}'),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.textTheme.bodySmall?.color
+                              ?.withValues(alpha: 0.7),
+                        ),
+                      ),
+                  ],
                 ),
               ),
           ],
         ),
       ),
     );
+  }
+
+  /// Barra de progreso: % de conversión del server, o bytes del WAV cuando sabemos el total.
+  Widget _buildProgressBar(BuildContext context, YoutubeDownload download) {
+    double? value;
+    if (download.progress != null) {
+      value = (download.progress!.clamp(0, 100)) / 100;
+    } else if (download.bytesTotal != null && download.bytesTotal! > 0 && download.bytesReceived != null) {
+      value = (download.bytesReceived! / download.bytesTotal!).clamp(0, 1);
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: LinearProgressIndicator(
+        key: Key('youtube-progress-${result.id}'),
+        value: value, // null → indeterminate (barra animada)
+        minHeight: 4,
+      ),
+    );
+  }
+
+  /// Texto detallado: "18.4 MB / 28.7 MB · 2.8 MB/s · quedan 4 s", o "0.3 MB · 2.8 MB/s" si no hay total.
+  /// Si no hay bytes todavía (fase conversión), devuelve cadena vacía — la barra ya informa.
+  String _formatDownloadDetail(YoutubeDownload download) {
+    final received = download.bytesReceived;
+    if (received == null || received <= 0) return '';
+    final total = download.bytesTotal;
+    final bps = download.bytesPerSecond;
+    final eta = download.etaSeconds;
+    final parts = <String>[];
+    if (total != null && total > 0) {
+      parts.add('${_formatBytes(received)} / ${_formatBytes(total)}');
+    } else {
+      parts.add(_formatBytes(received));
+    }
+    if (bps != null && bps > 0) parts.add('${_formatBytes(bps)}/s');
+    if (eta != null && eta > 0) parts.add('quedan ${_formatSeconds(eta)}');
+    return parts.join(' · ');
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  static String _formatSeconds(int s) {
+    if (s < 60) return '${s}s';
+    final m = s ~/ 60;
+    final r = s % 60;
+    return '${m}m ${r.toString().padLeft(2, '0')}s';
   }
 }

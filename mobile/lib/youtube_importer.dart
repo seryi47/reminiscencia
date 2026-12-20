@@ -109,6 +109,10 @@ class YoutubeImportProgress {
     this.queuePosition,
     this.queueLength,
     this.progress,
+    this.bytesReceived,
+    this.bytesTotal,
+    this.bytesPerSecond,
+    this.etaSeconds,
   });
 
   final int index;
@@ -117,13 +121,33 @@ class YoutubeImportProgress {
   final String phase;
   final int? queuePosition;
   final int? queueLength;
+
+  /// % 0-100, cuando lo publica yttowav en su `/api/status` durante la conversión.
   final double? progress;
+
+  /// Bytes descargados del WAV (fase "descargando WAV"). null fuera de esa fase.
+  final int? bytesReceived;
+
+  /// Tamaño total del WAV si el server mandó `Content-Length`. null si lo desconocemos.
+  final int? bytesTotal;
+
+  /// Velocidad media reciente en bytes/segundo (ventana móvil). null si aún no se ha medido.
+  final int? bytesPerSecond;
+
+  /// Segundos estimados para terminar. null si no hay total conocido o velocidad medida.
+  final int? etaSeconds;
 
   String get message => '${index + 1} de $total: $phase «$title»';
 }
 
 typedef YoutubeImportProgressCallback =
     void Function(YoutubeImportProgress progress);
+
+/// Callback de progreso de bytes del streaming del WAV (2026-12-20). Se dispara como máximo cada
+/// 500 ms. `bytesPerSecond` y `etaSeconds` son null hasta que hay medición (primera llamada) o
+/// cuando falta el tamaño total (server sin Content-Length).
+typedef _WavBytesCallback =
+    void Function(int received, int? total, int? bytesPerSecond, int? etaSeconds);
 
 class YoutubeHttpException extends AppException {
   const YoutubeHttpException(
@@ -769,6 +793,20 @@ class YoutubeImporter {
       output,
       headers: _converterHeaders(),
       cancellation: cancellation,
+      onBytes: (received, totalBytes, bytesPerSecond, etaSeconds) {
+        onProgress?.call(
+          YoutubeImportProgress(
+            index: index,
+            total: total,
+            title: track.title,
+            phase: 'descargando WAV',
+            bytesReceived: received,
+            bytesTotal: totalBytes,
+            bytesPerSecond: bytesPerSecond,
+            etaSeconds: etaSeconds,
+          ),
+        );
+      },
     );
     await _removePendingJob(videoId);
     return output;
@@ -1157,6 +1195,7 @@ class YoutubeImporter {
     File output, {
     Map<String, String> headers = const {},
     YoutubeImportCancellation? cancellation,
+    _WavBytesCallback? onBytes,
   }) async {
     const maxAttempts = 6;
     var have = 0;
@@ -1164,6 +1203,12 @@ class YoutubeImporter {
     int? expected;
     final prefix = <int>[];
     var consecutiveTimeouts = 0;
+    // Mediciones para velocidad y ETA (ventana móvil de 2 s).
+    final speedStopwatch = Stopwatch()..start();
+    var bytesAtWindowStart = 0;
+    var lastEmitMs = 0;
+    const emitEveryMs = 500; // throttle del onBytes
+    const windowMs = 2000; // ventana para calcular velocidad media
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       cancellation?.throwIfCancelled();
       final reqHeaders = <String, String>{'Accept': 'audio/wav', ...headers};
@@ -1248,6 +1293,27 @@ class YoutubeImporter {
               throw const AppException(
                 'El WAV supera el tamaño máximo permitido.',
               );
+            }
+            // Throttled: emite bytes recibidos + velocidad + ETA cada ~500 ms. Calcula velocidad
+            // con una ventana móvil de ~2 s. Sin este callback, antes se veía solo "Descargando…"
+            // fijo hasta terminar (2026-12-20).
+            final nowMs = speedStopwatch.elapsedMilliseconds;
+            if (nowMs - lastEmitMs >= emitEveryMs) {
+              int? bps;
+              int? eta;
+              final windowElapsed = nowMs - (lastEmitMs == 0 ? 0 : lastEmitMs);
+              if (lastEmitMs > 0 && windowElapsed > 0) {
+                bps = ((have - bytesAtWindowStart) * 1000 / windowElapsed).round();
+                if (expected != null && bps > 0) {
+                  eta = ((expected - have) / bps).round();
+                  if (eta < 0) eta = 0;
+                }
+              }
+              if (nowMs - lastEmitMs > windowMs) {
+                bytesAtWindowStart = have;
+              }
+              lastEmitMs = nowMs;
+              onBytes?.call(have, expected, bps, eta);
             }
           }
         } on TimeoutException {
