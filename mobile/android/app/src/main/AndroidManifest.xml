@@ -2,6 +2,9 @@
     <!-- Reproducción en segundo plano y notificación de controles multimedia. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <!-- Foreground Service dedicado a descargas de YouTube (2026-12-20): sin él, Android 14+
+         rechaza el Foreground Service con foregroundServiceType=dataSync. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- audio_service mantiene un bloqueo de CPU mientras suena con la pantalla apagada. -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -51,6 +54,15 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+
+        <!-- Foreground Service de flutter_foreground_task (2026-12-20): se arranca mientras hay
+             descargas de YouTube activas y se para cuando no quedan. Mantiene el proceso vivo
+             frente a Doze (One UI / MIUI) con una notificación persistente «Descargando canciones».
+             Sin él, el solo WakeLock no basta en dispositivos agresivos. No renombrar la clase. -->
+        <service
+            android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false"/>
 
         <!-- Botones de auriculares y del sistema. -->
         <receiver

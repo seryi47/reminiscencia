@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:reminiscencia/ui/youtube_results.dart';
+import 'package:reminiscencia/youtube_foreground.dart' as fg;
 import 'package:reminiscencia/youtube_importer.dart';
 import 'package:reminiscencia/youtube_imports_store.dart';
 
@@ -27,8 +28,11 @@ void main() {
   late YoutubeImportsStore store;
 
   setUp(() async {
-    // 2026-12-20: stub WakeLock para que no llame al plugin nativo (MissingPluginException).
+    // 2026-12-20: stub WakeLock + Foreground Service para que no llamen al plugin nativo
+    // (MissingPluginException en el binding de pruebas).
     wakelockToggle = (_) async {};
+    fg.startYoutubeForegroundTask = () async {};
+    fg.stopYoutubeForegroundTask = () async {};
     tmp = await Directory.systemTemp.createTemp('yt-bg-download');
     store = YoutubeImportsStore(root: () async => tmp);
   });

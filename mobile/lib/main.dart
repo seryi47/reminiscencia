@@ -26,11 +26,20 @@ import 'sonidos_audio_handler.dart';
 import 'upload_tracker.dart';
 import 'worker_catalog_client.dart';
 import 'worker_edit_submitter.dart';
+import 'youtube_foreground.dart';
 import 'youtube_importer.dart';
 import 'youtube_stream.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Foreground Service para descargas de YouTube (2026-12-20): el canal de comunicación con el
+  // isolate del servicio y la config de la notificación deben instalarse antes de cualquier
+  // start/stop. Es idempotente y no-op fuera de Android.
+  try {
+    initYoutubeForegroundTask();
+  } catch (error) {
+    debugPrint('foreground: no se pudo preparar: $error');
+  }
   // Antes que nada: en la versión de producción un error no capturado queda registrado en lugar de perderse.
   ErrorLog? errorLog;
   try {

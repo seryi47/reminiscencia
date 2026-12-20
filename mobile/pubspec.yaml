@@ -49,6 +49,11 @@ dependencies:
   # se congelan. Se adquiere/libera solo en `youtube_downloads.start/finish` — no se deja
   # permanentemente activo (consume batería extra).
   wakelock_plus: ^1.2.8
+  # Foreground Service dedicado a descargas de YouTube (2026-12-20): el solo WakeLock no basta en
+  # One UI / MIUI con Doze agresivo — Android puede matar el proceso tras minutos con la pantalla
+  # apagada. Un Foreground Service con notificación persistente (foregroundServiceType=dataSync) es
+  # inmune a Doze mientras esté vivo. Se arranca/para junto al WakeLock en `youtube_results.dart`.
+  flutter_foreground_task: ^11.0.3
   url_launcher: ^6.3.2
   image: ^4.12.0
   archive: ^4.6.0

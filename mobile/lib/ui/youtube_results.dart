@@ -8,6 +8,7 @@ import '../local_audio.dart';
 import '../services.dart';
 import '../shared_upload.dart';
 import '../theme.dart';
+import '../youtube_foreground.dart' as fg;
 import '../youtube_importer.dart';
 import '../youtube_imports_store.dart';
 import 'common.dart';
@@ -139,7 +140,10 @@ class YoutubeDownloads extends ChangeNotifier {
     // No-op desde 2026-12-20. Las descargas siguen vivas con WakeLock mientras `_activeDownloads > 0`.
   }
 
-  /// Adquiere el WakeLock al empezar una descarga (contador: solo primera llamada lo activa).
+  /// Adquiere el WakeLock al empezar una descarga Y arranca el Foreground Service de descargas
+  /// (contador: solo la primera llamada activa ambos). El WakeLock mantiene la CPU despierta; el
+  /// Foreground Service con notificación persistente evita que Android (One UI / MIUI) mate el
+  /// proceso tras minutos con la pantalla apagada (Doze agresivo).
   Future<void> _acquireWakeLock() async {
     _activeDownloads++;
     if (_activeDownloads == 1) {
@@ -148,10 +152,17 @@ class YoutubeDownloads extends ChangeNotifier {
       } catch (_) {
         // Sin plugin nativo (tests, desktop): seguimos sin WakeLock, la descarga se intenta igual.
       }
+      try {
+        await fg.startYoutubeForegroundTask();
+      } catch (_) {
+        // Sin plugin nativo (tests, desktop) o sin permiso de notificaciones: la descarga sigue
+        // con solo WakeLock. Peor UX en One UI, pero no romper la funcionalidad.
+      }
     }
   }
 
-  /// Libera el WakeLock al terminar una descarga (contador: solo última llamada lo libera).
+  /// Libera el WakeLock y para el Foreground Service al terminar la última descarga (contador: solo
+  /// la última llamada libera ambos).
   Future<void> _releaseWakeLock() async {
     if (_activeDownloads > 0) _activeDownloads--;
     if (_activeDownloads == 0) {
@@ -159,6 +170,11 @@ class YoutubeDownloads extends ChangeNotifier {
         await wakelockToggle(false);
       } catch (_) {
         // Sin plugin nativo: no hay nada que liberar.
+      }
+      try {
+        await fg.stopYoutubeForegroundTask();
+      } catch (_) {
+        // Sin plugin nativo o servicio no arrancado: nada que hacer.
       }
     }
   }
