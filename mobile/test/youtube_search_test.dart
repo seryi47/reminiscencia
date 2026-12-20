@@ -6,14 +6,18 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:reminiscencia/app_error.dart';
 import 'package:reminiscencia/ui/youtube_results.dart';
+import 'package:reminiscencia/youtube_foreground.dart' as fg;
 import 'package:reminiscencia/youtube_importer.dart';
 import 'package:reminiscencia/youtube_stream.dart';
 
 import 'support/fakes.dart';
 
-// 2026-12-20: stub del WakeLock para que los tests no llamen al plugin nativo (MissingPluginException).
+// 2026-12-20: stub del WakeLock y del Foreground Service para que los tests no llamen al plugin
+// nativo (MissingPluginException).
 void _installWakelockStub() {
   wakelockToggle = (_) async {};
+  fg.startYoutubeForegroundTask = () async {};
+  fg.stopYoutubeForegroundTask = () async {};
 }
 
 class _FakeResolver implements YoutubeStreamResolver {
