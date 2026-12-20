@@ -177,6 +177,28 @@ class YoutubeTruncatedException extends AppException {
 /// reintentar funciona. Se conserva la función para los tests y llamadas antiguas, pero siempre devuelve false.
 bool _isDailyLimit(Object error) { return false; } // ignore: unused_element
 
+/// YouTube bloquea el vídeo pidiendo iniciar sesión / confirmar que no es un bot (2026-12-20).
+/// Lo lanza `_createJob` o el polling cuando yttowav devuelve el mensaje característico. El caller
+/// puede detectarlo y reintentar con el fallback del Worker (que tiene cookies configuradas).
+class YoutubeBotCheckException extends AppException {
+  const YoutubeBotCheckException([
+    super.message = 'YouTube pide iniciar sesión para este vídeo.',
+  ]);
+}
+
+/// Detecta el bot-check de YouTube en el mensaje de error de yttowav. Mensajes conocidos:
+/// «Sign in to confirm you're not a bot», «confirm your age», «age-restricted», HTTP 403 con
+/// cookies. Caso típico desde finales de 2026.
+bool _isYoutubeBotCheck(Object error) {
+  final text = (error is AppException ? error.message : error.toString()).toLowerCase();
+  if (text.contains('sign in to confirm')) return true;
+  if (text.contains("you're not a bot") || text.contains('you are not a bot')) return true;
+  if (text.contains('bot-check') || text.contains('bot check')) return true;
+  if (text.contains('confirm your age') || text.contains('age-restricted')) return true;
+  if (text.contains('login required')) return true;
+  return false;
+}
+
 class YoutubeImportCancellation {
   final Completer<void> _cancelled = Completer<void>();
 
@@ -284,11 +306,18 @@ class YoutubeImporter {
     required this.client,
     Uri? base,
     Uri? converterBase,
+    Uri? fallbackConverterBase,
     Future<Directory> Function()? tempDir,
     Future<void> Function(Duration)? wait,
     DateTime Function()? clock,
   }) : base = base ?? Uri.parse(kLibraryBase),
        converterBase = converterBase ?? Uri.parse('$kConverterApi/'),
+       // 2026-12-20: el fallback envía la conversión al Worker (que a su vez usa el pool
+       // Mac→Render→yttowav CON cookies de YouTube). Vídeos bloqueados por "Sign in to confirm
+       // you're not a bot" (muy comunes a finales de 2026) suelen funcionar por ahí. El fallback
+       // solo se activa cuando yttowav directo responde explícitamente con bot-check; en los
+       // casos normales se sigue usando yttowav para preservar el cupo diario por IP del móvil.
+       fallbackConverterBase = fallbackConverterBase ?? Uri.parse('${kLibraryBase}api/youtube/'),
        _tempDir = tempDir ?? getTemporaryDirectory,
        _wait = wait ?? Future<void>.delayed,
        _clock = clock ?? DateTime.now;
@@ -298,6 +327,10 @@ class YoutubeImporter {
 
   /// Conversor yttowav (ADR-0045): convert/status/download van aquí, directos desde el teléfono.
   final Uri converterBase;
+
+  /// Fallback cuando yttowav bloquea un vídeo por bot-check (2026-12-20): apunta al Worker
+  /// (`${kLibraryBase}api/youtube/`), que a su vez delega al pool Mac→Render→yttowav con cookies.
+  final Uri fallbackConverterBase;
   final Future<Directory> Function() _tempDir;
   final Future<void> Function(Duration) _wait;
   final DateTime Function() _clock;
@@ -587,6 +620,55 @@ class YoutubeImporter {
     YoutubeImportProgressCallback? onProgress,
     YoutubeImportCancellation? cancellation,
   }) async {
+    // Primer intento: yttowav directo (ADR-0045, preserva cupo por IP del móvil).
+    try {
+      return await _convertOneUrlWithBase(
+        track,
+        index: index,
+        total: total,
+        directory: directory,
+        onProgress: onProgress,
+        cancellation: cancellation,
+        activeBase: converterBase,
+      );
+    } on YoutubeBotCheckException catch (_) {
+      // 2026-12-20: yttowav no puede con bot-check. Reintento con el Worker (pool con cookies).
+      // No reintentamos si el fallback coincide con la base principal (configuración rara).
+      if (fallbackConverterBase.toString() == converterBase.toString()) rethrow;
+      onProgress?.call(
+        YoutubeImportProgress(
+          index: index,
+          total: total,
+          title: track.title,
+          phase: 'YouTube pide iniciar sesión; probando por el servidor con cookies',
+        ),
+      );
+      // Si había un pendiente de yttowav, no sirve para el Worker. Limpiamos.
+      final videoId = _videoId(track.url);
+      if (videoId != null) await _removePendingJob(videoId);
+      return await _convertOneUrlWithBase(
+        track,
+        index: index,
+        total: total,
+        directory: directory,
+        onProgress: onProgress,
+        cancellation: cancellation,
+        activeBase: fallbackConverterBase,
+      );
+    }
+  }
+
+  /// Flujo completo de conversión con una base concreta (yttowav o Worker). Extraído de
+  /// `_convertOneUrl` para que el fallback de bot-check pueda reintentarlo contra la otra base.
+  Future<File> _convertOneUrlWithBase(
+    YoutubeTrack track, {
+    required int index,
+    required int total,
+    required Directory directory,
+    required Uri activeBase,
+    YoutubeImportProgressCallback? onProgress,
+    YoutubeImportCancellation? cancellation,
+  }) async {
     cancellation?.throwIfCancelled();
     final videoId = _videoId(track.url);
     if (videoId == null) {
@@ -615,6 +697,7 @@ class YoutubeImporter {
           total: total,
           onProgress: onProgress,
           cancellation: cancellation,
+          base: activeBase,
         );
     if (pending == null) {
       await _savePendingJob(
@@ -643,6 +726,7 @@ class YoutubeImporter {
           await _get(
             _converterEndpoint(
               'api/status',
+              base: activeBase,
             ).replace(queryParameters: {'jobId': activeJobId}),
             headers: {
               'X-Homeostasia-Trace': traceId,
@@ -671,6 +755,7 @@ class YoutubeImporter {
               total: total,
               onProgress: onProgress,
               cancellation: cancellation,
+              base: activeBase,
             );
             await _savePendingJob(
               videoId,
@@ -750,14 +835,19 @@ class YoutubeImporter {
       previousState = state;
       if (state == 'error' || state == 'failed') {
         await _removePendingJob(videoId);
-        throw AppException(
-          _firstString([
-                status['error'],
-                status['errorText'],
-                status['message'],
-              ]) ??
-              'La conversión de «${track.title}» falló.',
-        );
+        final errorMessage = _firstString([
+              status['error'],
+              status['errorText'],
+              status['message'],
+            ]) ??
+            'La conversión de «${track.title}» falló.';
+        // 2026-12-20: puede llegar aquí cuando YouTube descubre el bot-check DESPUÉS de crear el job
+        // (yttowav devuelve "completed" con error en el status). Elevamos como BotCheckException
+        // para que _convertOneUrl reintente con el Worker (pool con cookies).
+        if (_isYoutubeBotCheck(AppException(errorMessage))) {
+          throw YoutubeBotCheckException(errorMessage);
+        }
+        throw AppException(errorMessage);
       }
       // yttowav anuncia a veces el final solo con la URL de descarga, sin estado «completed».
       downloadCandidate = _firstString([
@@ -789,7 +879,7 @@ class YoutubeImporter {
     final output = File('${directory.path}/$index-$safeTitle.wav');
     // La descarga es reanudable: si el WAV (grande) se corta en móvil, _downloadWav pide el resto con Range.
     await _downloadWav(
-      _resolveDownload(downloadCandidate, activeJobId),
+      _resolveDownload(downloadCandidate, activeJobId, base: activeBase),
       output,
       headers: _converterHeaders(),
       cancellation: cancellation,
@@ -820,7 +910,9 @@ class YoutubeImporter {
     required int total,
     YoutubeImportProgressCallback? onProgress,
     YoutubeImportCancellation? cancellation,
+    Uri? base,
   }) async {
+    final effectiveBase = base ?? converterBase;
     final videoId = _videoId(track.url);
     if (videoId == null) {
       throw const AppException(
@@ -837,7 +929,7 @@ class YoutubeImporter {
       try {
         converted = _json(
           await _post(
-            _converterEndpoint('api/convert'),
+            _converterEndpoint('api/convert', base: effectiveBase),
             {
               'url': canonicalUrl,
               'title': title,
@@ -849,6 +941,13 @@ class YoutubeImporter {
           ),
         );
       } on Object catch (error) {
+        // 2026-12-20: bot-check de YouTube → el caller puede reintentar con el Worker (que tiene
+        // cookies). Lanzamos tipo distinguible para que _convertOneUrl lo detecte sin heurística.
+        if (_isYoutubeBotCheck(error)) {
+          throw YoutubeBotCheckException(
+            error is AppException ? error.message : 'YouTube pide iniciar sesión para este vídeo.',
+          );
+        }
         // Tope DIARIO del conversor: no se arregla reintentando hoy, así que se corta la tanda (lo capta importTracks).
         if (_isDailyLimit(error)) {
           throw YoutubeDailyLimitException(error is AppException ? error.message : 'Límite diario del conversor (40/día).');
@@ -1416,7 +1515,9 @@ class YoutubeImporter {
   Uri _endpoint(String path) => base.resolve(path);
 
   /// Ruta del conversor yttowav (convert/status/download), directa desde el teléfono (ADR-0045).
-  Uri _converterEndpoint(String path) => converterBase.resolve(path);
+  /// Construye un endpoint del converter. Por defecto usa `converterBase` (yttowav directo). El
+  /// caller pasa `base` para sobreescribirlo durante un fallback al Worker.
+  Uri _converterEndpoint(String path, {Uri? base}) => (base ?? converterBase).resolve(path);
 
   /// Cabeceras con las que la APK se identifica ante yttowav como su cliente web (igual que hacía el Worker). No eluden
   /// el cupo: cada teléfono sigue contando como una IP con su 40/día; solo hacen que la API acepte la petición.
@@ -1431,12 +1532,13 @@ class YoutubeImporter {
 
   /// URL de descarga del WAV: la que devuelva el estado, o `api/download/?jobId=…` si no la da. Debe quedarse en el
   /// mismo origen que el conversor (no se sigue una redirección a otro host).
-  Uri _resolveDownload(String? candidate, String jobId) {
+  Uri _resolveDownload(String? candidate, String jobId, {Uri? base}) {
+    final effectiveBase = base ?? converterBase;
     final path = candidate == null || candidate.trim().isEmpty
         ? 'api/download/?jobId=${Uri.encodeQueryComponent(jobId)}'
         : candidate.trim();
-    final uri = _converterEndpoint(path);
-    if (uri.origin != converterBase.resolve('/').origin) {
+    final uri = _converterEndpoint(path, base: effectiveBase);
+    if (uri.origin != effectiveBase.resolve('/').origin) {
       throw const AppException(
         'El conversor devolvió una dirección de descarga no válida.',
       );

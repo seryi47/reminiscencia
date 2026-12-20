@@ -54,7 +54,6 @@ void main() {
       const site = 'https://reminiscencia.cometia.es';
       expect(kLibraryBase, '$site/');
       expect(normalizeApiBase(kWorkerApiBase), site);
-      // 2026-12-20: kEmbedOrigin retirado junto con YoutubeEmbedDock (el user no quiere embed WebView).
       expect(kUploadEndpoint, Uri.parse('$site/api/subir'));
       expect(kEditEndpoint, Uri.parse('$site/api/editar'));
       final covers = CoverCache(root: () async => Directory.systemTemp);

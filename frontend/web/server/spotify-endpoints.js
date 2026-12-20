@@ -152,10 +152,43 @@ export async function handleSpotifyResolve(request, { search, fetchImpl = fetch 
     // El id de `ref` se interpola en la ruta de la API de Spotify (spotify-fetch.js): se valida siempre.
     const rawRef = body.ref ?? (body.source === 'liked' ? { type: 'liked' } : parseSpotifyRef(body.url));
     const ref = normalizeSpotifyRef(rawRef);
-    if (!ref) return json(400, { error: 'enlace de Spotify no válido' });
+    if (!ref) {
+      // LOG diagnóstico (2026-12-20): algunos users pasan URLs que no parseamos (playlist editorial,
+      // enlace móvil raro). Registramos el host/path de la URL para distinguir casos reales.
+      try {
+        const u = typeof body.url === 'string' ? new URL(body.url) : null;
+        console.log('[spotify/resolve] REF INVALID', JSON.stringify({ host: u?.hostname, path: u?.pathname, source: body.source, hasRef: !!body.ref }));
+      } catch { /* ignora */ }
+      return json(400, { error: 'enlace de Spotify no válido' });
+    }
+    // LOG diagnóstico (2026-12-20): qué ref se intenta leer (type/id + prefijo del ID para detectar
+    // playlists editoriales 37i9dQZF1E…).
+    try {
+      console.log('[spotify/resolve] FETCH', JSON.stringify({ type: ref.type, id: ref.id, editorial: typeof ref.id === 'string' && ref.id.startsWith('37i9dQZF1') }));
+    } catch { /* ignora */ }
     try {
       collection = await fetchCollection({ ref, accessToken: body.accessToken }, fetchImpl);
+      // LOG diagnóstico éxito: cuántas pistas devuelve Spotify y qué source (api vs embed).
+      try {
+        console.log('[spotify/resolve] OK', JSON.stringify({
+          type: ref.type,
+          id: ref.id,
+          tracks: collection?.tracks?.length ?? 0,
+          source: collection?.source ?? 'unknown',
+          devModeCap: collection?.devModeCap === true,
+        }));
+      } catch { /* ignora */ }
     } catch (error) {
+      // LOG diagnóstico FALLO: estado Spotify + endpoint, sin filtrar body que podría tener tokens.
+      try {
+        console.log('[spotify/resolve] FAIL', JSON.stringify({
+          type: ref.type,
+          id: ref.id,
+          spotifyStatus: error?.status ?? null,
+          endpoint: error?.endpoint ?? null,
+          message: String(error?.message ?? '').slice(0, 200),
+        }));
+      } catch { /* ignora */ }
       if (error instanceof SpotifyApiError && error.status === 401) {
         return json(401, { error: 'token de Spotify caducado', needsAuth: true });
       }

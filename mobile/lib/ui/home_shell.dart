@@ -46,8 +46,6 @@ class _HomeShellState extends State<HomeShell> {
   StreamSubscription<PendingEditNotice>? _editNotices;
   late final ValueListenable<NowPlaying> _nowPlaying;
 
-  // 2026-12-20: YoutubeEmbedDock retirado. Antes había un closer automático que cerraba el embed
-  // cuando empezaba a sonar música. Ya no hace falta.
 
   static const _dismissedUpdateKey = 'dismissed_update_version';
 
@@ -234,9 +232,6 @@ class _HomeShellState extends State<HomeShell> {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        // YoutubeEmbedDock retirado 2026-12-20: el user no quiere un reproductor
-                        // visual por encima del miniplayer cuando falla el streaming directo. El
-                        // flujo nuevo es: streaming directo si funciona, si no, descarga + mensaje.
                         miniPlayer,
                       ],
                     ),
@@ -277,7 +272,6 @@ class _HomeShellState extends State<HomeShell> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // YoutubeEmbedDock retirado 2026-12-20 (ver nota arriba).
                 miniPlayer,
                 NavigationBar(
                   selectedIndex: _tab.index,
