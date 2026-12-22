@@ -168,6 +168,30 @@ class LibraryController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Canciones del catálogo cuya descarga falló los 3 intentos y están en cooldown (ADR 2026-12-22). Mapa id → razón
+  /// del último error. Se consulta desde Ajustes para enseñar al usuario qué canciones no se bajaron (bug
+  /// «Guardando 596 de 603 cada vez que abro la app»).
+  Future<List<({Song song, String reason})>> failedDownloads() async {
+    final ids = await source.failedDownloadIds();
+    if (ids.isEmpty) return const [];
+    final byId = {for (final song in _catalog) song.id: song};
+    final list = <({Song song, String reason})>[];
+    for (final entry in ids.entries) {
+      final song = byId[entry.key];
+      if (song != null) list.add((song: song, reason: entry.value));
+    }
+    return list;
+  }
+
+  /// Borra el cooldown de descargas fallidas y lanza una nueva ronda de descarga offline: permite al usuario pedir
+  /// manualmente «reintentar las que fallaron» desde Ajustes sin esperar las 6 h del cooldown.
+  Future<void> retryFailedDownloads() async {
+    await source.clearFailedDownloads();
+    if (_offlineWanted && !_downloading) {
+      unawaited(_downloadInBackground());
+    }
+  }
+
   /// True si el usuario pidió escuchar sin conexión (la sincronización descargará con cualquier conexión).
   bool get offlineWanted => _offlineWanted;
 

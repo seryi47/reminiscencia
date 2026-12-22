@@ -164,6 +164,7 @@ class SettingsPage extends StatelessWidget {
                       : () => downloadForOfflineFlow(context, services),
                 ),
               ),
+              _FailedDownloadsTile(services: services),
               if (services.workerCatalog != null)
                 ListTile(
                   leading: const Icon(Icons.history_rounded),
@@ -281,6 +282,115 @@ class _UpdateCheckTileState extends State<UpdateCheckTile> {
       subtitle: Text('Versión actual: $kAppVersionName'),
       enabled: !_loading,
       onTap: _check,
+    );
+  }
+}
+
+/// Tile de descargas en cooldown (ADR 2026-12-22): canciones del catálogo cuyo audio no se pudo descargar tras 3
+/// intentos y que, de momento, [LibraryStore.downloadAll] salta para no hacer bucle. Enseña cuántas son y, al
+/// pulsar, abre un diálogo con la lista (título · artista · razón del fallo) y un botón «Reintentar» que limpia el
+/// cooldown y relanza la descarga.
+class _FailedDownloadsTile extends StatefulWidget {
+  const _FailedDownloadsTile({required this.services});
+
+  final AppServices services;
+
+  @override
+  State<_FailedDownloadsTile> createState() => _FailedDownloadsTileState();
+}
+
+class _FailedDownloadsTileState extends State<_FailedDownloadsTile> {
+  late Future<List<({dynamic song, String reason})>> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+    widget.services.library.addListener(_onLibrary);
+  }
+
+  @override
+  void dispose() {
+    widget.services.library.removeListener(_onLibrary);
+    super.dispose();
+  }
+
+  void _onLibrary() {
+    if (!mounted) return;
+    _reload();
+    setState(() {});
+  }
+
+  void _reload() {
+    _future = widget.services.library.failedDownloads().then(
+      (list) => list
+          .map((e) => (song: e.song as dynamic, reason: e.reason))
+          .toList(),
+    );
+  }
+
+  Future<void> _open(BuildContext context, List<({dynamic song, String reason})> failures) async {
+    await showDialog<void>(
+      context: context,
+      useRootNavigator: true,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text('${failures.length} canciones no se bajaron'),
+        content: SizedBox(
+          width: 400,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: failures.length,
+            itemBuilder: (_, i) {
+              final f = failures[i];
+              return ListTile(
+                dense: true,
+                title: Text('${f.song.title} · ${f.song.artist}'),
+                subtitle: Text(f.reason.toString(), style: const TextStyle(fontSize: 11)),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Cerrar'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              Navigator.of(dialogCtx).pop();
+              await widget.services.library.retryFailedDownloads();
+              if (!mounted) return;
+              _reload();
+              setState(() {});
+              messenger.showSnackBar(
+                const SnackBar(content: Text('Reintentando descargas fallidas…')),
+              );
+            },
+            child: const Text('Reintentar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<({dynamic song, String reason})>>(
+      future: _future,
+      builder: (context, snapshot) {
+        final failures = snapshot.data ?? const [];
+        if (failures.isEmpty) return const SizedBox.shrink();
+        return ListTile(
+          key: const Key('settings-failed-downloads'),
+          leading: const Icon(Icons.error_outline_rounded),
+          title: Text('${failures.length} canciones no se bajaron'),
+          subtitle: const Text(
+            'Las saltamos durante 6 h para no reintentarlas cada vez. Pulsa para ver cuáles y reintentar.',
+          ),
+          onTap: () => _open(context, failures),
+        );
+      },
     );
   }
 }

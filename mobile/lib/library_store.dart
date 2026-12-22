@@ -67,6 +67,15 @@ abstract interface class LibrarySource {
 
   /// Borra el audio guardado de una canción de la web. No toca la lista ni las canciones locales.
   Future<void> deleteCachedAudio(String id);
+
+  /// Ids de las canciones que fallaron en la última ronda de descarga offline y que, de momento, [downloadAll] salta
+  /// para no hacer bucle (ADR 2026-12-22). Mapa id → última razón conocida; se consulta para enseñar al usuario qué
+  /// canciones no se bajaron. Las claves no son pistas de qué canción es en sí, solo su id en el catálogo.
+  Future<Map<String, String>> failedDownloadIds();
+
+  /// Olvida el cooldown de las descargas fallidas: la próxima [downloadAll] las volverá a intentar. Se llama cuando
+  /// el usuario pulsa «reintentar descargas fallidas» o cambia algo que invalida el cooldown (nuevo catálogo, etc.).
+  Future<void> clearFailedDownloads();
 }
 
 class LibraryStore implements LibrarySource {
@@ -507,6 +516,69 @@ class LibraryStore implements LibrarySource {
     if (await file.exists()) await file.delete();
   }
 
+  /// Cooldown de descargas fallidas (ADR 2026-12-22): una canción que [_downloadOne] no consigue bajar tras sus 3
+  /// intentos entra aquí con la hora del fallo. [downloadAll] la salta mientras el cooldown esté vigente para no
+  /// re-intentarla en cada refresco del catálogo (bug «Guardando 596 de 603 cada vez que abro la app»). El cooldown
+  /// expira pasadas 6 horas: bastante para no repetir el ciclo en una misma sesión y suficiente para reintentar
+  /// cuando el usuario vuelve al día siguiente.
+  static const Duration _failedDownloadCooldown = Duration(hours: 6);
+
+  Future<File> _failedDownloadsFile() async {
+    final dir = await _dir();
+    return File('${dir.path}/failed_downloads.json');
+  }
+
+  /// Entrada del tracker: razón del último fallo + hora (milisegundos epoch).
+  Future<Map<String, Map<String, dynamic>>> _readFailedDownloads() async {
+    try {
+      final file = await _failedDownloadsFile();
+      if (!await file.exists()) return <String, Map<String, dynamic>>{};
+      final raw = await file.readAsString();
+      if (raw.isEmpty) return <String, Map<String, dynamic>>{};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, Map<String, dynamic>>{};
+      return decoded.map(
+        (key, value) => MapEntry(
+          key.toString(),
+          value is Map
+              ? value.map((k, v) => MapEntry(k.toString(), v))
+              : <String, dynamic>{},
+        ),
+      );
+    } catch (error) {
+      debugPrint('biblioteca: no se pudo leer failed_downloads.json: $error');
+      return <String, Map<String, dynamic>>{};
+    }
+  }
+
+  Future<void> _writeFailedDownloads(
+    Map<String, Map<String, dynamic>> entries,
+  ) async {
+    try {
+      final file = await _failedDownloadsFile();
+      if (entries.isEmpty) {
+        if (await file.exists()) await file.delete();
+        return;
+      }
+      await file.writeAsString(jsonEncode(entries), flush: true);
+    } catch (error) {
+      debugPrint('biblioteca: no se pudo guardar failed_downloads.json: $error');
+    }
+  }
+
+  @override
+  Future<Map<String, String>> failedDownloadIds() async {
+    final map = await _readFailedDownloads();
+    return map.map(
+      (key, value) => MapEntry(key, (value['reason'] ?? '').toString()),
+    );
+  }
+
+  @override
+  Future<void> clearFailedDownloads() async {
+    await _writeFailedDownloads(<String, Map<String, dynamic>>{});
+  }
+
   @override
   Future<int> downloadAll(
     List<Song> songs,
@@ -526,9 +598,28 @@ class LibraryStore implements LibrarySource {
       for (final song in songs)
         if (!song.local) song.id: song,
     };
+    // Cooldown de descargas fallidas (ADR 2026-12-22): los ids que fallaron dentro de la ventana se saltan para no
+    // re-intentarlos en cada refresco del catálogo. El resto de ids (expirados o nunca vistos) siguen el camino normal.
+    final failedMap = await _readFailedDownloads();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cooldownMs = _failedDownloadCooldown.inMilliseconds;
+    final skippedByCooldown = <String>[];
+    var failedDirty = false;
     final missing = <Song>[];
     for (final song in targets.values) {
-      if (await isCached(song)) continue;
+      if (await isCached(song)) {
+        // Si la canción ha vuelto a estar bien (p. ej. porque se reemplazó el audio en R2), limpiamos el cooldown.
+        if (failedMap.remove(song.id) != null) failedDirty = true;
+        continue;
+      }
+      final entry = failedMap[song.id];
+      if (entry != null) {
+        final lastAt = (entry['at'] as num?)?.toInt() ?? 0;
+        if (nowMs - lastAt < cooldownMs) {
+          skippedByCooldown.add(song.id);
+          continue;
+        }
+      }
       // Si existe pero truncado, lo borramos para que _downloadOne empiece limpio.
       try {
         final f = await audioFile(song);
@@ -536,7 +627,10 @@ class LibraryStore implements LibrarySource {
       } catch (_) { /* ignora */ }
       missing.add(song);
     }
-    final already = targets.length - missing.length;
+    // Total «escuchable» = catálogo menos las que están aparcadas por cooldown; así la UI muestra «X de Y» sobre
+    // lo que realmente puede bajar en este ciclo y no cuenta las 7 problemáticas eternamente como pendientes.
+    final totalThisRound = targets.length - skippedByCooldown.length;
+    final already = totalThisRound - missing.length;
     var done = 0;
     var failed = 0;
     var bytes = 0;
@@ -553,7 +647,7 @@ class LibraryStore implements LibrarySource {
       onDetail?.call(
         OfflineProgress(
           done: already + done,
-          total: targets.length,
+          total: totalThisRound,
           bytes: bytes,
           failed: failed,
         ),
@@ -561,6 +655,7 @@ class LibraryStore implements LibrarySource {
     }
     report(force: true);
     // Varias a la vez (ADR-0033); cada una entera o nada, y una rota no frena a las demás.
+    final lastErrors = <String, String>{};
     await runLimited(missing, concurrency, (song) async {
       final ok = await _downloadOne(
         song,
@@ -569,6 +664,9 @@ class LibraryStore implements LibrarySource {
           report();
         },
         cancel: cancel,
+        onError: (reason) {
+          lastErrors[song.id] = reason;
+        },
       );
       if (cancel?.cancelled ?? false) {
         if (ok) done += 1;
@@ -576,12 +674,21 @@ class LibraryStore implements LibrarySource {
       }
       if (ok) {
         done += 1;
+        if (failedMap.remove(song.id) != null) failedDirty = true;
       } else {
         failed += 1;
+        final reason = lastErrors[song.id] ?? 'desconocido';
+        failedMap[song.id] = {
+          'at': DateTime.now().millisecondsSinceEpoch,
+          'reason': reason,
+        };
+        failedDirty = true;
+        debugPrint('biblioteca: descarga fallida persistida id=${song.id} título="${song.title}" razón=$reason');
       }
       onProgress(done + failed, missing.length);
       report(force: true);
     }, cancel: cancel);
+    if (failedDirty) await _writeFailedDownloads(failedMap);
     report(force: true);
     if (failed > 0 && done == 0 && !(cancel?.cancelled ?? false)) {
       throw HttpException('No se pudo descargar ninguna de $failed canciones');
@@ -594,10 +701,13 @@ class LibraryStore implements LibrarySource {
   /// Con Worker: Worker, r2.dev y la web; sin Worker: r2.dev, la web y r2.dev otra vez (ADR-0031). Si el Worker no
   /// responde (no un 404 suyo), se marca caído y las siguientes canciones empiezan en r2.dev.
   /// [onBytes] recibe lo que llega (y, si un intento falla, lo que se descarta, en negativo). Con [cancel] se corta.
+  /// [onError] recibe, en cada intento fallido, la razón legible (HTTP 404, timeout…) para que quien llama la pueda
+  /// anotar en el tracker de descargas fallidas y luego enseñarla al usuario.
   Future<bool> _downloadOne(
     Song song, {
     void Function(int count)? onBytes,
     OfflineCancel? cancel,
+    void Function(String reason)? onError,
   }) async {
     final file = await audioFile(song);
     // Un nombre propio por descarga: dos descargas a la vez de la misma canción no escriben el mismo «.part».
@@ -716,6 +826,7 @@ class LibraryStore implements LibrarySource {
         }
         alreadyOnDisk += received;
         debugPrint('biblioteca: ${song.title}, intento $attempt: $error · bytes acumulados=$alreadyOnDisk');
+        onError?.call('$error (${uri.host})');
       }
     }
     // Tras 3 intentos fallidos limpiamos el .part para no dejar basura residual.

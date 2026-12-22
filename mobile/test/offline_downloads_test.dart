@@ -270,5 +270,70 @@ void main() {
         expect(again..sort(), ['S1.opus', 'S2.opus', 'S3.opus']);
       },
     );
+
+    test(
+      'cooldown de descargas fallidas (2026-12-22): tras fallar los 3 intentos, la siguiente ronda NO la vuelve a pedir',
+      () async {
+        // Escenario del bug «Guardando 596 de 603 cada vez que abro la app»: 7 canciones fallan sistemáticamente
+        // (ghost catalog entries, HTTP 404) y se re-intentaban en cada refresco del catálogo. Ahora se salta durante 6 h.
+        var requests = 0;
+        final s = store((request, _) async {
+          requests += 1;
+          return http.StreamedResponse(const Stream.empty(), 404);
+        });
+        final target = song('G1', durationS: 60);
+        // Primera ronda: pide 3 veces (los 3 intentos de _downloadOne). downloadAll lanza HttpException porque
+        // ninguna salió, pero el tracker queda escrito antes de lanzar (se persiste tras runLimited).
+        await expectLater(
+          s.downloadAll([target], (_, _) {}),
+          throwsA(isA<HttpException>()),
+        );
+        expect(requests, 3, reason: '3 intentos en la primera ronda');
+        // El tracker deja constancia del id con la razón del último fallo.
+        expect(await s.failedDownloadIds(), containsPair('G1', contains('404')));
+
+        // Segunda ronda inmediata (como si el usuario abriera la app otra vez): no se vuelve a pedir.
+        // Sin canciones que pedir, downloadAll devuelve 0 sin lanzar (no hay failed>0 && done==0 con 0 intentos).
+        final s2 = store((request, _) async {
+          requests += 1;
+          return http.StreamedResponse(const Stream.empty(), 404);
+        });
+        final done2 = await s2.downloadAll([target], (_, _) {});
+        expect(done2, 0);
+        expect(requests, 3, reason: 'la segunda ronda NO vuelve a pedir');
+
+        // Si el usuario pulsa «reintentar», se olvida el cooldown y la próxima ronda sí lo pide.
+        await s2.clearFailedDownloads();
+        expect(await s2.failedDownloadIds(), isEmpty);
+        await expectLater(
+          s2.downloadAll([target], (_, _) {}),
+          throwsA(isA<HttpException>()),
+        );
+        expect(requests, 6, reason: 'tras reintentar, otros 3 intentos');
+      },
+    );
+
+    test(
+      'cooldown se limpia solo si la canción pasa a estar cacheada (otro origen la ha dejado bien)',
+      () async {
+        // Pre-cargamos un fichero válido (tamaño suficiente para 1 s a 3500 B/s = 3500 B, ponemos 4000).
+        final audioDir = Directory('${tmp.path}/biblioteca/audio');
+        audioDir.createSync(recursive: true);
+        File('${audioDir.path}/G1.opus').writeAsBytesSync(List.filled(4000, 42));
+        // Y escribimos a mano un cooldown previo (como si antes hubiera fallado).
+        final failedFile = File('${tmp.path}/biblioteca/failed_downloads.json');
+        failedFile.writeAsStringSync(
+          '{"G1":{"at":${DateTime.now().millisecondsSinceEpoch},"reason":"HTTP 404"}}',
+        );
+        final s = store((request, _) async =>
+            http.StreamedResponse(const Stream.empty(), 404));
+        await s.downloadAll([song('G1', durationS: 1)], (_, _) {});
+        expect(
+          await s.failedDownloadIds(),
+          isEmpty,
+          reason: 'la canción ya estaba cacheada, el cooldown se limpia',
+        );
+      },
+    );
   });
 }

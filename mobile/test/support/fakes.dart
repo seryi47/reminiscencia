@@ -109,6 +109,12 @@ class FakeLibrarySource implements LibrarySource {
 
   @override
   Future<void> deleteCachedAudio(String id) async {}
+
+  @override
+  Future<Map<String, String>> failedDownloadIds() async => <String, String>{};
+
+  @override
+  Future<void> clearFailedDownloads() async {}
 }
 
 /// Reproductor falso: registra las órdenes y expone el mismo contrato que el real.
