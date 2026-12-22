@@ -28,6 +28,11 @@ const AudioServiceConfig kAudioServiceConfig = AudioServiceConfig(
   androidNotificationChannelName: 'Reproducción',
   androidNotificationOngoing: true,
   androidStopForegroundOnPause: true,
+  // Sin un `androidNotificationIcon` explícito, audio_service busca `drawable/audio_service_notification`;
+  // como no existe en `res/drawable/`, muchos launchers caen a la vista compacta (mini-bloque sin portada en
+  // la pantalla de bloqueo). Apuntar al launcher hace que Android muestre el `MediaStyle` grande con portada
+  // en la pantalla de bloqueo y en el shade. 2026-12-22.
+  androidNotificationIcon: 'mipmap/ic_launcher',
 );
 
 /// Tiempo sin sonar (en pausa, al acabar la cola o tras un error sin salida) tras el que se cierra el reproductor,
@@ -367,6 +372,24 @@ class SonidosAudioHandler extends BaseAudioHandler
     _connectivitySub?.cancel();
     _connectivitySub = null;
     _active = true;
+    // Pre-descarga la portada de la canción inicial antes de publicar el MediaItem para que la notificación
+    // multimedia (y la vista grande de la pantalla de bloqueo) arranque con artwork y no con un placeholder.
+    // Sin esto, muchas canciones arrancan con artUri=null y Android muestra la notificación compacta.
+    // 2026-12-22.
+    final initialCover = songs[initialIndex].cover;
+    if (initialCover != null && _covers != null) {
+      final cached = _covers.fileFor(initialCover);
+      if (cached == null) {
+        // Esperamos hasta ~300 ms a que llegue la portada; si tarda más, seguimos sin ella y
+        // `_fillArtwork` la rellenará cuando esté.
+        await _covers.ensure(initialCover).timeout(
+          const Duration(milliseconds: 300),
+          onTimeout: () => false,
+        );
+        final art = _artUriOf(songs[initialIndex]);
+        if (art != null) items[initialIndex] = items[initialIndex].copyWith(artUri: art);
+      }
+    }
     queue.add(items);
     mediaItem.add(items[initialIndex]);
     _fillArtwork(initialIndex);

@@ -516,16 +516,26 @@ class LibraryStore implements LibrarySource {
   }) async {
     // Limpia primero los «.part» huérfanos de un cierre anterior para que no se acumulen (BAJO, auditoría ADR-0046).
     await _sweepOrphanParts();
-    // Una lectura de la carpeta en lugar de comprobar canción a canción, y sin repetir ids.
-    final cached = await cachedAudioIds();
+    // 2026-12-22: antes mirábamos solo existencia del fichero (`cachedAudioIds`), pero un .opus
+    // truncado por LockCachingAudioSource (streaming interrumpido) pasaba como "ya cached", así que
+    // nunca se re-descargaba offline, y al reproducirse en avión fallaba → el user veía descargas
+    // repetidas porque el siguiente ciclo intentaba terminar la canción rota. Ahora validamos cada
+    // canción con isCached() (que comprueba tamaño mínimo por duración, mismo floor que _downloadOne)
+    // y borramos los .opus truncados antes de encolarlos como missing para que se descarguen de cero.
     final targets = <String, Song>{
       for (final song in songs)
         if (!song.local) song.id: song,
     };
-    final missing = [
-      for (final song in targets.values)
-        if (!cached.contains(song.id)) song,
-    ];
+    final missing = <Song>[];
+    for (final song in targets.values) {
+      if (await isCached(song)) continue;
+      // Si existe pero truncado, lo borramos para que _downloadOne empiece limpio.
+      try {
+        final f = await audioFile(song);
+        if (await f.exists()) await f.delete();
+      } catch (_) { /* ignora */ }
+      missing.add(song);
+    }
     final already = targets.length - missing.length;
     var done = 0;
     var failed = 0;
