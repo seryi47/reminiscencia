@@ -251,7 +251,7 @@ class _SearchField extends StatelessWidget {
       decoration: InputDecoration(
         filled: true,
         fillColor: Colors.white,
-        hintText: '¿Qué te apetece escuchar?',
+        hintText: 'Título, artista o álbum',
         hintStyle: theme.textTheme.bodyLarge?.copyWith(
           color: hint,
           fontWeight: FontWeight.w500,

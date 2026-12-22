@@ -364,7 +364,7 @@ void main() {
         await tester.tap(find.text('Buscar'));
         await settle(tester);
         expect(find.text('Explorar todo'), findsOneWidget);
-        expect(find.text('¿Qué te apetece escuchar?'), findsOneWidget);
+        expect(find.text('Título, artista o álbum'), findsOneWidget);
 
         await tester.enterText(find.byKey(const Key('search-field')), 'louis');
         await settle(tester);

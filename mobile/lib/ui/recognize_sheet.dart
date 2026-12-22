@@ -35,7 +35,7 @@ class _RecognizeSheetState extends State<_RecognizeSheet> {
   final MusicRecognizer _recognizer = MusicRecognizer();
   final RecognitionHistory _history = RecognitionHistory();
   Completer<void>? _cancel;
-  RecognitionProgress _progress = const RecognitionProgress(RecognitionStatus.idle, message: 'Pulsa para reconocer la canción que suena a tu alrededor.');
+  RecognitionProgress _progress = const RecognitionProgress(RecognitionStatus.idle, message: 'Pulsa el micro y acerca el teléfono a la canción que suena.');
   String? _currentHistoryId;
 
   List<RecognitionHistoryEntry> _initialHistory = const [];
@@ -135,6 +135,17 @@ class _RecognizeSheetState extends State<_RecognizeSheet> {
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyLarge,
             ),
+            // En estado idle (antes de empezar) o notMatched (no identificó): atajo para cerrar
+            // esta hoja y que el user pueda escribir en la pestaña de Buscar. No todos pueden
+            // cantar o tienen la canción sonando.
+            if (status == RecognitionStatus.idle || status == RecognitionStatus.notMatched) ...[
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.keyboard_rounded, size: 18),
+                label: const Text('Mejor busco escribiendo'),
+              ),
+            ],
             const SizedBox(height: 24),
             if (status == RecognitionStatus.matched)
               _MatchResult(
@@ -432,7 +443,7 @@ class _NotFoundHint extends StatelessWidget {
         // El servidor se quedó sin cuota de consultas (plan gratuito de Cloudflare D1); se reinicia a medianoche UTC.
         return 'Ahora mismo no puedo consultar la biblioteca (demasiadas consultas hoy). Vuelve a intentarlo en un rato.';
       default:
-        return 'No la tenemos en tu biblioteca. Si sabes el nombre y el artista, impórtala desde «Transferir música» o «Homeostasia».';
+        return 'No la he podido identificar. Prueba acercando más el teléfono o cantando otra parte de la canción. Si sabes el nombre, también puedes buscarla escribiendo o importarla por «Transferir música» o «Homeostasia».';
     }
   }
 

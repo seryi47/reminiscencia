@@ -25,7 +25,7 @@ export function renderSearch(main, ctx) {
     id: 'campo-buscar',
     class: 'search-input',
     type: 'search',
-    placeholder: '¿Qué quieres escuchar?',
+    placeholder: 'Título, artista o álbum',
     autocomplete: 'off',
     spellcheck: 'false',
     enterkeyhint: 'search',

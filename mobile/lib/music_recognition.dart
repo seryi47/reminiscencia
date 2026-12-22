@@ -96,10 +96,10 @@ class MusicRecognizer {
         return RecognitionResult(matched: false, reason: reason);
       }
 
-      onProgress?.call(const RecognitionProgress(RecognitionStatus.listening, message: 'Escuchando…'));
+      onProgress?.call(const RecognitionProgress(RecognitionStatus.listening, message: 'Te escucho durante 8 segundos…'));
       final capture = await _mic.record(seconds: kRecognitionSeconds, cancel: cancel);
 
-      onProgress?.call(const RecognitionProgress(RecognitionStatus.analyzing, message: 'Analizando…'));
+      onProgress?.call(const RecognitionProgress(RecognitionStatus.analyzing, message: 'Analizando lo que he oído…'));
       // ADR-0049: `fingerprint` hace 125 ventanas × FFT 4096 = 80-150 ms de CPU bloqueante. Lo movemos a un isolate con
       // `compute` para que la animación de pulso del botón siga fluida. El resultado (unas miles de entradas) viaja
       // por el isolate port, coste marginal.
@@ -109,7 +109,7 @@ class MusicRecognizer {
         return const RecognitionResult(matched: false);
       }
 
-      onProgress?.call(const RecognitionProgress(RecognitionStatus.querying, message: 'Consultando la biblioteca…'));
+      onProgress?.call(const RecognitionProgress(RecognitionStatus.querying, message: 'Buscando entre tus canciones…'));
       final libraryResult = await _query(hashes);
 
       if (libraryResult.matched) {
@@ -134,7 +134,7 @@ class MusicRecognizer {
       // Vía 2: letras con Whisper + LRClib (ADR-0048). Para canciones que no están en la biblioteca.
       onProgress?.call(const RecognitionProgress(
         RecognitionStatus.querying,
-        message: 'No está en tu biblioteca. Probando a entender la letra…',
+        message: 'No la tengo guardada. Probando a entender la letra…',
       ));
       final lyricsResult = await _queryLyrics(capture.wavBytes);
       if (lyricsResult.matched) {
