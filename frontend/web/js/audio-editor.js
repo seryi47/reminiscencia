@@ -40,23 +40,17 @@ function readStoredActor() {
   }
 }
 
-// CDN ESM para WaveSurfer y ffmpeg-wasm. unpkg entrega el módulo ESM listo.
+// WaveSurfer sigue en unpkg (es ligero, ~100KB cada plugin). ffmpeg-wasm se self-hostea desde
+// `/js/vendor/ffmpeg/` (2026-12-22): el Worker interno del wrapper se colgaba con blob URLs vía
+// unpkg + CSP + crossOriginIsolated. Sirviéndolo same-origin, el Worker se crea sin problemas,
+// CSP worker-src 'self' ya lo cubre, y no necesitamos `classWorkerURL` ni `toBlobURL`.
 const WAVESURFER_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/wavesurfer.esm.js';
 const WAVESURFER_REGIONS_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/plugins/regions.esm.js';
 const WAVESURFER_TIMELINE_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/plugins/timeline.esm.js';
-const FFMPEG_URL = 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/esm/index.js';
-const FFMPEG_UTIL_URL = 'https://unpkg.com/@ffmpeg/util@0.12.2/dist/esm/index.js';
-// Core (JS) y wasm se cargan como blob porque la CSP admite blob: en script-src/connect-src.
-const FFMPEG_CORE_URL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
-const FFMPEG_WASM_URL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.wasm';
-// 2026-12-22: el ffmpeg.js del wrapper crea un Web Worker apuntando a su `worker.js` (bundleado
-// como ES module). Un `new Worker(url, { type: 'module' })` cross-origin falla si el servidor no
-// envía CORS (unpkg SÍ lo envía, pero el User-Agent del Worker dispara otra política). El fix es
-// cargar también `worker.js` como blob y pasarlo por el campo `classWorkerURL` de ff.load(), que
-// internamente lo usa como constructor del Worker. Sin esto, abrir el recortador en producción
-// tiraba: "Failed to construct 'Worker': Script at '…worker.js' cannot be accessed from origin
-// 'https://reminiscencia.cometia.es'."
-const FFMPEG_WORKER_URL = 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/esm/worker.js';
+const FFMPEG_URL = '/js/vendor/ffmpeg/ffmpeg.js';
+const FFMPEG_CORE_URL = '/js/vendor/ffmpeg/ffmpeg-core.js';
+const FFMPEG_WASM_URL = '/js/vendor/ffmpeg/ffmpeg-core.wasm';
+const FFMPEG_WORKER_URL = '/js/vendor/ffmpeg/worker.js';
 
 let ffmpegInstance = null;
 
@@ -128,32 +122,28 @@ async function loadFfmpeg(onProgress) {
     if (onProgress) ffmpegInstance.ff.on('progress', ({ progress }) => onProgress(progress));
     return ffmpegInstance;
   }
-  console.log('[audio-editor] loadFfmpeg: importing @ffmpeg/ffmpeg y @ffmpeg/util desde unpkg…');
-  const [{ FFmpeg }, util] = await Promise.all([
-    import(/* @vite-ignore */ FFMPEG_URL),
-    import(/* @vite-ignore */ FFMPEG_UTIL_URL),
-  ]);
-  console.log(`[audio-editor] loadFfmpeg: imports OK (${(performance.now()-t0).toFixed(0)}ms). Instanciando FFmpeg…`);
+  console.log('[audio-editor] loadFfmpeg: importing @ffmpeg/ffmpeg (self-hosted)…');
+  const { FFmpeg } = await import(/* @vite-ignore */ FFMPEG_URL);
+  console.log(`[audio-editor] loadFfmpeg: import OK (${(performance.now()-t0).toFixed(0)}ms). Instanciando FFmpeg…`);
   const ff = new FFmpeg();
   if (onProgress) ff.on('progress', ({ progress }) => onProgress(progress));
   // 2026-12-22: capturamos stderr/stdout de ffmpeg para diagnosticar cuelgues y darle al user feedback real.
   ff.on('log', ({ type, message }) => {
     try { console.log(`[ffmpeg:${type}] ${message}`); } catch { /* ignora */ }
   });
-  console.log('[audio-editor] loadFfmpeg: preparando blobs de core/wasm/worker…');
-  const coreURL = await util.toBlobURL(FFMPEG_CORE_URL, 'text/javascript');
-  const wasmURL = await util.toBlobURL(FFMPEG_WASM_URL, 'application/wasm');
-  const classWorkerURL = await util.toBlobURL(FFMPEG_WORKER_URL, 'text/javascript');
-  console.log(`[audio-editor] loadFfmpeg: blobs preparados (${(performance.now()-t0).toFixed(0)}ms). Llamando ff.load()…`);
+  console.log('[audio-editor] loadFfmpeg: llamando ff.load() con vendor same-origin…');
+  // Self-hosted same-origin: no necesitamos blob URLs. El wrapper crea el Worker apuntando a
+  // FFMPEG_WORKER_URL directamente (CSP worker-src 'self' lo permite), y el worker a su vez
+  // hace import(FFMPEG_CORE_URL) que a su vez instancia el wasm desde FFMPEG_WASM_URL.
   await Promise.race([
-    ff.load({ coreURL, wasmURL, classWorkerURL }),
+    ff.load({ coreURL: FFMPEG_CORE_URL, wasmURL: FFMPEG_WASM_URL, classWorkerURL: FFMPEG_WORKER_URL }),
     new Promise((_, reject) => setTimeout(
-      () => reject(new Error('ff.load() tardó más de 60 s cargando el wasm (10 MB desde unpkg)')),
+      () => reject(new Error('ff.load() tardó más de 60 s')),
       60000,
     )),
   ]);
   console.log(`[audio-editor] loadFfmpeg: ff.load() OK (${(performance.now()-t0).toFixed(0)}ms total)`);
-  ffmpegInstance = { ff, util };
+  ffmpegInstance = { ff };
   return ffmpegInstance;
 }
 
