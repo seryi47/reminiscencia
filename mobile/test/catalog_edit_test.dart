@@ -91,8 +91,13 @@ void main() {
     expect(call, 2);
   });
 
-  test('edit 412 dos veces seguidas lanza AppException (no bucle)', () async {
+  test('edit 412 reintenta hasta 6 veces con backoff + jitter y después lanza (fix 2026-12-22)', () async {
+    // 2026-12-22: antes era 1 solo reintento (2 intentos totales). Con bulks de 50 ediciones en
+    // paralelo, ~48 fallaban silenciosamente. Ahora 6 reintentos (7 intentos totales); si el 7º
+    // también choca, lanza AppException (algo grave está pasando: condición permanente).
+    var calls = 0;
     final client = MockClient((request) async {
+      calls++;
       return http.Response(
         jsonEncode({
           'ok': false,
@@ -103,15 +108,123 @@ void main() {
         headers: {'content-type': 'application/json'},
       );
     });
+    final waits = <Duration>[];
     final catalog = WorkerCatalogClient(
       auth: _authStoreWith('secreto'),
       client: client,
       routes: _fakeRoutes,
+      delay: (d) async => waits.add(d),
+      retryJitter: Duration.zero,
     );
     await expectLater(
       () => catalog.edit(action: 'delete_song', params: {'id': 'S1'}, ifMatch: 1),
       throwsA(isA<AppException>()),
     );
+    expect(calls, 7, reason: '1 intento inicial + 6 reintentos de 412');
+    expect(waits.length, 6, reason: 'un delay entre cada reintento, no antes del primero');
+    // Backoff exponencial: 100, 200, 400, 800, 1600, 3200 ms (cap 3200). Sin jitter.
+    expect(waits, [
+      const Duration(milliseconds: 100),
+      const Duration(milliseconds: 200),
+      const Duration(milliseconds: 400),
+      const Duration(milliseconds: 800),
+      const Duration(milliseconds: 1600),
+      const Duration(milliseconds: 3200),
+    ]);
+  });
+
+  test('edit 423 Locked reintenta hasta 6 veces (fix 2026-12-22, antes 3)', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      return http.Response(
+        jsonEncode({'ok': false, 'error': 'ocupado'}),
+        423,
+        headers: {
+          'content-type': 'application/json',
+          'retry-after': '1',
+        },
+      );
+    });
+    final waits = <Duration>[];
+    final catalog = WorkerCatalogClient(
+      auth: _authStoreWith('secreto'),
+      client: client,
+      routes: _fakeRoutes,
+      delay: (d) async => waits.add(d),
+      retryJitter: Duration.zero,
+    );
+    await expectLater(
+      () => catalog.edit(action: 'delete_song', params: {'id': 'S1'}, ifMatch: 1),
+      throwsA(isA<AppException>()),
+    );
+    expect(calls, 7, reason: '1 intento + 6 reintentos de 423');
+    expect(waits.length, 6);
+    for (final wait in waits) {
+      expect(wait, const Duration(seconds: 1), reason: 'Retry-After del server + jitter (0 aquí)');
+    }
+  });
+
+  test('escrituras concurrentes del MISMO cliente se SERIALIZAN (fix 2026-12-22)', () async {
+    // Antes: 50 ediciones en paralelo → todas con mismo if_match → tsunami de 412 → ~48 fallos
+    // silenciosos. Ahora: la cola interna (_writeChain) garantiza que cada edición ve la versión
+    // real del Worker en el momento de salir. El MockClient registra el orden exacto.
+    var activeConcurrent = 0;
+    var maxConcurrent = 0;
+    var completed = 0;
+    final client = MockClient((request) async {
+      activeConcurrent++;
+      if (activeConcurrent > maxConcurrent) maxConcurrent = activeConcurrent;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      activeConcurrent--;
+      completed++;
+      return http.Response(
+        jsonEncode({'ok': true, 'version': completed, 'event': {}}),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    final catalog = WorkerCatalogClient(
+      auth: _authStoreWith('secreto'),
+      client: client,
+      routes: _fakeRoutes,
+    );
+    final futures = <Future<CatalogWriteResult>>[
+      for (var i = 0; i < 10; i++)
+        catalog.edit(action: 'delete_song', params: {'id': 'S$i'}, ifMatch: i),
+    ];
+    final results = await Future.wait(futures);
+    expect(results.length, 10);
+    expect(maxConcurrent, 1, reason: 'serializadas: nunca más de 1 edición en vuelo');
+    expect(completed, 10);
+  });
+
+  test('serializeWrites=false permite concurrencia (test server-side)', () async {
+    var activeConcurrent = 0;
+    var maxConcurrent = 0;
+    final client = MockClient((request) async {
+      activeConcurrent++;
+      if (activeConcurrent > maxConcurrent) maxConcurrent = activeConcurrent;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      activeConcurrent--;
+      return http.Response(
+        jsonEncode({'ok': true, 'version': 1, 'event': {}}),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    final catalog = WorkerCatalogClient(
+      auth: _authStoreWith('secreto'),
+      client: client,
+      routes: _fakeRoutes,
+      serializeWrites: false,
+    );
+    final futures = <Future<CatalogWriteResult>>[
+      for (var i = 0; i < 5; i++)
+        catalog.edit(action: 'delete_song', params: {'id': 'S$i'}, ifMatch: i),
+    ];
+    await Future.wait(futures);
+    expect(maxConcurrent, greaterThan(1), reason: 'sin cola: salen en paralelo');
   });
 
   test('edit 423 Locked espera Retry-After y reintenta hasta éxito', () async {

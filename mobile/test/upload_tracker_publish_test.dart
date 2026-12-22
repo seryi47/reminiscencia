@@ -88,6 +88,11 @@ void main() {
       auth: SharedPreferencesAuthStore(),
       client: c,
       routes: _fakeRoutes,
+      // 2026-12-22: backoff real de 100-3200 ms en 412 bloquearía los `_pump()` del test (usan
+      // microtasks, no avanzan reloj). Stub `delay` a no-op para que el reintento pase a la
+      // siguiente iteración sin esperar reloj real.
+      delay: (_) async {},
+      retryJitter: Duration.zero,
     );
   }
 
