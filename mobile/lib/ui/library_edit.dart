@@ -252,6 +252,11 @@ Future<void> deleteSongFlow(
 
 /// «Eliminar álbum» (delete_folder): pide confirmación y borra la carpeta. Las canciones NO se borran: quedan sueltas
 /// en la biblioteca (suben al nivel superior). Desaparece al instante como edición pendiente (ADR-0027).
+///
+/// Se invoca justo después de cerrar el bottom sheet «Más opciones del álbum» (ver `editFolderSheet`), así que
+/// el Navigator local está en transición de pop cuando llega el `showDialog`. Para que la confirmación no se pierda
+/// silenciosamente — bug reportado 2026-12-22, «no sale ningún diálogo al darle a eliminar álbum» — usamos
+/// `useRootNavigator: true` tanto en el diálogo como en el SnackBar, apoyándonos en el navigator raíz, que es estable.
 Future<void> deleteAlbumFlow(
   BuildContext context,
   AppServices services,
@@ -263,13 +268,24 @@ Future<void> deleteAlbumFlow(
     message:
         '¿Eliminar el álbum «${folder.name}»? Sus canciones NO se borran: quedarán sueltas en la biblioteca.',
     confirmLabel: 'Eliminar',
+    useRootNavigator: true,
   );
   if (!confirmed || !context.mounted) return;
-  await openLibraryRequest(
-    context,
-    services,
-    LibraryRequest.deleteAlbum(folderId: folder.id),
-  );
+  try {
+    await openLibraryRequest(
+      context,
+      services,
+      LibraryRequest.deleteAlbum(folderId: folder.id),
+    );
+  } on AppException catch (error) {
+    // `LibraryRequest.deleteAlbum` valida `folder.id` y puede lanzar antes de llegar al Worker; por ejemplo si por
+    // cualquier motivo llega un id con formato inesperado (una playlist, un restos de catálogo viejo). Sin este catch
+    // la excepción se desenvuelve al `onTap` fire-and-forget y desaparece sin que el user vea nada.
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(error.message)));
+  }
 }
 
 Future<void> removeSongFromAlbumFlow(

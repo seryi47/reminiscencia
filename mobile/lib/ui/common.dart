@@ -152,14 +152,20 @@ Future<String?> showNameDialog(
 }
 
 /// Pide confirmación antes de una acción destructiva.
+///
+/// `useRootNavigator`: útil cuando el diálogo se abre justo tras cerrar un modal (p.ej. un bottom sheet). En ese caso
+/// el Navigator local está en transición de pop y un `showDialog` con el context de la página detrás puede perderse
+/// silenciosamente; el root navigator es estable y acoge el diálogo sin problema.
 Future<bool> showConfirmDialog(
   BuildContext context, {
   required String title,
   required String message,
   required String confirmLabel,
+  bool useRootNavigator = false,
 }) async {
   final result = await showDialog<bool>(
     context: context,
+    useRootNavigator: useRootNavigator,
     builder: (dialogContext) => AlertDialog(
       title: Text(title),
       content: Text(message),
