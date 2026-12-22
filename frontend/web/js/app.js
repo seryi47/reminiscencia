@@ -1281,7 +1281,13 @@ const ctx = {
   // Recortador de audio (ADR-0053): carga perezosa del editor (WaveSurfer + ffmpeg-wasm).
   trimAudio: async (song) => {
     try {
-      const mod = await import('./audio-editor.js');
+      // Cache-busting por SHELL_VERSION (ADR-0053 rev. 2026-12-22): los módulos ES del browser
+      // se cachean por URL indefinidamente. Si editamos audio-editor.js y bumpeamos SHELL_VERSION,
+      // el shell nuevo se instala pero el browser sigue usando el módulo viejo en memoria hasta
+      // que se cierran todas las pestañas. Añadir `?v=<shell>` a la URL del import rompe esa
+      // caché y asegura que el recortador siempre usa la versión del shell actual.
+      const { SHELL_VERSION } = await import('./offline-core.js');
+      const mod = await import(`./audio-editor.js?v=${SHELL_VERSION}`);
       await mod.openAudioEditor(song, {
         onReplaced: async () => {
           // Fuerza la próxima descarga del audio y el próximo render usando la nueva ?v=.
