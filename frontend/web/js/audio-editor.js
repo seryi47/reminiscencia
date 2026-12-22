@@ -132,6 +132,12 @@ async function loadFfmpeg(onProgress) {
   ]);
   const ff = new FFmpeg();
   if (onProgress) ff.on('progress', ({ progress }) => onProgress(progress));
+  // 2026-12-22: capturamos stderr/stdout de ffmpeg a console para poder diagnosticar cuelgues.
+  // Antes el user veía «Recortando con ffmpeg…» eternamente sin pistas; ahora cada línea queda en
+  // la consola del navegador y se puede identificar el error real del procesamiento.
+  ff.on('log', ({ type, message }) => {
+    try { console.log(`[ffmpeg:${type}] ${message}`); } catch { /* ignora */ }
+  });
   await ff.load({
     coreURL: await util.toBlobURL(FFMPEG_CORE_URL, 'text/javascript'),
     wasmURL: await util.toBlobURL(FFMPEG_WASM_URL, 'application/wasm'),
@@ -141,21 +147,53 @@ async function loadFfmpeg(onProgress) {
   return ffmpegInstance;
 }
 
-/** Recorta un ArrayBuffer .opus dejando solo los `segments` indicados. `-c copy` = lossless (~20 ms granularidad). */
+/** Recorta un ArrayBuffer .opus dejando solo los `segments` indicados. `-c copy` = lossless (~20 ms granularidad).
+ * Si `-c copy` falla con Opus (los puntos de corte pueden caer entre páginas Ogg), se reintenta con
+ * re-encoding `-c:a libopus -b:a 128k` que es preciso al milisegundo (ligera pérdida de calidad).
+ * Cada ffmpeg-exec tiene timeout de 90s para no colgarse indefinidamente. */
 export async function trimOpus(inputBuffer, segments, onProgress) {
   if (!Array.isArray(segments) || segments.length === 0) {
     throw new Error('No queda nada que guardar: todos los trozos están marcados para borrar.');
   }
   const { ff } = await loadFfmpeg(onProgress);
   const input = new Uint8Array(inputBuffer);
+  console.log(`[audio-editor] trimOpus: ${segments.length} segmentos, input=${input.length} bytes`);
   await ff.writeFile('in.opus', input);
+
+  // Timeout por operación para que un cuelgue del worker no deje la UI con "Recortando…" eterno.
+  async function execWithTimeout(args, label, timeoutMs = 90000) {
+    console.log(`[audio-editor] ffmpeg ${label}: ${args.join(' ')}`);
+    return Promise.race([
+      ff.exec(args),
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error(`ffmpeg ${label} tardó más de ${timeoutMs / 1000} s`)),
+        timeoutMs,
+      )),
+    ]);
+  }
+
   const segFiles = [];
   for (let i = 0; i < segments.length; i++) {
     const [start, end] = segments[i];
     const name = `seg_${i}.opus`;
-    await ff.exec(['-y', '-ss', start.toFixed(3), '-to', end.toFixed(3), '-i', 'in.opus', '-c', 'copy', name]);
+    // Intento 1: -c copy (rápido, lossless, pero puede dar error si el corte cae mal en Ogg).
+    try {
+      await execWithTimeout(
+        ['-y', '-ss', start.toFixed(3), '-to', end.toFixed(3), '-i', 'in.opus', '-c', 'copy', name],
+        `copy seg ${i}`,
+      );
+    } catch (err1) {
+      console.warn(`[audio-editor] -c copy falló para seg ${i}: ${err1.message}; reintento con re-encoding`);
+      // Intento 2: re-encode con libopus — más lento pero siempre produce output válido.
+      await execWithTimeout(
+        ['-y', '-ss', start.toFixed(3), '-to', end.toFixed(3), '-i', 'in.opus', '-c:a', 'libopus', '-b:a', '128k', name],
+        `re-encode seg ${i}`,
+        180000,  // re-encoding de un segmento largo puede tardar más
+      );
+    }
     segFiles.push(name);
   }
+
   let outName;
   if (segFiles.length === 1) {
     outName = segFiles[0];
@@ -163,9 +201,23 @@ export async function trimOpus(inputBuffer, segments, onProgress) {
     const list = segFiles.map((n) => `file '${n}'`).join('\n') + '\n';
     await ff.writeFile('list.txt', new TextEncoder().encode(list));
     outName = 'out.opus';
-    await ff.exec(['-y', '-f', 'concat', '-safe', '0', '-i', 'list.txt', '-c', 'copy', outName]);
+    try {
+      await execWithTimeout(
+        ['-y', '-f', 'concat', '-safe', '0', '-i', 'list.txt', '-c', 'copy', outName],
+        'concat copy',
+      );
+    } catch (err) {
+      console.warn(`[audio-editor] concat -c copy falló: ${err.message}; reintento con re-encoding`);
+      await execWithTimeout(
+        ['-y', '-f', 'concat', '-safe', '0', '-i', 'list.txt', '-c:a', 'libopus', '-b:a', '128k', outName],
+        'concat re-encode',
+        180000,
+      );
+    }
   }
+
   const data = await ff.readFile(outName);
+  console.log(`[audio-editor] trimOpus OK: output=${data instanceof Uint8Array ? data.length : data.byteLength} bytes`);
   for (const n of segFiles) try { await ff.deleteFile(n); } catch { /* ignora */ }
   try { await ff.deleteFile('in.opus'); } catch { /* ignora */ }
   if (outName === 'out.opus') try { await ff.deleteFile('list.txt'); try { await ff.deleteFile(outName); } catch { /* */ } } catch { /* */ }
