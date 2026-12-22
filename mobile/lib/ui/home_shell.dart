@@ -91,9 +91,15 @@ class _HomeShellState extends State<HomeShell> {
     final library = widget.services.library;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      library.ensureLoaded();
-      // Reanuda las descargas de YouTube que quedaron a medias si el sistema cerró la app (ADR-0039).
-      youtubeDownloads.restore(widget.services);
+      // 2026-12-22: ESPERAMOS a que cargue el catálogo antes de reanudar las descargas de YouTube pendientes.
+      // `restore` filtra los pending cuya canción ya está en el catálogo o en la cola de subidas (fix del
+      // duplicado «Pizza Music» + «Publicándose…»). Si disparáramos restore sin catálogo cargado, el filtro
+      // no vería nada y se relanzarían descargas ya publicadas.
+      unawaited(() async {
+        await library.ensureLoaded();
+        if (!mounted) return;
+        await youtubeDownloads.restore(widget.services);
+      }());
       // Mira si hay una APK más nueva publicada y, si la hay, lo ofrece (ADR-0047). No bloquea ni fuerza nada.
       unawaited(_checkForUpdate());
     });

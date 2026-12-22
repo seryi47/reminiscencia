@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:reminiscencia/song.dart';
 import 'package:reminiscencia/ui/youtube_results.dart';
 import 'package:reminiscencia/youtube_foreground.dart' as fg;
 import 'package:reminiscencia/youtube_importer.dart';
@@ -174,6 +175,52 @@ void main() {
     gate.complete(http.Response('{"error":"fin"}', 500));
     await _tick();
   });
+
+  test(
+    'restore descarta la pendiente si la canción ya está en el catálogo (bug 2026-12-22, duplicado al reabrir)',
+    () async {
+      // Escenario del bug: en una sesión anterior el user pulsó «Descargar» en un resultado YT; la canción se
+      // subió y publicó, pero el proceso murió ENTRE `uploadShared` y `_pending.remove`. El índice en disco se
+      // quedó con el pending. Al próximo arranque, `restore` NO debe relanzar la descarga porque la canción YA
+      // existe en el catálogo cargado — si no, el user vería dos entradas («Pizza Music · 2:43» + «Publicándose…»).
+      await store.write([PendingYoutubeImport.fromResult(_result)]);
+      final downloads = YoutubeDownloads(store: store);
+      // El catálogo trae la misma canción (coincide por título+artista con la pendiente).
+      final services = buildTestServices(
+        youtube: null,
+        songs: const [
+          Song(
+            id: 'S0000000000000001',
+            title: 'Nuestra canción',
+            artist: 'La Raíz',
+            durationS: 213,
+            year: 2010,
+            tags: [],
+            folderId: null,
+            audio: 'audio/S0000000000000001.opus',
+            license: 'Creative Commons',
+          ),
+        ],
+      ).services;
+      // El controller carga el catálogo de forma perezosa; en el flujo real, home_shell llama
+      // ensureLoaded antes de restore. Reproducimos el orden para que `library.songs` esté poblado.
+      await services.library.ensureLoaded();
+
+      await downloads.restore(services);
+      await _tick();
+
+      expect(
+        downloads.of(_result.id).state,
+        YoutubeDownloadState.idle,
+        reason: 'con la canción ya en el catálogo, restore NO relanza',
+      );
+      expect(
+        await store.read(),
+        isEmpty,
+        reason: 'y limpia la pendiente del índice para no volver a intentarlo',
+      );
+    },
+  );
 
   test('cancel detiene la descarga a propósito: idle y fuera de pendientes (no se reanuda)', () async {
     var gate = Completer<http.Response>();

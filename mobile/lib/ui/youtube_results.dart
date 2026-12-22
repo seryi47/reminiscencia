@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../app_error.dart';
+import '../duplicates.dart';
 import '../local_audio.dart';
 import '../services.dart';
 import '../shared_upload.dart';
 import '../theme.dart';
+import '../upload_tracker.dart';
 import '../youtube_foreground.dart' as fg;
 import '../youtube_importer.dart';
 import '../youtube_imports_store.dart';
@@ -212,13 +214,67 @@ class YoutubeDownloads extends ChangeNotifier {
     } catch (_) {
       return;
     }
-    // Se cargan todas en memoria antes de reanudar: así, si una termina y reescribe el índice, no borra las demás.
+    // 2026-12-22: antes de relanzar, filtramos los pending que YA se subieron o publicaron en la sesión
+    // anterior. Si el proceso murió ENTRE `uploadShared` (que entregó la canción a la cola persistente de
+    // subidas) y `_pending.remove` (que limpia el índice en disco), al próximo arranque el restore volvía
+    // a descargar la misma canción — y el user la veía duplicada («Publicándose…» junto a la que ya estaba
+    // publicada). Usamos la regla común de posibles duplicados (título+artista, ADR-0026) contra el
+    // upload tracker y el catálogo cargado. Si hay match, descartamos el pending.
+    final toLaunch = <PendingYoutubeImport>[];
     for (final entry in pending) {
+      if (_alreadyInLibraryOrInFlight(services, entry)) {
+        continue;
+      }
       _pending[entry.id] = entry;
+      toLaunch.add(entry);
     }
-    for (final entry in pending) {
+    // Si descartamos alguna, reescribimos el índice en disco para que no vuelva a leerse al siguiente arranque.
+    if (toLaunch.length != pending.length) {
+      unawaited(_savePending());
+    }
+    for (final entry in toLaunch) {
       unawaited(start(services, entry.toResult()));
     }
+  }
+
+  /// true si [pending] coincide con una canción que ya existe en la biblioteca (catálogo cargado) o con una
+  /// subida que ya pasó de la fase de conversión (saved/publishing/published) — en ambos casos, relanzar la
+  /// descarga sería crear un duplicado. Usa la regla común [isPossibleDuplicate] (título+artista
+  /// normalizados y duración si la hay).
+  bool _alreadyInLibraryOrInFlight(
+    AppServices services,
+    PendingYoutubeImport pending,
+  ) {
+    final probe = DuplicateCandidate(
+      title: pending.title,
+      artist: pending.artist,
+      durationS: pending.durationS > 0 ? pending.durationS.toDouble() : null,
+    );
+    // ¿Ya la subimos y está en vuelo o publicada?
+    for (final entry in services.library.uploads.entries) {
+      final stage = entry.stage;
+      final advanced = stage == UploadStage.saved ||
+          stage == UploadStage.publishing ||
+          stage == UploadStage.published ||
+          stage == UploadStage.slow;
+      if (!advanced) continue;
+      final candidate = DuplicateCandidate(
+        title: entry.title,
+        artist: entry.artist,
+        durationS: entry.durationS > 0 ? entry.durationS : null,
+      );
+      if (isPossibleDuplicate(probe, candidate)) return true;
+    }
+    // ¿Ya está en el catálogo cargado?
+    for (final song in services.library.songs) {
+      final candidate = DuplicateCandidate(
+        title: song.title,
+        artist: song.artist,
+        durationS: song.durationS,
+      );
+      if (isPossibleDuplicate(probe, candidate)) return true;
+    }
+    return false;
   }
 
   /// Misma descarga que pegar la URL en Homeostasia: el proxy lee título y artista, se convierte a WAV y se envía por
