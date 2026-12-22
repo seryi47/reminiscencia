@@ -33,8 +33,19 @@ const String kWriteAccessNote =
     'El cambio se guarda al momento en el catálogo y se ve en toda la biblioteca.';
 
 final RegExp _songId = RegExp(r'^S[0-9a-f]{16}$');
-// Álbumes: los nuevos llevan «F» y 16 hexadecimales; los antiguos, 10 hexadecimales. Se aceptan los dos.
+// Álbumes: dos regex distintas:
+//   - `_folderId`: formato CANÓNICO (F+16hex nuevo o 10hex legacy). Es lo que generan `create_folder` de la APK
+//     y de la web; lo que los tests de contrato (`tests/contrato/peticiones.json`) comparten entre backend y
+//     cliente; y lo que exige el buzón de portadas. No se amplía aquí porque relajarlo filtraría ids con
+//     mayúsculas o longitud rara hacia el servidor cuando la petición la ORIGINA el cliente.
+//   - `_knownFolderId`: formato AMPLIO del Worker (`worker/src/catalog-actions.js`), que auto-crea folders al
+//     publicar canciones de playlists sin folder previo con `^[A-Za-z0-9_-]{1,64}$` — p.ej. `spotify_playlist_…`
+//     o `PL…`. Esos folders aparecen en el catálogo, el user los ve, y debe poder borrarlos / moverlos. Sin esta
+//     segunda regla la APK rechazaba las peticiones antes de salir y el user veía «El álbum no es un álbum de la
+//     biblioteca común» (bug reportado 2026-12-22).
+// `_newFolderId` sigue estricto porque solo los F+16hex tienen slot en el buzón de portadas.
 final RegExp _folderId = RegExp(r'^(?:F[0-9a-f]{16}|[0-9a-f]{10})$');
+final RegExp _knownFolderId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 final RegExp _newFolderId = RegExp(r'^F[0-9a-f]{16}$');
 
 // Caracteres que el backend rechaza (_has_control): de control, de formato, separadores de línea y sustitutos.
@@ -76,6 +87,11 @@ class LibraryRequestException extends AppException {
 
 bool isCatalogSongId(String id) => _songId.hasMatch(id);
 bool isCatalogFolderId(String id) => _folderId.hasMatch(id);
+
+/// Id de folder que el Worker admite (cualquier `^[A-Za-z0-9_-]{1,64}$`). Para operaciones sobre folders
+/// EXISTENTES (delete_folder, edit_folder, move_songs, order_album) la APK acepta este formato amplio y deja
+/// que el Worker decida si la carpeta existe o no.
+bool isKnownFolderId(String id) => _knownFolderId.hasMatch(id);
 
 /// Si se puede pedir «Cambiar portada»: solo canciones (S + 16) y álbumes nuevos (F + 16), que tienen
 /// un nombre de archivo único en el buzón de portadas.
@@ -152,8 +168,13 @@ void _checkSong(String songId, {String key = 'song_id'}) {
   }
 }
 
+// `_checkFolder` valida ids de folders EXISTENTES (delete_folder, edit_folder, move_songs, order_album): acepta
+// el patrón amplio del Worker (`isKnownFolderId`) además de los dos canónicos. Si el id no existe en el catálogo
+// el Worker responde con un error claro; validar formato estricto aquí bloquearía legítimamente folders creados
+// por el Worker al publicar playlists sin folder previo (`spotify_playlist_…`, `PL…`), que son los ids que el user
+// ve en su biblioteca y espera poder borrar o mover.
 void _checkFolder(String folderId, {String field = 'El álbum'}) {
-  if (!isCatalogFolderId(folderId)) {
+  if (!isKnownFolderId(folderId)) {
     throw LibraryRequestException(
       '$field no es un álbum de la biblioteca común.',
       'invalid_folder_id',

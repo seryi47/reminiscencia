@@ -48,11 +48,23 @@ class _HomeShellState extends State<HomeShell> {
 
 
   static const _dismissedUpdateKey = 'dismissed_update_version';
+  static const _lastUpdateCheckKey = 'last_update_check_ms';
+
+  /// Intervalo mínimo entre chequeos automáticos (arranque + reanudación en primer plano). Por debajo de esto,
+  /// `onResume` no vuelve a pedir a GitHub. El botón manual de Ajustes lo ignora.
+  static const _resumeCheckInterval = Duration(minutes: 15);
+  bool _resumeCheckInFlight = false;
 
   /// Al arrancar: si hay una APK más nueva publicada (ADR-0047), lo ofrece una vez. Silencioso si no hay red o no hay
   /// actualización; no vuelve a preguntar por una versión que el usuario ya decidió saltarse.
   Future<void> _checkForUpdate() async {
     if (!updateCheckEnabled) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_lastUpdateCheckKey, DateTime.now().millisecondsSinceEpoch);
+    } catch (_) {
+      // Sin preferencias, el throttle de onResume se saltará; no bloquea el flujo.
+    }
     final info = await checkForUpdate();
     if (info == null || !mounted) return;
     try {
@@ -97,6 +109,11 @@ class _HomeShellState extends State<HomeShell> {
         library.syncIfStale();
         // Reanuda las descargas de YouTube que se pausaron al ir a segundo plano (ADR-0046).
         youtubeDownloads.resume(widget.services);
+        // Mira si hay versión más nueva también al VOLVER a primer plano (2026-12-22, bug del user «1.4.61
+        // tarda en aparecer»). Antes solo se chequeaba en `initState`, así que si el teléfono mantenía la
+        // app viva en segundo plano durante días, el aviso de actualización no salía. Throttle de 15 min
+        // para no gastar la cuota de 60/h/IP de la API de GitHub.
+        unawaited(_maybeCheckForUpdateOnResume());
       },
       onPause: () {
         library.pauseImport();
@@ -114,6 +131,27 @@ class _HomeShellState extends State<HomeShell> {
     _editNotices = library.edits.notices.listen((notice) {
       if (mounted) showPendingEditNotice(context, widget.services, notice);
     });
+  }
+
+  /// Lanzado desde `onResume`. Respeta `_resumeCheckInterval` y una guarda local para evitar peticiones
+  /// simultáneas si el sistema vuelve a disparar `resumed` antes de que la anterior termine.
+  Future<void> _maybeCheckForUpdateOnResume() async {
+    if (!updateCheckEnabled) return;
+    if (_resumeCheckInFlight) return;
+    _resumeCheckInFlight = true;
+    try {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final lastMs = prefs.getInt(_lastUpdateCheckKey) ?? 0;
+        final age = DateTime.now().millisecondsSinceEpoch - lastMs;
+        if (age >= 0 && age < _resumeCheckInterval.inMilliseconds) return;
+      } catch (_) {
+        // Sin preferencias: hacemos el chequeo igual.
+      }
+      await _checkForUpdate();
+    } finally {
+      _resumeCheckInFlight = false;
+    }
   }
 
   void _showNotice(UploadNotice notice) {

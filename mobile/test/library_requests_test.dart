@@ -104,7 +104,21 @@ void main() {
     });
 
     test('Eliminar álbum: rechaza un id de carpeta no válido', () {
-      expect(() => LibraryRequest.deleteAlbum(folderId: 'S0000000000000001'), throwsA(isA<AppException>()));
+      // 2026-12-22: la APK relajó la validación cliente de folder_id para admitir el patrón amplio del Worker
+      // (`isKnownFolderId`) — p.ej. `spotify_playlist_…`, `PL…`. Aquí probamos un id que SIGUE siendo inválido
+      // bajo ese patrón (espacios + caracteres fuera del rango), para asegurar que _checkFolder sigue filtrando.
+      expect(() => LibraryRequest.deleteAlbum(folderId: ''), throwsA(isA<AppException>()));
+      expect(() => LibraryRequest.deleteAlbum(folderId: 'invalid folder/id'), throwsA(isA<AppException>()));
+    });
+
+    test('Eliminar álbum: admite ids auto-creados por el Worker (spotify_playlist_…, PL…)', () {
+      // Bug reportado 2026-12-22: `spotify_playlist_<id>` es el formato con que el Worker auto-crea folders
+      // al publicar canciones de playlists sin folder previo. El user veía esos álbumes en la biblioteca y
+      // al intentar borrarlos la APK los rechazaba («El álbum no es un álbum de la biblioteca común»).
+      for (final id in ['spotify_playlist_37i9dQZF1EprhMWiHsIp5a', 'PLabc123', 'F417639bc3d88755f']) {
+        final request = LibraryRequest.deleteAlbum(folderId: id);
+        expect(request.payload['folder_id'], id, reason: id);
+      }
     });
 
     test('los acentos y las comillas van en el JSON sin romper la línea', () {
@@ -220,21 +234,25 @@ void main() {
     });
 
     test('solo identificadores de la biblioteca común', () {
+      // Canciones: formato estricto (S + 16 hex minúscula).
       expect(
         () => LibraryRequest.editSong(songId: 'L123', title: 't', artist: ''),
         throwsA(isA<AppException>()),
       );
+      // Folders: 2026-12-22 la APK acepta el patrón amplio del Worker (`^[A-Za-z0-9_-]{1,64}$`); ids como
+      // `f1`, `F0123`, `ABCDEF0123` pasan y el Worker decide si existen. Lo que SIGUE siendo inválido es un
+      // id vacío o con caracteres fuera de ese rango.
       expect(
-        () => LibraryRequest.moveSong(songId: songId, folderId: 'f1'),
+        () => LibraryRequest.moveSong(songId: songId, folderId: ''),
         throwsA(isA<AppException>()),
       );
       expect(
-        () => LibraryRequest.moveSong(songId: songId, folderId: 'F0123'),
+        () => LibraryRequest.moveSong(songId: songId, folderId: 'folder/malo'),
         throwsA(isA<AppException>()),
       );
       expect(
         () => LibraryRequest.editAlbum(
-          folderId: 'ABCDEF0123',
+          folderId: 'con espacios',
           name: 'x',
           artist: '',
         ),
@@ -344,7 +362,9 @@ void main() {
           fails('Solo se pueden editar las canciones de la biblioteca común.'),
         );
         expect(
-          () => LibraryRequest.moveSongs(songIds: [songId], folderId: 'xyz'),
+          // 2026-12-22: la validación de folder_id acepta el patrón amplio del Worker. «xyz» sigue siendo
+          // válido client-side (es [A-Za-z0-9_-]{1,64}); ahora el que falla es un id con `/` o espacios.
+          () => LibraryRequest.moveSongs(songIds: [songId], folderId: 'x/z'),
           fails('El álbum no es un álbum de la biblioteca común.'),
         );
       },

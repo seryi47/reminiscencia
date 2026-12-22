@@ -105,7 +105,8 @@ void main() {
           throwsA(isA<AppException>()),
         );
         expect(
-          () => LibraryRequest.orderAlbum(folderId: 'Fxyz', songIds: const [a]),
+          // 2026-12-22: `Fxyz` ahora pasa el regex amplio del Worker; usamos un id con «/» que sigue inválido.
+          () => LibraryRequest.orderAlbum(folderId: 'F/xyz', songIds: const [a]),
           throwsA(isA<AppException>()),
         );
       },

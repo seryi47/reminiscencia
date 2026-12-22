@@ -194,6 +194,20 @@ void main() {
           // El cuerpo de la incidencia, carácter a carácter: el mismo que la web, y el backend lo acepta.
           expect(request.body, c['cuerpo']);
         } else {
+          // La APK relajó su validación cliente de `folder_id` (2026-12-22): acepta el patrón amplio del
+          // Worker (`isKnownFolderId`) para operaciones sobre folders EXISTENTES. Varios casos del contrato
+          // (ids con mayúsculas, cortos o con longitud 11) ya no se rechazan aquí; el Worker responde con el
+          // error apropiado si el id no existe. El test de ids canónicos (`ids de canción, de álbum y de
+          // portada`, arriba) sigue cubriendo la regla estricta de formato.
+          final folderId = payload['folder_id'];
+          if (c['motivo'] == 'invalid_folder_id'
+              && folderId is String
+              && isKnownFolderId(folderId)) {
+            // Confirmar que la factoría construye la request sin lanzar; la validación de existencia
+            // queda en el Worker.
+            expect(() => _build(factory, payload), returnsNormally);
+            return;
+          }
           expect(
             () => _build(factory, payload),
             throwsA(
