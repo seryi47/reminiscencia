@@ -928,6 +928,53 @@ void main() {
   );
 
   test(
+    'acepta un jobId prefijado por el pool de upstreams del Worker («0#…», «1#…»)',
+    () async {
+      // Regresión 2026-12-22: cuando env.CONVERT_UPSTREAMS tiene >1 upstream (ADR-0054 pool con failover),
+      // el Worker prefija el jobId como `<índice>#<id-del-upstream>` (`encodeConverterJobId` en
+      // `frontend/web/server/youtube-common.js`). La APK rechazaba ese formato con «El conversor no devolvió
+      // un trabajo válido» porque su regex de jobId no incluía `#`.
+      final wav = List<int>.filled(64, 0);
+      wav.setRange(0, 4, 'RIFF'.codeUnits);
+      wav.setRange(8, 12, 'WAVE'.codeUnits);
+      final importer = YoutubeImporter(
+        client: MockClient((request) async {
+          final path = request.url.path;
+          if (path == '/api/convert') {
+            // Simulamos lo que devuelve el Worker con pool >1: jobId prefijado.
+            return http.Response(jsonEncode({'jobId': '0#job-worker-1'}), 200);
+          }
+          if (path == '/api/status') {
+            // El polling vuelve a mandar ese mismo jobId; el server lo acepta tal cual.
+            expect(
+              request.url.queryParameters['jobId'],
+              '0#job-worker-1',
+              reason: 'la APK debe mandar el jobId prefijado tal cual',
+            );
+            return http.Response(jsonEncode({'status': 'completed'}), 200);
+          }
+          if (path == '/api/download/') {
+            return http.Response.bytes(wav, 200);
+          }
+          fail('Ruta inesperada: ${request.url}');
+        }),
+        base: Uri.parse('https://example.test/'),
+        converterBase: Uri.parse('https://example.test/'),
+        tempDir: () => Directory.systemTemp.createTemp('jobid-pool-'),
+      );
+
+      final audios = await importer.importTracks(const [
+        YoutubeTrack(
+          url: 'https://www.youtube.com/watch?v=abcdefghijk',
+          title: 'Con pool',
+        ),
+      ]);
+      expect(audios, hasLength(1));
+      await importer.cleanup(audios);
+    },
+  );
+
+  test(
     'tras bot-check en yttowav el fallback llama al Worker en /api/youtube/{convert,status,download} (no /api/youtube/api/…)',
     () async {
       // Regresión 1.4.59 → 1.4.60 (bug reportado por user 2026-12-22, captura «una noche en medellin letra»):

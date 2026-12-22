@@ -1248,7 +1248,12 @@ class YoutubeImporter {
     return null;
   }
 
-  static final RegExp _jobIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,200}$');
+  // Admite también `#` porque cuando el Worker opera con `CONVERT_UPSTREAMS` (pool de conversores con failover,
+  // ADR-0054) devuelve el jobId prefijado como `"<índice>#<id-del-upstream>"` — p.ej. `"0#abc123"`. Sin `#` en el
+  // regex la APK rechazaba todos los trabajos del pool con «El conversor no devolvió un trabajo válido» (bug
+  // reportado 2026-12-22 tras arreglar el fallback al Worker). yttowav directo sigue devolviendo jobIds sin
+  // prefijo y también pasan.
+  static final RegExp _jobIdPattern = RegExp(r'^[A-Za-z0-9#_-]{1,200}$');
 
   /// Id de trabajo que devuelve yttowav: `jobId`, o `id`, o `job.id`; validado.
   static String? _jobIdFrom(Map<String, dynamic> data) {
