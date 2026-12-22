@@ -122,27 +122,37 @@ export function computeTrimmedDuration(duration, regions) {
 
 /** Carga ffmpeg-wasm. onProgress(ratio) permite pintar una barra real durante el corte. */
 async function loadFfmpeg(onProgress) {
+  const t0 = performance.now();
   if (ffmpegInstance) {
+    console.log('[audio-editor] loadFfmpeg: reusing instance');
     if (onProgress) ffmpegInstance.ff.on('progress', ({ progress }) => onProgress(progress));
     return ffmpegInstance;
   }
+  console.log('[audio-editor] loadFfmpeg: importing @ffmpeg/ffmpeg y @ffmpeg/util desde unpkg…');
   const [{ FFmpeg }, util] = await Promise.all([
     import(/* @vite-ignore */ FFMPEG_URL),
     import(/* @vite-ignore */ FFMPEG_UTIL_URL),
   ]);
+  console.log(`[audio-editor] loadFfmpeg: imports OK (${(performance.now()-t0).toFixed(0)}ms). Instanciando FFmpeg…`);
   const ff = new FFmpeg();
   if (onProgress) ff.on('progress', ({ progress }) => onProgress(progress));
-  // 2026-12-22: capturamos stderr/stdout de ffmpeg a console para poder diagnosticar cuelgues.
-  // Antes el user veía «Recortando con ffmpeg…» eternamente sin pistas; ahora cada línea queda en
-  // la consola del navegador y se puede identificar el error real del procesamiento.
+  // 2026-12-22: capturamos stderr/stdout de ffmpeg para diagnosticar cuelgues y darle al user feedback real.
   ff.on('log', ({ type, message }) => {
     try { console.log(`[ffmpeg:${type}] ${message}`); } catch { /* ignora */ }
   });
-  await ff.load({
-    coreURL: await util.toBlobURL(FFMPEG_CORE_URL, 'text/javascript'),
-    wasmURL: await util.toBlobURL(FFMPEG_WASM_URL, 'application/wasm'),
-    classWorkerURL: await util.toBlobURL(FFMPEG_WORKER_URL, 'text/javascript'),
-  });
+  console.log('[audio-editor] loadFfmpeg: preparando blobs de core/wasm/worker…');
+  const coreURL = await util.toBlobURL(FFMPEG_CORE_URL, 'text/javascript');
+  const wasmURL = await util.toBlobURL(FFMPEG_WASM_URL, 'application/wasm');
+  const classWorkerURL = await util.toBlobURL(FFMPEG_WORKER_URL, 'text/javascript');
+  console.log(`[audio-editor] loadFfmpeg: blobs preparados (${(performance.now()-t0).toFixed(0)}ms). Llamando ff.load()…`);
+  await Promise.race([
+    ff.load({ coreURL, wasmURL, classWorkerURL }),
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error('ff.load() tardó más de 60 s cargando el wasm (10 MB desde unpkg)')),
+      60000,
+    )),
+  ]);
+  console.log(`[audio-editor] loadFfmpeg: ff.load() OK (${(performance.now()-t0).toFixed(0)}ms total)`);
   ffmpegInstance = { ff, util };
   return ffmpegInstance;
 }
@@ -602,6 +612,7 @@ export async function openAudioEditor(song, { onReplaced } = {}) {
     });
 
     saveBtn.addEventListener('click', async () => {
+      console.log('[audio-editor] Guardar cambios pulsado, regiones:', regionState.size);
       if (regionState.size === 0) {
         status.textContent = 'No has marcado ningún trozo a borrar. Nada que guardar.';
         return;
