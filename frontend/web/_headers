@@ -5,6 +5,12 @@
 # el proxy activado y hace POST al beacon → admitido en script-src y connect-src.
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: https://unpkg.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev; media-src 'self' blob: https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev https://reminiscencia.cometia.es; worker-src 'self' blob:; connect-src 'self' blob: https://pub-8a005187082e401abad47cdee4ec88ab.r2.dev https://*.workers.dev https://reminiscencia.cometia.es https://*.r2.cloudflarestorage.com https://api.spotify.com https://open.spotify.com https://unpkg.com https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'
+  # 2026-12-22: habilitan `crossOriginIsolated` en el navegador, que es requisito para que ffmpeg-wasm
+  # use SharedArrayBuffer y pthreads. Sin esto, el recortador cae a modo single-threaded y procesar
+  # 1 MB de audio tarda minutos en vez de segundos. `credentialless` (no `require-corp`) permite seguir
+  # cargando scripts de unpkg y el beacon de Cloudflare sin tocar CORS.
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
 
 # ADR-0049: cache del catálogo (songs.json, folders.json, catalog.json) con `stale-while-revalidate`. Por defecto
 # devolvemos `max-age=0 must-revalidate` lo que hace al cliente lanzar un `If-None-Match` a CF en cada apertura
