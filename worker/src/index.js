@@ -57,6 +57,7 @@ import { handlePushRoute, isPushRoute } from './push-api.js';
 import { handleRescateRoute, isRescateRoute } from './rescate.js';
 import { handleStorageReport } from './storage-report.js';
 import { handleAuditoria, isAuditoriaRoute } from './auditoria.js';
+import { traceFor, traceLog } from './trace.js';
 import { notifyCatalogChange } from './fcm.js';
 import {
   handleCachedConvert, handleCachedStatus, handleCachedDownload,
@@ -119,6 +120,7 @@ export const ALLOWED_HEADERS = Object.freeze([
   'Content-Type', 'X-Nombre-Archivo', 'X-Subida-Id', 'X-Parte', 'X-Partes', 'X-Album-Id', 'X-Album-Name',
   'X-Artista-Cancion', 'X-Portada-Id', 'Range', 'If-None-Match', 'If-Range',
   'X-Auth', 'X-Actor', // ADR-0052: cabeceras de las escrituras del catálogo en R2.
+  'X-Trace-Id', // Observabilidad: el cliente envía su traceId para correlacionar logs (2026-12-22).
 ]);
 const LOCAL_ORIGIN = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/;
 export const COVER_DONE_MESSAGE = 'Portada guardada: ya la ven todos.';
@@ -137,16 +139,20 @@ export function isAllowedOrigin(origin, env = {}) {
 function corsHeaders(origin, expose = []) {
   return origin ? {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Expose-Headers': [API_HEADER, ...expose].join(', '),
+    // X-Trace-Id se expone siempre: el cliente la lee tras cada respuesta para correlacionar logs.
+    'Access-Control-Expose-Headers': [API_HEADER, 'X-Trace-Id', ...expose].join(', '),
     Vary: 'Origin',
   } : { Vary: 'Origin' };
 }
 
-/** Copia la respuesta con las cabeceras del Worker (CORS y X-Reminiscencia-Api). */
-function finish(response, origin, expose = []) {
+/** Copia la respuesta con las cabeceras del Worker (CORS y X-Reminiscencia-Api). Si se pasa
+ * `trace`, también añade `X-Trace-Id` para que el cliente pueda correlacionar sus logs con los
+ * del Worker (sección 11 del user, 2026-12-22). */
+function finish(response, origin, expose = [], trace = null) {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(corsHeaders(origin, expose))) headers.set(name, value);
   headers.set(API_HEADER, '1');
+  if (trace) headers.set('X-Trace-Id', trace);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -514,8 +520,17 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   const path = new URL(request.url).pathname;
   // La web estática no pasa por CORS ni por las rutas del API: la sirve el binding ASSETS (ADR-0034).
   if (!path.startsWith('/api/') && !path.startsWith('/audio/') && env.ASSETS) return env.ASSETS.fetch(request);
+  // Trace-Id (2026-12-22, sección 11): toma el del request si viene, genera uno si no. Se añade
+  // SIEMPRE a la respuesta y se puede usar para prefijar logs del request (ver traceLog()).
+  const trace = traceFor(request);
+  // Log de entrada para cada petición al API (no al audio ni al assets, demasiado ruido): permite
+  // correlacionar en `wrangler tail` toda la cadena de una operación con un grep del traceId.
+  if (path.startsWith('/api/') && path !== '/api/salud') {
+    traceLog(trace, `${request.method} ${path}`);
+  }
   if (origin !== null && !isAllowedOrigin(origin, env)) {
-    return finish(jsonResponse(403, { ok: false, error: 'Origen no permitido.' }), null);
+    traceLog(trace, `${request.method} ${path} origen no permitido: ${origin}`);
+    return finish(jsonResponse(403, { ok: false, error: 'Origen no permitido.' }), null, [], trace);
   }
   if (request.method === 'OPTIONS') {
     return finish(new Response(null, {
@@ -525,66 +540,66 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
         'Access-Control-Allow-Headers': ALLOWED_HEADERS.join(', '),
         'Access-Control-Max-Age': '86400',
       },
-    }), origin);
+    }), origin, [], trace);
   }
   // Rate limit por IP para los endpoints de API (ADR-0046): red de seguridad antiinundación (abuso/coste de los endpoints
   // abiertos). Tope MUY generoso (ver wrangler.toml): una subida normal es ~1 petición por canción por el Worker, así que
   // el uso real no lo roza. NO se aplica al audio (/audio/, reproducción con rangos) ni a la comprobación de salud.
   if (path.startsWith('/api/') && path !== '/api/salud' && await isRateLimited(request, env)) {
-    return finish(jsonResponse(429, { ok: false, error: 'Demasiadas peticiones; espera un momento.' }), origin);
+    return finish(jsonResponse(429, { ok: false, error: 'Demasiadas peticiones; espera un momento.' }), origin, [], trace);
   }
   if (path.startsWith(YOUTUBE_PREFIX)) {
     // Preflight de cache (ADR-0052): endpoint público para que el cliente sepa qué está ya convertido en R2.
     if (isCacheCheckRoute(path)) {
-      return finish(await handleCacheCheck(request, env), origin);
+      return finish(await handleCacheCheck(request, env), origin, [], trace);
     }
     const name = path.slice(YOUTUBE_PREFIX.length);
     const native = Object.prototype.hasOwnProperty.call(YOUTUBE_NATIVE, name) ? YOUTUBE_NATIVE[name] : null;
-    if (native) return finish(await youtubeNative(name, native, request, env, fetchImpl), origin);
+    if (native) return finish(await youtubeNative(name, native, request, env, fetchImpl), origin, [], trace);
     // Playlist: antes de reenviar al upstream, intenta devolver desde la cache R2 (TTL 24h).
     if (name === 'playlist') {
       const playlistCached = await tryPlaylistCache(request, env);
-      if (playlistCached) return finish(playlistCached, origin);
+      if (playlistCached) return finish(playlistCached, origin, [], trace);
       const response = await forwardYoutube(request, env, fetchImpl);
       // Fire-and-forget: tras un 200, guarda la lista en cache.
       if (ctx?.waitUntil) ctx.waitUntil(savePlaylistCache(request, env, response.clone()).catch(() => {}));
-      return finish(response, origin);
+      return finish(response, origin, [], trace);
     }
-    return finish(await forwardYoutube(request, env, fetchImpl), origin);
+    return finish(await forwardYoutube(request, env, fetchImpl), origin, [], trace);
   }
   if (path.startsWith(SPOTIFY_PREFIX)) {
-    return finish(await handleSpotify(path.slice(SPOTIFY_PREFIX.length), request, env, fetchImpl), origin);
+    return finish(await handleSpotify(path.slice(SPOTIFY_PREFIX.length), request, env, fetchImpl), origin, [], trace);
   }
   const audio = await handleAudioRequest(request, env.PUBLIC_BUCKET);
-  if (audio) return finish(audio, origin, AUDIO_EXPOSE_HEADERS);
+  if (audio) return finish(audio, origin, AUDIO_EXPOSE_HEADERS, trace);
   // Recortador de audio (ADR-0053): POST /api/song/<id>/replace_audio. Multipart o cuerpo crudo con un .opus
   // nuevo; el Worker valida, sube a R2 (misma key) y dispara `replace_song_audio` sobre el catálogo.
   if (isReplaceAudioRoute(path)) {
-    return finish(await handleReplaceAudio(request, env), origin);
+    return finish(await handleReplaceAudio(request, env), origin, [], trace);
   }
   // Rutas push FCM (ADR-0052): /api/push/health público, /api/push/test con X-Auth.
   if (isPushRoute(path)) {
-    return finish(await handlePushRoute(path, request, env), origin);
+    return finish(await handlePushRoute(path, request, env), origin, [], trace);
   }
   // Rescate de subidas atascadas (ADR-0052, 2026-11-27): admin con X-Auth.
   if (isRescateRoute(path)) {
-    return finish(await handleRescateRoute(path, request, env), origin);
+    return finish(await handleRescateRoute(path, request, env), origin, [], trace);
   }
   // Salud del pool de conversores (ADR-0054): admin con X-Auth, snapshot por upstream.
   if (isConvertPoolHealthRoute(path)) {
-    return finish(await handleConvertPoolHealth(request, env), origin);
+    return finish(await handleConvertPoolHealth(request, env), origin, [], trace);
   }
   // Informe de ocupación en R2 (ADR-0052): agrupa tamaño por prefijo para ver el uso del plan gratuito.
   if (path === '/api/catalogo/storage-report') {
-    return finish(await handleStorageReport(request, env), origin);
+    return finish(await handleStorageReport(request, env), origin, [], trace);
   }
   // Auditoría de integridad: cruza catálogo con bucket audio/* y clasifica cada canción (2026-12-22).
   if (isAuditoriaRoute(path)) {
-    return finish(await handleAuditoria(request, env), origin);
+    return finish(await handleAuditoria(request, env), origin, [], trace);
   }
   // Búsqueda full-text server-side (ADR-0052): tokeniza q contra title/artist/tags/folder.name con scoring.
   if (isSearchRoute(path)) {
-    return finish(await handleSearch(request, env), origin);
+    return finish(await handleSearch(request, env), origin, [], trace);
   }
   // Rutas del catálogo en R2 (ADR-0052): lectura pública + escritura con X-Auth.
   if (isCatalogRoute(path)) {
@@ -609,7 +624,7 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
       })();
       if (ctx?.waitUntil) ctx.waitUntil(work); else await work;
     }
-    return finish(catalogResponse, origin, ['ETag']);
+    return finish(catalogResponse, origin, ['ETag'], trace);
   }
   let response;
   switch (path) {
@@ -653,7 +668,7 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
     default:
       response = jsonResponse(404, { ok: false, error: 'No existe.' });
   }
-  return finish(response, origin);
+  return finish(response, origin, [], trace);
 }
 
 import { pruneOldVersionSnapshots } from './snapshots-gc.js';

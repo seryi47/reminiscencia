@@ -8,6 +8,7 @@ import 'api_config.dart';
 import 'app_error.dart';
 import 'auth_store.dart';
 import 'shared_http.dart';
+import 'trace_id.dart';
 
 /// Cliente de los endpoints del catálogo del Worker (ADR-0052).
 ///
@@ -192,6 +193,11 @@ class WorkerCatalogClient {
     var body = initialBody;
     var conflictRetries = 0;
     var lockRetries = 0;
+    // 2026-12-22 (observabilidad, sección 11): un único traceId para TODA la operación — la
+    // escritura inicial + sus posibles reintentos 412/423 comparten el mismo trace para poder
+    // correlacionar cualquier error o retraso con los logs del Worker en `wrangler tail`.
+    final trace = newTraceId();
+    traceLog(trace, 'catalog write $path (serialized=$_serializeWrites)');
     // 2026-12-22: antes era `!retriedConflict` (solo 1). Con bulks de 50, casi todas iban por su
     // segundo intento con una versión que YA estaba stale otra vez → throw silencioso. Ahora
     // hasta 6 vueltas con backoff exponencial + jitter real; si en la 7ª aún choca, se da por
@@ -199,7 +205,7 @@ class WorkerCatalogClient {
     const maxConflictRetries = 6;
     const maxLockRetries = 6;
     while (true) {
-      final headers = await auth.withAuth({'Content-Type': 'application/json'});
+      final headers = await auth.withAuth({'Content-Type': 'application/json', ...traceHeader(trace)});
       final response = await _post(path, headers: headers, body: body);
       if (response.statusCode == 200) {
         final json = jsonDecode(utf8.decode(response.bodyBytes));
@@ -216,12 +222,14 @@ class WorkerCatalogClient {
             ? json['current_version'] as int
             : await _readCurrentVersion();
         body = withRefreshedVersion(newVersion);
+        traceLog(trace, 'catalog write 412 → reintento $conflictRetries/$maxConflictRetries con versión $newVersion', level: 700);
         // Backoff exponencial corto + jitter real (0..`_retryJitter`) para romper thundering-herd.
         await _delay(_backoffDelay(conflictRetries));
         continue;
       }
       if (response.statusCode == 423 && lockRetries < maxLockRetries) {
         lockRetries++;
+        traceLog(trace, 'catalog write 423 Locked → reintento $lockRetries/$maxLockRetries', level: 700);
         final retryAfter = _retryAfter(response.headers['retry-after']);
         // Jitter real: sorteo uniforme [0, _retryJitter). Antes era fijo _retryJitter → cuando
         // N clientes recibían 423 con el MISMO Retry-After, todos volvían a chocar a la vez.

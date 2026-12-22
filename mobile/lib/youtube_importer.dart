@@ -730,6 +730,10 @@ class YoutubeImporter {
             ).replace(queryParameters: {'jobId': activeJobId}),
             headers: {
               'X-Homeostasia-Trace': traceId,
+              // 2026-12-22 (sección 11): header canónico para que el Worker correlacione cuando
+              // la conversión cae al fallback (activeBase == fallbackConverterBase). yttowav
+              // ignora el header; el Worker lo lee y lo mete en sus logs.
+              'X-Trace-Id': traceId,
               'X-Homeostasia-Poll': '$poll',
               ..._converterHeaders(),
             },
@@ -936,7 +940,7 @@ class YoutubeImporter {
               'format': 'wav',
               'quality': 'original',
             },
-            headers: {'X-Homeostasia-Trace': traceId, ..._converterHeaders()},
+            headers: {'X-Homeostasia-Trace': traceId, 'X-Trace-Id': traceId, ..._converterHeaders()},
             cancellation: cancellation,
           ),
         );

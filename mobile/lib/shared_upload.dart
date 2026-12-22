@@ -14,6 +14,7 @@ import 'auth_store.dart';
 import 'library_store.dart';
 import 'local_audio.dart';
 import 'presigned_upload.dart';
+import 'trace_id.dart';
 import 'zip_audio.dart';
 
 /// Activar/desactivar presigned-first en la APK (ADR-0052 ampliación 2026-11-26). Cuando está `true` y el
@@ -748,6 +749,10 @@ class SharedUploader {
     if (await _trySendPresigned(opus, name, onPart)) return;
     final parts = (length + chunkBytes - 1) ~/ chunkBytes;
     final id = uploadId;
+    // 2026-12-22 (observabilidad, sección 11): un único trace para TODA la subida chunk-por-chunk,
+    // así cada petición de los N partes comparte el mismo id y el Worker puede correlacionar.
+    final trace = newTraceId();
+    traceLog(trace, 'upload chunks «$name» ($parts partes)');
     final reader = await opus.open();
     try {
       for (var part = 0; part < parts; part += 1) {
@@ -760,6 +765,7 @@ class SharedUploader {
           kUploadIdHeader: id,
           kUploadPartHeader: '$part',
           kUploadPartsHeader: '$parts',
+          ...traceHeader(trace),
         };
         if (albumId != null && albumName != null) {
           headers[kUploadAlbumIdHeader] = albumId;
