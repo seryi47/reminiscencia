@@ -46,8 +46,17 @@ const WAVESURFER_REGIONS_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/plug
 const WAVESURFER_TIMELINE_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/plugins/timeline.esm.js';
 const FFMPEG_URL = 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/esm/index.js';
 const FFMPEG_UTIL_URL = 'https://unpkg.com/@ffmpeg/util@0.12.2/dist/esm/index.js';
+// Core (JS) y wasm se cargan como blob porque la CSP admite blob: en script-src/connect-src.
 const FFMPEG_CORE_URL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const FFMPEG_WASM_URL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.wasm';
+// 2026-12-22: el ffmpeg.js del wrapper crea un Web Worker apuntando a su `worker.js` (bundleado
+// como ES module). Un `new Worker(url, { type: 'module' })` cross-origin falla si el servidor no
+// envía CORS (unpkg SÍ lo envía, pero el User-Agent del Worker dispara otra política). El fix es
+// cargar también `worker.js` como blob y pasarlo por el campo `classWorkerURL` de ff.load(), que
+// internamente lo usa como constructor del Worker. Sin esto, abrir el recortador en producción
+// tiraba: "Failed to construct 'Worker': Script at '…worker.js' cannot be accessed from origin
+// 'https://reminiscencia.cometia.es'."
+const FFMPEG_WORKER_URL = 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/esm/worker.js';
 
 let ffmpegInstance = null;
 
@@ -126,6 +135,7 @@ async function loadFfmpeg(onProgress) {
   await ff.load({
     coreURL: await util.toBlobURL(FFMPEG_CORE_URL, 'text/javascript'),
     wasmURL: await util.toBlobURL(FFMPEG_WASM_URL, 'application/wasm'),
+    classWorkerURL: await util.toBlobURL(FFMPEG_WORKER_URL, 'text/javascript'),
   });
   ffmpegInstance = { ff, util };
   return ffmpegInstance;
