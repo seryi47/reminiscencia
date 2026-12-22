@@ -731,10 +731,11 @@ class YoutubeImporter {
       try {
         status = _json(
           await _get(
-            _converterEndpoint(
-              'api/status',
+            _opEndpoint(
+              'status',
               base: activeBase,
-            ).replace(queryParameters: {'jobId': activeJobId}),
+              query: {'jobId': activeJobId},
+            ),
             headers: {
               'X-Homeostasia-Trace': traceId,
               // 2026-12-22 (sección 11): header canónico para que el Worker correlacione cuando
@@ -940,7 +941,7 @@ class YoutubeImporter {
       try {
         converted = _json(
           await _post(
-            _converterEndpoint('api/convert', base: effectiveBase),
+            _opEndpoint('convert', base: effectiveBase),
             {
               'url': canonicalUrl,
               'title': title,
@@ -1530,6 +1531,26 @@ class YoutubeImporter {
   /// caller pasa `base` para sobreescribirlo durante un fallback al Worker.
   Uri _converterEndpoint(String path, {Uri? base}) => (base ?? converterBase).resolve(path);
 
+  /// Endpoint de operación (convert/status/download) sabiendo si la base es yttowav o el Worker.
+  ///
+  /// yttowav expone `/api/convert`, `/api/status`, `/api/download/`. Nuestro Worker expone en cambio
+  /// `/api/youtube/convert`, `/api/youtube/status`, `/api/youtube/download`. Una llamada ingenua a
+  /// `base.resolve('api/convert')` cuando `base = ${kLibraryBase}api/youtube/` producía antes
+  /// `${kLibraryBase}api/youtube/api/convert` — ruta inexistente que caía a `forwardYoutube` y
+  /// devolvía el 502 «El servicio de YouTube no responde ahora mismo» (bug del fallback 1.4.59).
+  /// Detectamos el Worker por el prefijo `/api/youtube/` en la ruta de la base y omitimos el `api/`
+  /// cuando ya forma parte de ella.
+  Uri _opEndpoint(String op, {required Uri base, Map<String, String>? query}) {
+    final isWorker = base.path.endsWith('/api/youtube/');
+    // yttowav mantiene el trailing slash histórico en /api/download/; el Worker usa /download limpio.
+    final relative = isWorker ? op : (op == 'download' ? 'api/download/' : 'api/$op');
+    final resolved = base.resolve(relative);
+    if (query == null || query.isEmpty) return resolved;
+    return resolved.replace(
+      queryParameters: {...resolved.queryParameters, ...query},
+    );
+  }
+
   /// Cabeceras con las que la APK se identifica ante yttowav como su cliente web (igual que hacía el Worker). No eluden
   /// el cupo: cada teléfono sigue contando como una IP con su 40/día; solo hacen que la API acepte la petición.
   /// Headers del converter. Para yttowav (host externo) imita el Origin/Referer de su propia web,
@@ -1553,14 +1574,23 @@ class YoutubeImporter {
   static String _canonicalVideoUrl(String id) =>
       'https://www.youtube.com/watch?v=$id';
 
-  /// URL de descarga del WAV: la que devuelva el estado, o `api/download/?jobId=…` si no la da. Debe quedarse en el
-  /// mismo origen que el conversor (no se sigue una redirección a otro host).
+  /// URL de descarga del WAV: la que devuelva el estado, o el endpoint canónico de `download` con
+  /// `jobId=…` si no la da. Debe quedarse en el mismo origen que el conversor (no se sigue una
+  /// redirección a otro host). `candidate` puede venir del server como ruta absoluta
+  /// (`/api/youtube/download?jobId=…`) o como ruta relativa — en ambos casos `base.resolve` da la URL
+  /// correcta; solo cuando no hay candidate construimos la ruta nosotros con `_opEndpoint`.
   Uri _resolveDownload(String? candidate, String jobId, {Uri? base}) {
     final effectiveBase = base ?? converterBase;
-    final path = candidate == null || candidate.trim().isEmpty
-        ? 'api/download/?jobId=${Uri.encodeQueryComponent(jobId)}'
-        : candidate.trim();
-    final uri = _converterEndpoint(path, base: effectiveBase);
+    final Uri uri;
+    if (candidate == null || candidate.trim().isEmpty) {
+      uri = _opEndpoint(
+        'download',
+        base: effectiveBase,
+        query: {'jobId': jobId},
+      );
+    } else {
+      uri = _converterEndpoint(candidate.trim(), base: effectiveBase);
+    }
     if (uri.origin != effectiveBase.resolve('/').origin) {
       throw const AppException(
         'El conversor devolvió una dirección de descarga no válida.',

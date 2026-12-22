@@ -926,4 +926,84 @@ void main() {
       await importer.cleanup(audios);
     },
   );
+
+  test(
+    'tras bot-check en yttowav el fallback llama al Worker en /api/youtube/{convert,status,download} (no /api/youtube/api/…)',
+    () async {
+      // Regresión 1.4.59 → 1.4.60 (bug reportado por user 2026-12-22, captura «una noche en medellin letra»):
+      // el fallback `_opEndpoint` resolvía mal cuando la base es `${kLibraryBase}api/youtube/`. Al hacer
+      // `base.resolve('api/convert')` daba `.../api/youtube/api/convert` → el Worker caía a `forwardYoutube`
+      // y devolvía 502 «El servicio de YouTube no responde ahora mismo». El test asegura que, tras un
+      // bot-check en yttowav, el segundo intento aterriza en las rutas canónicas del Worker.
+      final wav = List<int>.filled(64, 0);
+      wav.setRange(0, 4, 'RIFF'.codeUnits);
+      wav.setRange(8, 12, 'WAVE'.codeUnits);
+      final yttowavHits = <String>[];
+      final workerHits = <String>[];
+      final importer = YoutubeImporter(
+        client: MockClient((request) async {
+          final host = request.url.host;
+          final path = request.url.path;
+          if (host == 'yttowav.test' && path == '/api/convert') {
+            yttowavHits.add(path);
+            return http.Response(
+              jsonEncode({
+                'error':
+                    'Sign in to confirm you’re not a bot. YouTube pide bot-check.',
+              }),
+              403,
+            );
+          }
+          if (host == 'reminiscencia.test') {
+            workerHits.add(path);
+            if (path == '/api/youtube/convert') {
+              return http.Response(jsonEncode({'jobId': 'job-w1'}), 200);
+            }
+            if (path == '/api/youtube/status') {
+              return http.Response(jsonEncode({'status': 'completed'}), 200);
+            }
+            if (path == '/api/youtube/download') {
+              return http.Response.bytes(wav, 200);
+            }
+          }
+          fail('Ruta inesperada: ${request.url}');
+        }),
+        base: Uri.parse('https://reminiscencia.test/'),
+        converterBase: Uri.parse('https://yttowav.test/'),
+        fallbackConverterBase: Uri.parse(
+          'https://reminiscencia.test/api/youtube/',
+        ),
+        tempDir: () => Directory.systemTemp.createTemp('fallback-opendpoint-'),
+      );
+
+      final audios = await importer.importTracks(const [
+        YoutubeTrack(
+          url: 'https://www.youtube.com/watch?v=abcdefghijk',
+          title: 'Una Noche En Medellín',
+        ),
+      ]);
+
+      expect(audios, hasLength(1));
+      // yttowav fue probado primero y rechazó con bot-check.
+      expect(yttowavHits, isNotEmpty, reason: 'yttowav debe intentarse antes');
+      // Y el fallback usó las rutas del Worker correctas (NO `/api/youtube/api/convert`).
+      expect(
+        workerHits,
+        containsAll(const [
+          '/api/youtube/convert',
+          '/api/youtube/status',
+          '/api/youtube/download',
+        ]),
+      );
+      for (final hit in workerHits) {
+        expect(
+          hit,
+          isNot(contains('/api/youtube/api/')),
+          reason:
+              'el fallback nunca debe duplicar el prefijo api/ sobre /api/youtube/',
+        );
+      }
+      await importer.cleanup(audios);
+    },
+  );
 }
