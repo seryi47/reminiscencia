@@ -1254,6 +1254,89 @@
         "titulo": "You Didn't Know - Cover",
         "artista": "Haylee Maree (Salt F4)"
       }
+    },
+    {
+      "nota": "canal «Artista - Topic» (YouTube Music auto): el « - Topic» se quita del artista (2026-12-23)",
+      "titulo": "Le Llaman Paz",
+      "artista": "Riot Propaganda - Topic",
+      "salida": {
+        "titulo": "Le Llaman Paz",
+        "artista": "Riot Propaganda"
+      }
+    },
+    {
+      "nota": "canal «Artista oficial»: se quita el «oficial» del artista (2026-12-23)",
+      "titulo": "Mi Novia Es de Derechas",
+      "artista": "Los Chikos del Maíz oficial",
+      "salida": {
+        "titulo": "Mi Novia Es de Derechas",
+        "artista": "Los Chikos del Maíz"
+      }
+    },
+    {
+      "nota": "canal «Artista Oficial» en mayúscula inicial: también se quita (2026-12-23)",
+      "titulo": "A la sombra de la sierra",
+      "artista": "La Raíz Oficial",
+      "salida": {
+        "titulo": "A la sombra de la sierra",
+        "artista": "La Raíz"
+      }
+    },
+    {
+      "nota": "canal «EminemMusic»: palabra CHANNEL_WORDS pegada en CamelCase a la anterior (2026-12-23)",
+      "titulo": "Stepping Stone",
+      "artista": "EminemMusic",
+      "salida": {
+        "titulo": "Stepping Stone",
+        "artista": "Eminem"
+      }
+    },
+    {
+      "nota": "canal con palabra NO de CHANNEL_WORDS (p.ej. «Rock»): no se toca (2026-12-23)",
+      "titulo": "Ritcher 7.5",
+      "artista": "Desakato Rock",
+      "salida": {
+        "titulo": "Ritcher 7.5",
+        "artista": "Desakato Rock"
+      }
+    },
+    {
+      "nota": "separador LAXO «Kaze- Cálmate» con canal fan uploader y «Kaze» ya en la biblioteca (2026-12-23)",
+      "titulo": "Kaze- Cálmate",
+      "artista": "Iker",
+      "conocidos": ["kaze"],
+      "salida": {
+        "titulo": "Cálmate",
+        "artista": "Kaze"
+      }
+    },
+    {
+      "nota": "separador LAXO con artista limpio ya en la biblioteca: también se parte (2026-12-23)",
+      "titulo": "GREEN VALLEY- CANTANDO BAJO LA VIDA",
+      "artista": "Boa Música Urbana",
+      "conocidos": ["green valley"],
+      "salida": {
+        "titulo": "Cantando Bajo la Vida",
+        "artista": "Green Valley"
+      }
+    },
+    {
+      "nota": "separador LAXO NO se aplica si el prefijo no es un artista conocido (evita falsos positivos)",
+      "titulo": "Random Thing- Something",
+      "artista": "Iker",
+      "salida": {
+        "titulo": "Random Thing- Something",
+        "artista": "Iker"
+      }
+    },
+    {
+      "nota": "separador LAXO NO se aplica si el artista no es un canal (evita romper «Spider-Man- Noway» con artista real)",
+      "titulo": "Spider-Man- Noway Home",
+      "artista": "Marvel Studios OST",
+      "salida": {
+        "titulo": "Spider-Man- Noway Home",
+        "artista": "Marvel Studios OST"
+      }
     }
   ]
 }

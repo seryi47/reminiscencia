@@ -98,6 +98,9 @@ _GROUP = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
 _SPACES = re.compile(r"\s+")
 _TRACK = re.compile(r"^(?:0[0-9](?:\s*[.)\-–—]\s*|\s+)|[0-9]{1,3}\s*(?:[.)]|\s[-–—])\s+)")
 _SEPARATOR = re.compile(r"\s[-–—]\s")
+# Separador LAXO: guion pegado al texto anterior pero con espacio después («Kaze- Cálmate», «SFDK con GREEN VALLEY-
+# CANTANDO»). Solo se usa cuando el artista actual es un canal (ver _round, 2026-12-23).
+_SEPARATOR_LAX = re.compile(r"[-–—]\s")
 _SEPARATOR_AFTER = re.compile(r"\s*[-–—]\s")
 _CREDIT_SPLIT = re.compile(
     r"\s*[,&+/]\s*|\s+(?:y|x|e|and|vs\.?|feat\.?|ft\.?|featuring|con|with)\s+", re.IGNORECASE,
@@ -286,6 +289,41 @@ def strip_channel_suffix(artist: str) -> str:
     return artist
 
 
+def strip_channel_word_suffix(artist: str) -> str:
+    """Un artista que PARECE canal («looks_like_channel» = True) y termina en una palabra de CHANNEL_WORDS pierde esa
+    palabra: «Riot Propaganda - Topic» → «Riot Propaganda», «Los Chikos del Maíz oficial» → «Los Chikos del Maíz»,
+    «La Raíz Oficial» → «La Raíz». Esto es LO QUE YA HACE _round cuando el título trae «Artista - Título» y detecta
+    que el artista actual es un canal, pero aquí lo hacemos también cuando el título NO trae ese separador y
+    seguiríamos quedándonos con el nombre del canal entero (patrón 2026-12-23: playlists de tunemymusic con canales
+    oficiales). Solo quitamos la palabra si está en CHANNEL_WORDS: «Desakato Rock» o «SIAMES» no se tocan."""
+    if not looks_like_channel(artist):
+        return artist
+    stripped = _spaces(artist)
+    # Permite «Artista - Topic», «Artista — Topic» con separador explícito antes de la palabra.
+    for separator in SEPARATORS:
+        suffix_match = next(
+            (word for word in CHANNEL_WORDS if stripped.lower().endswith(f"{separator}{word}")),
+            None,
+        )
+        if suffix_match:
+            rest = _tidy(stripped[: -len(f"{separator}{suffix_match}")])
+            if rest and any(char.isalpha() for char in rest):
+                return rest
+    # «Los Chikos del Maíz oficial»: la palabra final, separada por un espacio, es de CHANNEL_WORDS.
+    words = stripped.split(" ")
+    if len(words) >= 2 and words[-1].lower() in _CHANNEL_WORDS:
+        rest = _tidy(" ".join(words[:-1]))
+        if rest and any(char.isalpha() for char in rest):
+            return rest
+    # «EminemMusic»: el sufijo CHANNEL_WORDS va pegado en CamelCase a la palabra anterior.
+    camel = _camel_words(stripped)
+    if len(camel) >= 2 and camel[-1].lower() in _CHANNEL_WORDS:
+        rest = _tidy(" ".join(camel[:-1]))
+        if rest and any(char.isalpha() for char in rest):
+            return rest
+    return artist
+
+
 def is_all_caps(text: str) -> bool:
     """¿Todo el texto en mayúsculas, con al menos MIN_UPPER_LETTERS letras con mayúscula y minúscula?"""
     cased = [char for char in text if char.isupper() or char.islower()]
@@ -336,7 +374,13 @@ def _round(title: str, artist: str, *, keep_artist: bool, known: frozenset[str])
         title = stripped
     title = _tidy(title)
     match = _SEPARATOR.search(title)
-    if match is not None and match.group(0) in SEPARATORS:
+    if match is None and not keep_artist and artist:
+        # Intento laxo (2026-12-23): si el título trae un guion pegado a la izquierda y con espacio a la derecha
+        # («Kaze- Cálmate», «GREEN VALLEY- CANTANDO»), lo admitimos como separador SIEMPRE. El ladder de abajo solo
+        # aceptará el split si el prefijo son artistas conocidos o el artista actual es un canal: con un artista real
+        # («Spider-Man- Noway Home» con artista «Marvel Studios OST»), no cambia nada.
+        match = _SEPARATOR_LAX.search(title)
+    if match is not None and match.group(0).strip() in ("-", "–", "—"):
         left, right = _artist_from_title(title[: match.start()]), _tidy(title[match.end():])
         if _reasonable_prefix(left) and right:
             if not artist:
@@ -355,6 +399,7 @@ def _round(title: str, artist: str, *, keep_artist: bool, known: frozenset[str])
                     artist, title = left, right
     if not keep_artist:
         artist = strip_channel_suffix(artist)
+        artist = strip_channel_word_suffix(artist)
     return title_case(_tidy(title)), artist
 
 
