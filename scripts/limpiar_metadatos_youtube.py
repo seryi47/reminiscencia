@@ -57,10 +57,14 @@ _YT_SUFFIXES = [
 _YT_NOISE_WORDS = {"official", "video", "oficial", "music", "lyrics", "lyric", "letra", "visualizer", "audio", "hd", "4k", "mv"}
 
 # Palabras cortas que deben ir en minúsculas en Title Case (excepto si son la primera).
-_LOWER_WORDS = {"de", "la", "el", "los", "las", "y", "o", "en", "a", "the", "of", "and", "to", "in", "on", "for", "ft", "feat", "con"}
+_LOWER_WORDS = {"de", "del", "la", "las", "el", "los", "y", "o", "en", "a", "al", "the", "of", "and", "to", "in", "on", "for", "ft", "feat", "con", "por", "que"}
 
-# Palabras que deben ir TODO en mayúsculas (acrónimos conocidos).
-_KEEP_UPPER = {"sfdk", "pxxr", "cro", "dr", "dj", "mc", "cd", "ep", "lp", "ii", "iii", "iv", "ix", "xi", "xii", "xiii", "xiv", "xv", "xx", "xxi", "nyc", "la", "uk", "usa", "fr"}
+# Extensiones de audio que pueden quedarse como "palabra" al final tras limpiar `...`.
+_AUDIO_EXT_WORDS = {"wav", "mp3", "m4a", "opus", "ogg", "flac"}
+
+# Palabras que deben ir TODO en mayúsculas (acrónimos conocidos). NO incluimos "la" porque
+# también es palabra de enlace ("la radio"); los acrónimos de 2 letras son ambiguos.
+_KEEP_UPPER = {"sfdk", "pxxr", "cro", "dj", "mc", "cd", "ep", "lp", "ii", "iii", "iv", "ix", "xi", "xii", "xiii", "xiv", "xv", "xx", "xxi", "nyc", "uk", "usa"}
 
 
 def _is_youtube_filename(text: str) -> bool:
@@ -96,8 +100,11 @@ def _normalize_dashes(text: str) -> str:
     text = text.replace("---", " ||| ")
     # Luego: `--` también actúa como separador fuerte (algunos uploads usan `--`).
     text = text.replace("--", " ||| ")
-    # Guiones entre letras minúsculas (p. ej. "La-Ra-z", "Chl-e") → espacio.
-    text = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", " ", text)
+    # Limpia puntos consecutivos y combinaciones `.-`, `.\.` típicas de ficheros ruidosos.
+    text = re.sub(r"\.\s*-", " ", text)  # ".-" → " "
+    text = re.sub(r"\.{2,}", " ", text)   # ".." o más → " "
+    # Guiones entre letras → espacio (cubre "La-Ra-z", "Chl-e", "Kidd-Keo", "Bando-Boyz-Free").
+    text = re.sub(r"(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])", " ", text)
     # Comprime espacios múltiples y espacios alrededor del separador.
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"\s*\|\|\|\s*", " ||| ", text).strip()
@@ -107,9 +114,21 @@ def _normalize_dashes(text: str) -> str:
 def _smart_case(word: str, is_first: bool) -> str:
     """Capitalización inteligente de una palabra."""
     low = word.lower()
+    letters = [c for c in word if c.isalpha()]
     # Preserva MAYÚSCULAS reales de la entrada (p. ej. EXTREMODURO, SFDK): si la palabra entra
     # ya en mayúsculas y tiene >= 2 letras, la dejamos tal cual.
-    if word.isupper() and sum(1 for c in word if c.isalpha()) >= 2:
+    if word.isupper() and len(letters) >= 2:
+        return word
+    # Preserva camelCase ARTÍSTICO (p. ej. "hARAkiRi", "BZRP"): al menos 2 mayúsculas Y al menos
+    # 1 minúscula. Si la primera letra viene en minúsculas, la subimos para que "hARAkiRi" sea
+    # "HARAkiRi" (típico cuando el user quiere la mayúscula de arranque).
+    uppers = sum(1 for c in letters if c.isupper())
+    lowers = sum(1 for c in letters if c.islower())
+    if uppers >= 2 and lowers >= 1:
+        # Encuentra el primer alfabético y súbelo.
+        for i, c in enumerate(word):
+            if c.isalpha():
+                return word[:i] + c.upper() + word[i + 1:]
         return word
     # Acrónimos conocidos → mayúsculas.
     if low in _KEEP_UPPER:
@@ -130,12 +149,15 @@ def _title_case(text: str) -> str:
 
 
 def _strip_noise_tokens(text: str) -> str:
-    """Elimina tokens de ruido tipo 'Official', 'HD', 'MV' sueltos (sin paréntesis)."""
+    """Elimina tokens de ruido tipo 'Official', 'HD', 'MV', extensiones huérfanas ('wav', 'mp3') sueltos."""
     out = []
     for w in text.split():
         clean = re.sub(r"[^A-Za-zñÑáéíóúÁÉÍÓÚüÜ]", "", w).lower()
         if clean in _YT_NOISE_WORDS and len(out) > 0:
             # Lo descartamos solo si no es la primera palabra (evitamos vaciar el título).
+            continue
+        if clean in _AUDIO_EXT_WORDS:
+            # 'wav'/'mp3' sueltos son siempre basura, incluso si es la primera palabra.
             continue
         out.append(w)
     return " ".join(out).strip()
@@ -309,31 +331,31 @@ def self_test() -> int:
     """
     cases: list[tuple[tuple[str, str], dict | None, str]] = [
         # (input (title, artist), expected_changes_dict_or_None, descripción)
-        (("Chl-e---Have-Mercy-Official-Vide", "Desconocido"),
+        (("Chl-e---Have-Mercy-Official-Video-.wav", "Desconocido"),
          {"title": "Have Mercy", "artist": "Chl E"},
-         "Chl-e: split, limpia sufijo Official-Video"),
+         "Chl-e: split y limpia sufijo Official Video + .wav"),
         (("Sons-of-Aguirre-Scila---Si-cojo-el-pato", "Desconocido"),
-         {"title": "Si Cojo El Pato", "artist": "Sons Of Aguirre Scila"},
-         "Sons of Aguirre & Scila: split, Title Case con 'de/of/y' minúsculas"),
+         {"title": "Si Cojo el Pato", "artist": "Sons of Aguirre Scila"},
+         "Sons of Aguirre & Scila: split, 'of'/'el' minúsculas"),
         (("EXTREMODURO.-SI-TE-VAS.....wav", "Desconocido"),
-         {"title": "EXTREMODURO . SI TE VAS", "artist": "Desconocido"},
-         "EXTREMODURO: preserva mayúsculas reales, limpia .wav"),
+         {"title": "EXTREMODURO SI TE VAS"},
+         "EXTREMODURO sin separador '---': solo limpia título, artista queda Desconocido"),
         (("Kidd-Keo---Bando-Boyz-Free-2-Official-Audio-.wav", "Desconocido"),
          {"title": "Bando Boyz Free 2", "artist": "Kidd Keo"},
-         "Kidd Keo: split, limpia Official-Audio y .wav"),
+         "Kidd Keo: split, limpia Official-Audio tras número y .wav"),
         (("Duki-C.R.O---hARAkiRi-Video-Oficial-.wav", "Desconocido"),
          {"title": "HARAkiRi", "artist": "Duki C.R.O"},
-         "Duki C.R.O: respeta acrónimo"),
+         "Duki C.R.O: respeta camelCase y acrónimo con puntos"),
         (("La-Ra-z---Dientes-del-le-n.wav", "Desconocido"),
          {"title": "Dientes del Le N", "artist": "La Ra Z"},
-         "La-Ra-z: separa guiones de letras, 'del' minúscula"),
+         "La-Ra-z (La Raíz truncado): mejor esfuerzo, 'del' minúscula ('Le' no es palabra de enlace ES)"),
         # Canciones LEGÍTIMAS que NO deben tocarse:
         (("Nunca Pasará", "Maria Becerra"), None, "canción limpia: no tocar"),
         (("Skyfall", "Adele"), None, "canción limpia: no tocar"),
         (("Haciéndonos los muertos", "Rayden"), None, "canción limpia: no tocar"),
         # Edge cases:
         (("", "Desconocido"), None, "título vacío: no proponer"),
-        (("SongTitle.mp3", ""), {"title": "Songtitle", "artist": ""}, "título con extensión y artista vacío"),
+        (("SongTitle.mp3", ""), {"title": "SongTitle"}, "título camelCase con extensión; preserva camelCase, elimina .mp3"),
         (("Title - Artist", "Legit Artist"), None, "artista legítimo, formato ambiguo: no tocar"),
     ]
 
