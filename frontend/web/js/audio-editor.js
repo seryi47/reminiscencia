@@ -49,7 +49,11 @@ const WAVESURFER_REGIONS_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/plug
 const WAVESURFER_TIMELINE_URL = 'https://unpkg.com/wavesurfer.js@7.11.0/dist/plugins/timeline.esm.js';
 const FFMPEG_URL = '/js/vendor/ffmpeg/ffmpeg.js';
 const FFMPEG_CORE_URL = '/js/vendor/ffmpeg/ffmpeg-core.js';
-const FFMPEG_WASM_URL = '/js/vendor/ffmpeg/ffmpeg-core.wasm';
+// El wasm (31 MB) se queda en unpkg porque Cloudflare Workers Static Assets limita cada fichero a
+// 25 MB. El `fetch(wasmURL)` interno de ffmpeg-core no pasa por el Worker-constructor que se
+// bloqueaba antes; va por la Fetch API normal, admitida por `connect-src https://unpkg.com` en la
+// CSP y con `credentialless` de COEP no requiere CORP.
+const FFMPEG_WASM_URL = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.wasm';
 const FFMPEG_WORKER_URL = '/js/vendor/ffmpeg/worker.js';
 
 let ffmpegInstance = null;
