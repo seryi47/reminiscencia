@@ -362,6 +362,7 @@ def procesar_buzon(*, repo: Path, event: Mapping, actor: str, staging_dir: Path 
                 license_text=license_text, source=source, audio_dir=audio_dir, staging=staging,
                 album=(albumes.get(path) or {}).get("album"),
                 artist=(albumes.get(path) or {}).get("artist"),
+                youtube_video_id=(albumes.get(path) or {}).get("youtube_video_id", ""),
             )
             target.unlink()
             changed = changed or song_changed
@@ -405,8 +406,9 @@ def _por_orden_de_llegada(directory: Path, entries: list[Path]) -> list[Path]:
     return sorted(rest, key=lambda entry: (position.get(entry.name, len(position)), entry.name))
 
 
-def _leer_manifiesto(path: Path) -> tuple[str, int, dict | None, str] | None:
-    """(nombre, partes, álbum, artista) de un manifiesto válido, o None."""
+def _leer_manifiesto(path: Path) -> tuple[str, int, dict | None, str, str] | None:
+    """(nombre, partes, álbum, artista, youtube_video_id) de un manifiesto válido, o None.
+    El youtube_video_id es cadena vacía si no venía en el manifiesto (2026-12-23, ADR-0026 ampliado)."""
     try:
         if path.stat().st_size > MAX_MANIFEST_BYTES:
             return None
@@ -414,7 +416,7 @@ def _leer_manifiesto(path: Path) -> tuple[str, int, dict | None, str] | None:
     except (OSError, UnicodeDecodeError, ValueError):
         return None
     if not isinstance(data, dict) or not {"nombre", "partes"} <= set(data) or set(data) - {
-        "nombre", "partes", "album", "artist"
+        "nombre", "partes", "album", "artist", "youtube_video_id"
     }:
         return None
     nombre, partes = data["nombre"], data["partes"]
@@ -427,6 +429,9 @@ def _leer_manifiesto(path: Path) -> tuple[str, int, dict | None, str] | None:
             or any(ord(char) < 32 or ord(char) == 127 for char in artist)):
         return None
     artist = artist.strip()
+    youtube_video_id = data.get("youtube_video_id", "")
+    if not isinstance(youtube_video_id, str) or (youtube_video_id and not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", youtube_video_id)):
+        return None
     album = None
     if "album" in data:
         candidate = data["album"]
@@ -440,7 +445,7 @@ def _leer_manifiesto(path: Path) -> tuple[str, int, dict | None, str] | None:
                 or any(ord(char) < 32 or ord(char) == 127 for char in album_name)):
             return None
         album = {"id": album_id, "name": album_name.strip()}
-    return nombre, partes, album, artist
+    return nombre, partes, album, artist, youtube_video_id
 
 
 def _nombre_libre(buzon: Path, nombre: str) -> str:
@@ -512,7 +517,7 @@ def _unir_partes(buzon: Path, result: dict, del_evento: Mapping[str, str], *,
             result["rechazados"].append({"archivo": shown, "motivo": "el manifiesto de partes no es válido"})
             shutil.rmtree(entry)
             continue
-        nombre, total, album, artist = spec
+        nombre, total, album, artist, youtube_video_id = spec
         names = {child.name for child in children} - {PARTES_MANIFEST}
         expected = {f"{index}.part" for index in range(total)}
         if expected - names:
@@ -531,8 +536,8 @@ def _unir_partes(buzon: Path, result: dict, del_evento: Mapping[str, str], *,
         unidas[final_path] = del_evento.get(f"{ruta}/{PARTES_MANIFEST}", f"Licencia: {WEB_LICENSE}")
         if origen is not None:
             result["subidas_web"].append(entry.name)
-        if (album is not None or artist) and albumes is not None:
-            albumes[final_path] = {"album": album, "artist": artist}
+        if (album is not None or artist or youtube_video_id) and albumes is not None:
+            albumes[final_path] = {"album": album, "artist": artist, "youtube_video_id": youtube_video_id}
     return unidas
 
 
@@ -616,7 +621,7 @@ def _procesar_portada(data: dict, result: dict, *, path: str, name: str, directo
 
 def _catalogar(data: dict, result: dict, *, target: Path, archivo: str, title: str, motivo: str | None,
                license_text: str | None, source: str, audio_dir: Path, staging: Path,
-               album: dict | None = None, artist: str | None = None) -> bool:
+               album: dict | None = None, artist: str | None = None, youtube_video_id: str = "") -> bool:
     """Comprueba que target es audio y lo añade al catálogo (o lo anota como rechazado con motivo, si ya trae uno).
     Anota el resultado con archivo como nombre y devuelve si cambió la biblioteca. No borra target."""
     info = None
@@ -635,6 +640,7 @@ def _catalogar(data: dict, result: dict, *, target: Path, archivo: str, title: s
         entry, motivo, song_changed = _add(
             data, target=target, archivo=archivo, title=title, info=info, license_text=license_text, source=source,
             audio_dir=audio_dir, staging=staging, artist=artist or "", keep_artist=album is not None,
+            youtube_video_id=youtube_video_id,
         )
         if motivo is None and album is not None and license_text:
             folder, folder_changed = catalog.youtube_album(data, album["id"], album["name"])
@@ -788,7 +794,8 @@ def _motivo_de_rechazo(target: Path, name: str) -> str | None:
 
 
 def _add(data: dict, *, target: Path, archivo: str, title: str, info, license_text: str | None, source: str,
-         audio_dir: Path, staging: Path, artist: str = "", keep_artist: bool = False) -> tuple[dict, str | None, bool]:
+         audio_dir: Path, staging: Path, artist: str = "", keep_artist: bool = False,
+         youtube_video_id: str = "") -> tuple[dict, str | None, bool]:
     """Añade la canción (o reconoce la que ya está). Devuelve (entrada del resultado, motivo de rechazo, cambió).
 
     Una canción nueva entra con el título y el artista limpios (sonidos.titulos, ADR-0032). keep_artist: el artista
@@ -815,6 +822,7 @@ def _add(data: dict, *, target: Path, archivo: str, title: str, info, license_te
     song, _ = catalog.add_song(
         data, sha256=sha256, title=title, license=license_text or catalog.LICENSE_UNDECLARED, source=source,
         codec=info.codec, duration_s=info.duration_s, size_bytes=info.size_bytes, artist=artist,
+        youtube_video_id=youtube_video_id,
     )
     try:
         produced = produce_opus(target, staging / song["id"], info.codec, PLAYBACK_PROFILE)

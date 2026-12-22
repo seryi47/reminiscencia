@@ -174,6 +174,7 @@ class PickedAudioFile {
     this.artist = '',
     this.youtubePlaylistId,
     this.youtubePlaylistName,
+    this.youtubeVideoId,
   });
 
   final String name;
@@ -182,6 +183,11 @@ class PickedAudioFile {
   final String artist;
   final String? youtubePlaylistId;
   final String? youtubePlaylistName;
+
+  /// Id del vídeo de YouTube de donde salió este audio (ADR-0026 ampliado, 2026-12-23). Si no es null, el
+  /// SharedUploader lo envía al Worker en el header `X-Youtube-Video-Id`; el buzón lo publica como
+  /// `youtube_video_id` en el catálogo, para que el dedup «duro» por videoId funcione en próximas importaciones.
+  final String? youtubeVideoId;
 }
 
 /// Resultado de convertir una canción en el dispositivo.

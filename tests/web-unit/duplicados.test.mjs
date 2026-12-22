@@ -20,8 +20,13 @@ import {
 } from '../../frontend/web/js/duplicates.js';
 
 const CONTRATO = JSON.parse(readFileSync(new URL('../contrato/duplicados.json', import.meta.url), 'utf8'));
-// El contrato usa los nombres del backend (duration_s); la web, durationS.
-const side = (item) => ({ title: item.title, artist: item.artist, durationS: item.duration_s });
+// El contrato usa los nombres del backend (duration_s); la web, durationS. También lee youtube_video_id si viene.
+const side = (item) => ({
+  title: item.title,
+  artist: item.artist,
+  durationS: item.duration_s,
+  youtubeVideoId: item.youtube_video_id,
+});
 
 describe('contrato común de duplicados', () => {
   test('los datos de la regla son exactamente los del contrato', () => {

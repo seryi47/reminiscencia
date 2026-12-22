@@ -150,7 +150,21 @@ export function parseUploadHeaders(headers) {
   if ([...artist].length > 200 || /[\u0000-\u001f\u007f]/u.test(artist)) {
     throw new UploadError(400, 'El nombre del artista no es válido.');
   }
-  return { fileName, uploadId, index, total, ...(album ? { album } : {}), ...(artist ? { artist } : {}) };
+  // ADR-0026 ampliado (2026-12-23): id del vídeo de YouTube de donde salió el audio. El buzón lo escribe en el
+  // catálogo como `youtube_video_id`, y el dedup «duro» por videoId funciona en próximas importaciones. Opcional.
+  const youtubeVideoId = header(headers, 'x-youtube-video-id') ?? '';
+  if (youtubeVideoId && !/^[A-Za-z0-9_-]{6,20}$/.test(youtubeVideoId)) {
+    throw new UploadError(400, 'El id del vídeo de YouTube no es válido.');
+  }
+  return {
+    fileName,
+    uploadId,
+    index,
+    total,
+    ...(album ? { album } : {}),
+    ...(artist ? { artist } : {}),
+    ...(youtubeVideoId ? { youtubeVideoId } : {}),
+  };
 }
 
 /** Comprueba el cuerpo de un trozo: no vacío, hasta maxBytes y, el primero, Ogg Opus. */
@@ -174,8 +188,14 @@ export function manifestKey(uploadId) {
 }
 
 /** Contenido de manifiesto.json: lo que lee backend/sonidos/buzon.py (_leer_manifiesto), sin más claves. */
-export function manifestText({ name, total, album, artist }) {
-  return `${JSON.stringify({ nombre: name, partes: total, ...(album ? { album } : {}), ...(artist ? { artist } : {}) })}\n`;
+export function manifestText({ name, total, album, artist, youtubeVideoId }) {
+  return `${JSON.stringify({
+    nombre: name,
+    partes: total,
+    ...(album ? { album } : {}),
+    ...(artist ? { artist } : {}),
+    ...(youtubeVideoId ? { youtube_video_id: youtubeVideoId } : {}),
+  })}\n`;
 }
 
 /** True si los dos trozos tienen los mismos bytes. */
@@ -216,7 +236,7 @@ export async function dispatchWorkflow({ token, uploadId, fetchImpl }) {
 }
 
 /** Guarda un trozo en el bucket privado y, con el último, el manifiesto; después avisa al workflow. */
-export async function storeChunk({ storage, token, fetchImpl, uploadId, index, total, stem, bytes, album, artist }) {
+export async function storeChunk({ storage, token, fetchImpl, uploadId, index, total, stem, bytes, album, artist, youtubeVideoId }) {
   const prefix = `${ENTRY_PREFIX}/${uploadId}/`;
   const stored = await storage.list(prefix);
   const name = `${index}.part`;
@@ -258,7 +278,7 @@ export async function storeChunk({ storage, token, fetchImpl, uploadId, index, t
 
   // El nombre final lo decide el buzón (sufijo « (2)» si ya hay uno igual); aquí solo se limpia.
   const fileName = `${stem}.opus`;
-  const manifest = encoder.encode(manifestText({ name: fileName, total, album, artist }));
+  const manifest = encoder.encode(manifestText({ name: fileName, total, album, artist, youtubeVideoId }));
   await storage.putNew(manifestKey(uploadId), manifest, 'application/json');
   await dispatchWorkflow({ token, uploadId, fetchImpl });
   return { repeated, name: fileName };
@@ -283,13 +303,13 @@ export async function handleUploadRequest(request, { config, fetchImpl, maxChunk
   try {
     if (request.method !== 'POST') throw new UploadError(405, 'Solo se admite POST.');
     const { token, storage } = config();
-    const { fileName, uploadId, index, total, album, artist } = parseUploadHeaders(request.headers);
+    const { fileName, uploadId, index, total, album, artist, youtubeVideoId } = parseUploadHeaders(request.headers);
     const declared = Number(request.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > maxChunkBytes) checkChunk({ length: declared }, -1, maxChunkBytes);
     const bytes = new Uint8Array(await request.arrayBuffer());
     checkChunk(bytes, index, maxChunkBytes);
     const stem = cleanStem(fileName);
-    const stored = await storeChunk({ storage, token, fetchImpl, uploadId, index, total, stem, bytes, album, artist });
+    const stored = await storeChunk({ storage, token, fetchImpl, uploadId, index, total, stem, bytes, album, artist, youtubeVideoId });
     const complete = index === total - 1;
     return jsonResponse(200, {
       ok: true,

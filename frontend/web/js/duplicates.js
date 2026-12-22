@@ -11,6 +11,17 @@
 import { foldText, FOLD_FROM, FOLD_TO, formatDuration } from './catalog.js';
 
 export const DUPLICATE_TOLERANCE_S = 2;
+/** Tabla ADAPTATIVA (ADR-0026 ampliado, 2026-12-23): la tolerancia en segundos crece con la duración MÁS CORTA de
+ * las dos canciones, para pillar remasters de 3-5 s en temas largos. toleranceForDuration() consulta la tabla. */
+export const DUPLICATE_TOLERANCE_ADAPTIVE = Object.freeze([
+  [180, 2],
+  [300, 3],
+  [Infinity, 5],
+]);
+/** Separadores de nombres en un crédito de artista (2026-12-23): «A, B & C y D» → {a, b, c, d}. Los símbolos no
+ * necesitan espacios; las palabras sí (van en medio del nombre). Igual que la regla de títulos (ADR-0032). */
+export const CREDIT_SIGNS = Object.freeze([',', '&', '+', '/']);
+export const CREDIT_WORDS = Object.freeze(['y', 'x', 'e', 'and', 'vs', 'feat', 'ft', 'featuring', 'con', 'with']);
 // El pliegue de letras es el mismo que el de la búsqueda (js/catalog.js, ADR-0028).
 export { FOLD_FROM, FOLD_TO };
 /** Contenido de un paréntesis o corchete que se quita del título («(Official Video)», «[HD]», «(Letra)»…). */
@@ -65,7 +76,52 @@ export function normalizeDuplicateArtist(artist) {
   return words(fold(artist)).join(' ');
 }
 
+const _CREDIT_SIGNS_RE = new RegExp(`\\s*[${CREDIT_SIGNS.map((s) => s.replace(/[\\.*+?()|[\]{}]/g, '\\$&')).join('')}]\\s*`, 'g');
+const _CREDIT_WORDS_RE = new RegExp(`\\s+(?:${CREDIT_WORDS.join('|')})\\s+`, 'g');
+
+/** Los nombres independientes de un crédito de artista (ADR-0026 ampliado, 2026-12-23): «Rihanna, Mikky Ekko»
+ * → Set{'rihanna', 'mikky ekko'}. Si el split por separadores no deja nada (p.ej. el artista es «X» y «x» es un
+ * separador), se devuelve el artista entero normalizado como único nombre. */
+export function artistCredits(artist) {
+  const full = normalizeDuplicateArtist(artist);
+  if (!full) return new Set();
+  const result = new Set();
+  for (const part of fold(artist).split(_CREDIT_SIGNS_RE)) {
+    for (const name of ` ${part} `.split(_CREDIT_WORDS_RE)) {
+      const normalized = words(name).join(' ');
+      if (normalized) result.add(normalized);
+    }
+  }
+  return result.size > 0 ? result : new Set([full]);
+}
+
+/** ¿Los créditos de los dos comparten algún nombre? Dos vacíos → true (misma política de antes); uno vacío → false. */
+export function artistCreditsOverlap(a, b) {
+  const ca = artistCredits(a);
+  const cb = artistCredits(b);
+  if (ca.size === 0 && cb.size === 0) return true;
+  if (ca.size === 0 || cb.size === 0) return false;
+  for (const name of ca) if (cb.has(name)) return true;
+  return false;
+}
+
+/** Tolerancia adaptativa en segundos para la MÁS CORTA de las dos duraciones (2026-12-23). */
+export function toleranceForDuration(durationS) {
+  if (!Number.isFinite(durationS) || durationS <= 0) return DUPLICATE_TOLERANCE_ADAPTIVE[0][1];
+  for (const [upper, tolerance] of DUPLICATE_TOLERANCE_ADAPTIVE) {
+    if (durationS < upper) return tolerance;
+  }
+  return DUPLICATE_TOLERANCE_ADAPTIVE[DUPLICATE_TOLERANCE_ADAPTIVE.length - 1][1];
+}
+
 const durationOf = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null);
+
+/** El id de vídeo de YouTube de donde salió una canción (ADR-0026 ampliado, 2026-12-23), o cadena vacía. Campo
+ * top-level `youtubeVideoId` (o `youtube_video_id` en el catálogo publicado). */
+function youtubeId(song) {
+  const value = song?.youtubeVideoId ?? song?.youtube_video_id;
+  return typeof value === 'string' ? value.trim() : '';
+}
 
 /** «artista título» normalizado (ADR-0032), para comparar con un archivo «Artista - Título»; '' si falta alguno. */
 export function titleWithArtist(song) {
@@ -81,6 +137,10 @@ export function titleWithArtist(song) {
  * entonces el artista ya coincide: solo cuenta la duración, si están las dos.
  */
 export function isPossibleDuplicate(a, b) {
+  // Dedup «duro» por videoId de YouTube: si ambos lo tienen y coinciden, es la misma canción (2026-12-23).
+  const ytA = youtubeId(a);
+  const ytB = youtubeId(b);
+  if (ytA && ytB && ytA === ytB) return true;
   const titleA = normalizeDuplicateTitle(a?.title);
   const titleB = normalizeDuplicateTitle(b?.title);
   const sameTitle = titleA !== '' && titleA === titleB;
@@ -88,8 +148,11 @@ export function isPossibleDuplicate(a, b) {
   if (!sameTitle && !crossed) return false;
   const da = durationOf(a?.durationS);
   const db = durationOf(b?.durationS);
-  if (da !== null && db !== null) return Math.abs(da - db) <= DUPLICATE_TOLERANCE_S;
-  return crossed || normalizeDuplicateArtist(a?.artist) === normalizeDuplicateArtist(b?.artist);
+  if (da !== null && db !== null) {
+    const tolerance = toleranceForDuration(Math.min(da, db));
+    return Math.abs(da - db) <= tolerance;
+  }
+  return crossed || artistCreditsOverlap(a?.artist, b?.artist);
 }
 
 /**

@@ -18,6 +18,7 @@ class Song {
     this.track,
     this.gainDb,
     this.pendingEdit = false,
+    this.youtubeId = '',
   });
 
   final String id;
@@ -51,6 +52,11 @@ class Song {
   /// True si se ve con un cambio enviado que todavía no ha llegado al catálogo (ADR-0027, «Pendiente»).
   final bool pendingEdit;
 
+  /// Id del vídeo de YouTube de donde salió esta canción (ADR-0026 ampliado, 2026-12-23), o vacío si no se conoce.
+  /// Lo usa el dedup «duro»: dos canciones con el mismo youtubeId son LITERALMENTE la misma, sin mirar nada más.
+  /// Se publica en el catálogo como `youtube_video_id` (top-level; el campo `source` del catálogo es una URL).
+  final String youtubeId;
+
   /// True si es una subida que todavía no se ha publicado.
   bool get provisional => uploadStatus != null;
 
@@ -70,9 +76,13 @@ class Song {
       cover: cleanCoverPath(json['cover']),
       track: cleanTrack(json['track']),
       gainDb: cleanGain(json['gain_db']),
+      youtubeId: _extractYoutubeId(json['youtube_video_id']),
     );
   }
 }
+
+/// Extrae el id del vídeo YT del campo top-level `youtube_video_id` del catálogo (ADR-0026 ampliado, 2026-12-23).
+String _extractYoutubeId(Object? value) => value is String ? value.trim() : '';
 
 /// Número de pista válido (entero desde 1) o null. Un 2.0, un texto o un booleano no valen.
 int? cleanTrack(Object? value) => value is int && value >= 1 ? value : null;

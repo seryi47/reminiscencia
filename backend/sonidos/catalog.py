@@ -145,10 +145,13 @@ def sync_youtube_album_artist(data: dict, folder_id: str) -> bool:
 
 def add_song(data: dict, *, sha256: str, title: str, license: str, source: str,
              codec: str, duration_s: float, size_bytes: int, artist: str = "",
-             year: int | None = None, gain_db: float | None = None) -> tuple[dict, bool]:
+             year: int | None = None, gain_db: float | None = None,
+             youtube_video_id: str = "") -> tuple[dict, bool]:
     """Devuelve (canción, creada). Si el contenido ya existe, no duplica (ni cambia su artista ni su año).
     artist y year llegan ya validados (por ejemplo, de los metadatos de Internet Archive).
-    gain_db (ADR-0046) es la ganancia de normalización de volumen, opcional; solo se guarda cuando se conoce."""
+    gain_db (ADR-0046) es la ganancia de normalización de volumen, opcional; solo se guarda cuando se conoce.
+    youtube_video_id (ADR-0026 ampliado, 2026-12-23) es el id del vídeo YT de donde salió el audio; se guarda al
+    publicar y permite dedup «duro» por videoId en futuras importaciones."""
     if not license or not license.strip():
         raise CatalogError("no se puede importar una canción sin licencia declarada")
     for song in data["songs"]:
@@ -172,6 +175,8 @@ def add_song(data: dict, *, sha256: str, title: str, license: str, source: str,
     }
     if gain_db is not None:
         song["gain_db"] = round(float(gain_db), 1)
+    if youtube_video_id:
+        song["youtube_video_id"] = youtube_video_id
     data["songs"].append(song)
     return song, True
 

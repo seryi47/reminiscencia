@@ -14,6 +14,7 @@ DuplicateCandidate _candidate(Map<String, dynamic> json) => DuplicateCandidate(
   title: json['title'] as String,
   artist: (json['artist'] as String?) ?? '',
   durationS: (json['duration_s'] as num?)?.toDouble(),
+  youtubeId: (json['youtube_video_id'] as String?) ?? '',
 );
 
 void main() {

@@ -355,6 +355,7 @@ class YoutubeDownloads extends ChangeNotifier {
                 : audio.track.artist,
             youtubePlaylistId: audio.track.playlistId,
             youtubePlaylistName: audio.track.playlistTitle,
+            youtubeVideoId: _extractYoutubeVideoId(audio.track.url),
           ),
       ]);
       // Entregada a la cola de subidas, que SÍ es persistente y se reanuda sola: ya no hace falta recordarla aquí.
@@ -796,4 +797,19 @@ class _YoutubeResultTile extends StatelessWidget {
     final r = s % 60;
     return '${m}m ${r.toString().padLeft(2, '0')}s';
   }
+}
+
+/// Extrae el id del vídeo de YouTube de una URL típica (`https://www.youtube.com/watch?v=...` o
+/// `https://youtu.be/...`), para que el buzón lo pueda almacenar como `youtube_video_id` y el dedup «duro» por
+/// videoId funcione en futuras importaciones (ADR-0026 ampliado, 2026-12-23). Null si no se puede extraer.
+String? _extractYoutubeVideoId(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return null;
+  final v = uri.queryParameters['v'];
+  if (v != null && v.isNotEmpty) return v;
+  if (uri.host.endsWith('youtu.be') && uri.pathSegments.isNotEmpty) {
+    final id = uri.pathSegments.first;
+    return id.isNotEmpty ? id : null;
+  }
+  return null;
 }

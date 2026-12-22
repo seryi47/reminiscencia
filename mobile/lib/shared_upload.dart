@@ -48,6 +48,9 @@ const String kUploadPartsHeader = 'X-Partes';
 const String kUploadAlbumIdHeader = 'X-Album-Id';
 const String kUploadAlbumNameHeader = 'X-Album-Name';
 const String kUploadArtistHeader = 'X-Artista-Cancion';
+/// Id del vídeo de YouTube de donde viene el audio (ADR-0026 ampliado, 2026-12-23). El Worker lo guarda en el
+/// manifiesto del buzón y el workflow lo pone en el catálogo como `youtube_video_id`, para dedup «duro» por videoId.
+const String kUploadYoutubeVideoIdHeader = 'X-Youtube-Video-Id';
 
 /// Texto fijo junto al botón. No hay casilla ni confirmación.
 const String kUploadRightsNotice =
@@ -436,6 +439,7 @@ class SharedUploader {
           albumId: file.youtubePlaylistId,
           albumName: file.youtubePlaylistName,
           artist: file.artist,
+          youtubeVideoId: file.youtubeVideoId,
           uploadId: job.uploadId,
         );
         // Antes de avisar: lo que aún no se ha empezado ya no se intenta.
@@ -658,6 +662,7 @@ class SharedUploader {
     String? albumId,
     String? albumName,
     String artist = '',
+    String? youtubeVideoId,
     required String uploadId,
   }) async {
     final title = titleFromFileName(name);
@@ -669,6 +674,7 @@ class SharedUploader {
         albumId: albumId,
         albumName: albumName,
         artist: artist,
+        youtubeVideoId: youtubeVideoId,
         uploadId: uploadId,
       );
       return (
@@ -736,6 +742,7 @@ class SharedUploader {
     String? albumId,
     String? albumName,
     String artist = '',
+    String? youtubeVideoId,
     required String uploadId,
   }) async {
     final length = await opus.length();
@@ -773,6 +780,9 @@ class SharedUploader {
         }
         if (artist.isNotEmpty) {
           headers[kUploadArtistHeader] = Uri.encodeComponent(artist);
+        }
+        if (youtubeVideoId != null && youtubeVideoId.isNotEmpty) {
+          headers[kUploadYoutubeVideoIdHeader] = youtubeVideoId;
         }
         await _sendWithOneRetry(headers, bytes);
       }

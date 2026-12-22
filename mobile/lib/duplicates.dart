@@ -9,8 +9,21 @@ import 'package:flutter/foundation.dart';
 // su artista normalizado es igual. El título de una también vale si es «artista título» de la otra (ADR-0032):
 // entonces solo cuenta la duración. Solo avisa: nunca impide subir.
 
-/// Diferencia máxima de duración, en segundos.
+/// Diferencia máxima de duración, en segundos (valor base para temas <180 s).
 const int kDuplicateToleranceS = 2;
+
+/// Tabla ADAPTATIVA (ADR-0026 ampliado, 2026-12-23): la tolerancia crece con la duración más corta de las dos
+/// canciones, para pillar remasters de 3-5 s en temas largos. [toleranceForDuration] consulta la tabla.
+/// Entrada: [[upperExclusive, tolerance], ...]. Ordenada; el último entry cubre el resto con [double.infinity].
+const List<List<num>> kDuplicateToleranceAdaptive = [
+  [180, 2],
+  [300, 3],
+  [double.infinity, 5],
+];
+
+/// Separadores de nombres en un crédito de artista (2026-12-23): «A, B & C y D» → {a, b, c, d}.
+const List<String> kCreditSigns = [',', '&', '+', '/'];
+const List<String> kCreditWords = ['y', 'x', 'e', 'and', 'vs', 'feat', 'ft', 'featuring', 'con', 'with'];
 
 /// Letras que se pliegan (posición a posición) a [kFoldTo].
 const String kFoldFrom = 'áàäâãåāéèëêēíìïîīóòöôõøōúùüûūñçýÿ';
@@ -97,18 +110,63 @@ String normalizeDuplicateTitle(String title) {
 String normalizeDuplicateArtist(String artist) =>
     _words(foldText(artist)).join(' ');
 
-/// Lo que se compara de una canción: título, artista y duración (null si no se conoce).
+final RegExp _creditSigns = RegExp(
+  r'\s*[' + kCreditSigns.map(RegExp.escape).join('') + r']\s*',
+);
+final RegExp _creditWords = RegExp(
+  r'\s+(?:' + kCreditWords.join('|') + r')\s+',
+);
+
+/// Los nombres independientes de un crédito de artista (ADR-0026 ampliado, 2026-12-23): «Rihanna, Mikky Ekko»
+/// → {'rihanna', 'mikky ekko'}. Si el split por separadores no deja nada, se devuelve el artista entero normalizado.
+Set<String> artistCredits(String artist) {
+  final full = normalizeDuplicateArtist(artist);
+  if (full.isEmpty) return <String>{};
+  final result = <String>{};
+  for (final part in foldText(artist).split(_creditSigns)) {
+    for (final name in ' $part '.split(_creditWords)) {
+      final normalized = _words(name).join(' ');
+      if (normalized.isNotEmpty) result.add(normalized);
+    }
+  }
+  return result.isEmpty ? {full} : result;
+}
+
+/// ¿Los créditos de los dos comparten algún nombre? Dos vacíos → true (misma política de antes); uno vacío → false.
+bool artistCreditsOverlap(String a, String b) {
+  final ca = artistCredits(a);
+  final cb = artistCredits(b);
+  if (ca.isEmpty && cb.isEmpty) return true;
+  if (ca.isEmpty || cb.isEmpty) return false;
+  return ca.any(cb.contains);
+}
+
+/// Tolerancia adaptativa en segundos para la más corta de las dos duraciones (2026-12-23).
+int toleranceForDuration(double durationS) {
+  if (!durationS.isFinite || durationS <= 0) {
+    return kDuplicateToleranceAdaptive.first[1].toInt();
+  }
+  for (final entry in kDuplicateToleranceAdaptive) {
+    if (durationS < entry[0]) return entry[1].toInt();
+  }
+  return kDuplicateToleranceAdaptive.last[1].toInt();
+}
+
+/// Lo que se compara de una canción: título, artista, duración (null si no se conoce) y, opcional, el videoId de
+/// YouTube de donde salió (ADR-0026 ampliado, 2026-12-23): si dos candidatos comparten youtubeId, es LA MISMA.
 @immutable
 class DuplicateCandidate {
   const DuplicateCandidate({
     required this.title,
     this.artist = '',
     this.durationS,
+    this.youtubeId = '',
   });
 
   final String title;
   final String artist;
   final double? durationS;
+  final String youtubeId;
 }
 
 double? _duration(double? value) =>
@@ -125,6 +183,8 @@ String titleWithArtist(DuplicateCandidate song) {
 /// duraciones decide el artista), o si el de una es «artista título» de la otra («Bad Bunny - Monaco.mp3» frente a
 /// «Monaco» de «Bad Bunny»; ADR-0032), y entonces el artista ya coincide: solo cuenta la duración.
 bool isPossibleDuplicate(DuplicateCandidate a, DuplicateCandidate b) {
+  // Dedup «duro» por videoId YT: si ambos lo tienen y coinciden, es la misma canción (2026-12-23).
+  if (a.youtubeId.isNotEmpty && a.youtubeId == b.youtubeId) return true;
   final titleA = normalizeDuplicateTitle(a.title);
   final titleB = normalizeDuplicateTitle(b.title);
   final sameTitle = titleA.isNotEmpty && titleA == titleB;
@@ -134,9 +194,11 @@ bool isPossibleDuplicate(DuplicateCandidate a, DuplicateCandidate b) {
   if (!sameTitle && !crossed) return false;
   final da = _duration(a.durationS);
   final db = _duration(b.durationS);
-  if (da != null && db != null) return (da - db).abs() <= kDuplicateToleranceS;
-  return crossed ||
-      normalizeDuplicateArtist(a.artist) == normalizeDuplicateArtist(b.artist);
+  if (da != null && db != null) {
+    final tolerance = toleranceForDuration(da < db ? da : db);
+    return (da - db).abs() <= tolerance;
+  }
+  return crossed || artistCreditsOverlap(a.artist, b.artist);
 }
 
 /// Las de [others] que parecen la misma canción que [candidate], en su orden.

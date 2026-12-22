@@ -24,6 +24,17 @@ import re
 from collections.abc import Iterable, Mapping
 
 TOLERANCE_S = 2
+# Tabla ADAPTATIVA (2026-12-23, ADR-0026 ampliado): la tolerancia crece con la duración de la canción más corta de
+# las dos, para que remasters de 3-5 s de diferencia en temas largos no se escapen. tolerance_for_duration() lo aplica.
+TOLERANCE_S_ADAPTIVE: tuple[tuple[float, int], ...] = (
+    (180.0, 2),
+    (300.0, 3),
+    (float("inf"), 5),
+)
+# Separadores de nombres en un crédito de artista (2026-12-23): «A, B & C y D» → {"a", "b", "c", "d"}. Los símbolos no
+# necesitan espacios; las palabras sí (van en medio del nombre). Es la misma lista que titulos.CREDIT_SEPARATORS.
+CREDIT_SIGNS = (",", "&", "+", "/")
+CREDIT_WORDS = ("y", "x", "e", "and", "vs", "feat", "ft", "featuring", "con", "with")
 FOLD_FROM = "áàäâãåāéèëêēíìïîīóòöôõøōúùüûūñçýÿ"
 FOLD_TO = "aaaaaaaeeeeeiiiiiooooooouuuuuncyy"
 # Contenido de un paréntesis o corchete que se quita del título («(Official Video)», «[HD]», «(Letra)»…), ya
@@ -95,6 +106,55 @@ def normalize_artist(artist: object) -> str:
     return " ".join(_words(_fold(artist)))
 
 
+_CREDIT_SIGNS_RE = re.compile(
+    r"\s*[" + "".join(re.escape(sign) for sign in CREDIT_SIGNS) + r"]\s*"
+)
+_CREDIT_WORDS_RE = re.compile(
+    r"\s+(?:" + "|".join(re.escape(word) for word in CREDIT_WORDS) + r")\s+"
+)
+
+
+def artist_credits(artist: object) -> frozenset[str]:
+    """Los nombres independientes del crédito de un artista (ADR-0026 ampliado, 2026-12-23): «Rihanna, Mikky Ekko»
+    → {"rihanna", "mikky ekko"}. Útil para detectar duplicados que solo cambian en artistas secundarios: «Stay» /
+    «Rihanna» vs «Stay ft. Mikky Ekko» / «Rihanna, Mikky Ekko» tienen el mismo artista principal.
+
+    Si el split por separadores no deja ninguna palabra (p. ej. el artista es «X» y «x» es también un separador),
+    se devuelve el artista entero normalizado como único nombre: así un nombre de una sola palabra «rara» no se come."""
+    full = normalize_artist(artist)
+    if not full:
+        return frozenset()
+    names: set[str] = set()
+    for part in _CREDIT_SIGNS_RE.split(_fold(artist)):
+        for name in _CREDIT_WORDS_RE.split(f" {part} "):
+            normalized = " ".join(_words(name))
+            if normalized:
+                names.add(normalized)
+    return frozenset(names) if names else frozenset({full})
+
+
+def artist_credits_overlap(a: object, b: object) -> bool:
+    """¿Los dos créditos comparten algún nombre? Si los DOS están vacíos, True (misma política que antes: dos canciones
+    sin artista cuentan igual). Si solo uno está vacío, False (no hay cómo comparar). 2026-12-23."""
+    credits_a, credits_b = artist_credits(a), artist_credits(b)
+    if not credits_a and not credits_b:
+        return True
+    if not credits_a or not credits_b:
+        return False
+    return not credits_a.isdisjoint(credits_b)
+
+
+def tolerance_for_duration(duration_s: float) -> int:
+    """La tolerancia adaptativa en segundos para la MÁS CORTA de las dos duraciones. Temas cortos son estrictos,
+    remasters de temas largos se admiten con hasta 5 s (2026-12-23). Si la duración es <=0 o no finita, el mínimo."""
+    if not math.isfinite(duration_s) or duration_s <= 0:
+        return TOLERANCE_S_ADAPTIVE[0][1]
+    for upper, tolerance in TOLERANCE_S_ADAPTIVE:
+        if duration_s < upper:
+            return tolerance
+    return TOLERANCE_S_ADAPTIVE[-1][1]
+
+
 def _duration(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -111,13 +171,28 @@ def title_with_artist(song: Mapping) -> str:
     return f"{artist} {title}" if artist and title else ""
 
 
+def _youtube_id(song: Mapping) -> str:
+    """El id del vídeo de YouTube de donde salió esa canción (ADR-0026 ampliado, 2026-12-23), o cadena vacía si no
+    está. Campo top-level `youtube_video_id`: si dos canciones lo comparten, es LITERALMENTE el mismo audio aunque
+    título/artista/duración difieran. (El campo top-level `source` sigue siendo una URL, no un dict.)"""
+    value = song.get("youtube_video_id")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def is_possible_duplicate(a: Mapping, b: Mapping) -> bool:
     """¿Parecen la misma canción? a y b tienen "title", "artist" y "duration_s" (este puede faltar o ser None).
+    Opcionalmente a y b pueden llevar source.youtube_id (ADR-0026 ampliado, 2026-12-23): si ambos lo llevan y coinciden,
+    es la misma y nada más importa.
 
     Los títulos coinciden si sus normalizados son iguales y no vacíos (y entonces, sin las dos duraciones, decide el
     artista), o si el título de una es «artista título» de la otra (title_with_artist: «Bad Bunny - Monaco.mp3» frente
     a «Monaco» de «Bad Bunny»; ADR-0032), y entonces el artista ya coincide: solo cuenta la duración, si están las
-    dos."""
+    dos. La tolerancia de duración es ADAPTATIVA según la duración de la más corta (tolerance_for_duration). Los
+    artistas se comparan con artist_credits_overlap: «Rihanna» y «Rihanna, Mikky Ekko» comparten crédito y cuentan."""
+    # Dedup «duro» por videoId YT: si los dos lo tienen y coinciden, es la misma canción sin más.
+    yt_a, yt_b = _youtube_id(a), _youtube_id(b)
+    if yt_a and yt_b and yt_a == yt_b:
+        return True
     title_a = normalize_title(a.get("title"))
     title_b = normalize_title(b.get("title"))
     same_title = bool(title_a) and title_a == title_b
@@ -127,8 +202,9 @@ def is_possible_duplicate(a: Mapping, b: Mapping) -> bool:
     duration_a = _duration(a.get("duration_s"))
     duration_b = _duration(b.get("duration_s"))
     if duration_a is not None and duration_b is not None:
-        return abs(duration_a - duration_b) <= TOLERANCE_S
-    return crossed or normalize_artist(a.get("artist")) == normalize_artist(b.get("artist"))
+        tolerance = tolerance_for_duration(min(duration_a, duration_b))
+        return abs(duration_a - duration_b) <= tolerance
+    return crossed or artist_credits_overlap(a.get("artist"), b.get("artist"))
 
 
 def possible_duplicates(candidate: Mapping, songs: Iterable[Mapping]) -> list[Mapping]:
