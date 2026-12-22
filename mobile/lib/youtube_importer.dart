@@ -742,7 +742,7 @@ class YoutubeImporter {
               // ignora el header; el Worker lo lee y lo mete en sus logs.
               'X-Trace-Id': traceId,
               'X-Homeostasia-Poll': '$poll',
-              ..._converterHeaders(),
+              ..._converterHeaders(base: activeBase),
             },
             cancellation: cancellation,
           ),
@@ -892,7 +892,7 @@ class YoutubeImporter {
     await _downloadWav(
       _resolveDownload(downloadCandidate, activeJobId, base: activeBase),
       output,
-      headers: _converterHeaders(),
+      headers: _converterHeaders(base: activeBase),
       cancellation: cancellation,
       onBytes: (received, totalBytes, bytesPerSecond, etaSeconds) {
         onProgress?.call(
@@ -947,7 +947,7 @@ class YoutubeImporter {
               'format': 'wav',
               'quality': 'original',
             },
-            headers: {'X-Homeostasia-Trace': traceId, 'X-Trace-Id': traceId, ..._converterHeaders()},
+            headers: {'X-Homeostasia-Trace': traceId, 'X-Trace-Id': traceId, ..._converterHeaders(base: effectiveBase)},
             cancellation: cancellation,
           ),
         );
@@ -1532,11 +1532,23 @@ class YoutubeImporter {
 
   /// Cabeceras con las que la APK se identifica ante yttowav como su cliente web (igual que hacía el Worker). No eluden
   /// el cupo: cada teléfono sigue contando como una IP con su 40/día; solo hacen que la API acepte la petición.
-  Map<String, String> _converterHeaders() => const {
-    'Origin': 'https://www.yttowav.org',
-    'Referer': 'https://www.yttowav.org/',
-    'User-Agent': 'reminiscencia-youtube-importer',
-  };
+  /// Headers del converter. Para yttowav (host externo) imita el Origin/Referer de su propia web,
+  /// que es lo que exige su backend. Para el Worker nuestro (fallback 2026-12-22) NO se envía
+  /// Origin: el Worker rechaza cualquier origen que no sea su propia web
+  /// (worker/src/index.js:isAllowedOrigin), y yttowav.org no está en la allow-list → devolvía 403
+  /// "Origen no permitido". Sin header Origin el Worker lo trata como petición desde app nativa
+  /// (línea 531: `if (origin !== null && ...)`) y la acepta.
+  Map<String, String> _converterHeaders({Uri? base}) {
+    final isOurWorker = base != null && base.host == Uri.parse(kLibraryBase).host;
+    if (isOurWorker) {
+      return const {'User-Agent': 'reminiscencia-youtube-importer'};
+    }
+    return const {
+      'Origin': 'https://www.yttowav.org',
+      'Referer': 'https://www.yttowav.org/',
+      'User-Agent': 'reminiscencia-youtube-importer',
+    };
+  }
 
   static String _canonicalVideoUrl(String id) =>
       'https://www.youtube.com/watch?v=$id';

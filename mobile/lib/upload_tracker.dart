@@ -1382,6 +1382,14 @@ class UploadTracker extends ChangeNotifier {
       final saved = await saveTo.read();
       final known = {for (final entry in _entries) entry.key};
       final restored = <UploadEntry>[];
+      // 2026-12-22: entries publishing/saved cuya edad supere el doble de `kPublishPollLimit` (20
+      // min) ya no se van a publicar — la ventana de polling en primer plano acabó hace rato y el
+      // Worker ya habría escrito en el catálogo si el upload hubiera funcionado. Antes el user
+      // veía una lista eterna de "Publicándose…" al reabrir la app, con canciones de días atrás
+      // que nunca completaron (probablemente por un error server-side transitorio). Ahora, si la
+      // entry es vieja, se marca `slow` para poder descartarla sin dejar polling activo.
+      final now = _clock();
+      final staleThreshold = kPublishPollLimit * 2;
       for (final entry in saved) {
         if (known.contains(entry.key)) continue;
         if (!await File(entry.opusPath!).exists()) continue;
@@ -1390,8 +1398,14 @@ class UploadTracker extends ChangeNotifier {
             ..stage = UploadStage.failed
             ..error = 'la subida se paró al cerrar la app.';
         }
-        if (entry.stage == UploadStage.saved) {
-          entry.stage = UploadStage.publishing;
+        if (entry.stage == UploadStage.saved || entry.stage == UploadStage.publishing) {
+          // Si la entry es muy vieja → no se va a publicar ya; márcala slow (ya existe el estado).
+          final age = entry.savedAt == null ? Duration.zero : now.difference(entry.savedAt!);
+          if (age > staleThreshold) {
+            entry.stage = UploadStage.slow;
+          } else if (entry.stage == UploadStage.saved) {
+            entry.stage = UploadStage.publishing;
+          }
         }
         restored.add(entry);
       }
