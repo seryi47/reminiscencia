@@ -187,15 +187,22 @@ class YoutubeBotCheckException extends AppException {
 }
 
 /// Detecta el bot-check de YouTube en el mensaje de error de yttowav. Mensajes conocidos:
-/// «Sign in to confirm you're not a bot», «confirm your age», «age-restricted», HTTP 403 con
-/// cookies. Caso típico desde finales de 2026.
+/// «Sign in to confirm you're not a bot», «confirm your age», «age-restricted», «login required».
+/// Caso típico desde finales de 2026.
+///
+/// 2026-12-22: TAMBIÉN cualquier HTTP 403 del conversor, porque yttowav ahora devuelve 403 sin
+/// mensaje descriptivo cuando YouTube lo bloquea por falta de cookies. Antes no activaba el
+/// fallback al Worker, y el user veía «La web respondió con el código 403» eternamente.
 bool _isYoutubeBotCheck(Object error) {
+  if (error is YoutubeHttpException && error.statusCode == 403) return true;
   final text = (error is AppException ? error.message : error.toString()).toLowerCase();
   if (text.contains('sign in to confirm')) return true;
   if (text.contains("you're not a bot") || text.contains('you are not a bot')) return true;
   if (text.contains('bot-check') || text.contains('bot check')) return true;
   if (text.contains('confirm your age') || text.contains('age-restricted')) return true;
   if (text.contains('login required')) return true;
+  // Mensajes genéricos que incluyen «código 403» (del YoutubeImporter al formatear HTTP errors).
+  if (text.contains('código 403') || text.contains('código 429')) return true;
   return false;
 }
 

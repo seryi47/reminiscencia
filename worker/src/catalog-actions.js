@@ -111,11 +111,23 @@ const ACTIONS = {
   },
   delete_folder(catalog, params) {
     const folder = findFolder(catalog, params?.folder_id);
-    const hasSongs = catalog.songs.some((s) => s.folder_id === folder.id);
-    const hasFolders = catalog.folders.some((f) => f.parent_id === folder.id);
-    if (hasSongs || hasFolders) throw new ActionError(409, `delete_folder: el álbum ${folder.id} aún tiene contenido.`);
+    // 2026-12-22 (ADR-0047): sus canciones NO se borran, suben al nivel superior (parent del
+    // folder, o raíz si el folder estaba en raíz). Hasta hoy la acción era "pura" y lanzaba 409
+    // si el folder tenía contenido; ningún cliente movía las canciones antes de pedir el borrado,
+    // así que en la práctica el botón «Eliminar álbum» de la APK y la web siempre fallaba con
+    // «aún tiene contenido». Ahora la acción es atómica: cascade por diseño.
+    const parentId = folder.parent_id ?? null;
+    // Subfolders directos también suben al parent del folder borrado.
+    let foldersMoved = 0;
+    for (const f of catalog.folders) {
+      if (f.parent_id === folder.id) { f.parent_id = parentId; foldersMoved += 1; }
+    }
+    let songsMoved = 0;
+    for (const s of catalog.songs) {
+      if (s.folder_id === folder.id) { s.folder_id = parentId; songsMoved += 1; }
+    }
     catalog.folders = catalog.folders.filter((f) => f.id !== folder.id);
-    return { kind: 'delete_folder', folder_id: folder.id };
+    return { kind: 'delete_folder', folder_id: folder.id, songs_moved: songsMoved, folders_moved: foldersMoved, new_parent_id: parentId };
   },
   create_folder(catalog, params) {
     const name = trimmed(params?.name);
