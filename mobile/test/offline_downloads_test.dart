@@ -12,17 +12,23 @@ import 'package:reminiscencia/library_store.dart';
 import 'package:reminiscencia/offline_downloads.dart';
 import 'package:reminiscencia/song.dart';
 
-Song song(String id) => Song(
+Song song(String id, {double durationS = 60}) => Song(
   id: id,
   title: 'Tema $id',
   artist: 'Artista',
   year: null,
   tags: const [],
   folderId: null,
-  durationS: 60,
+  durationS: durationS,
   license: 'Dominio público',
   audio: 'audio/$id.opus',
 );
+
+/// Alias para tests que precargan un .opus con contenido sintético (3-10 bytes) y verifican flujo
+/// de concurrencia/cancelación, no la validación por tamaño. Duración 0 → isCached() usa modo
+/// «solo existencia» (library_store:460), que es lo que estos tests asumían antes del fix de
+/// 2026-12-22 (que exige tamaño >= 3500 B/s × duración).
+Song songNoFloor(String id) => song(id, durationS: 0);
 
 void main() {
   group('runLimited', () {
@@ -172,10 +178,14 @@ void main() {
           );
         });
         await audio('S0').create(recursive: true);
+        // 2026-12-22: isCached también rechaza ficheros de 0 bytes (no solo los que no pasan el
+        // floor), así que precargamos S0 con algo real. songNoFloor() hace que isCached se base en
+        // existencia+bytes>0 y no en duración.
+        await audio('S0').writeAsBytes([1]);
         final details = <OfflineProgress>[];
         final calls = <String>[];
         final done = await s.downloadAll(
-          [for (var i = 0; i < 9; i++) song('S$i')],
+          [for (var i = 0; i < 9; i++) songNoFloor('S$i')],
           (d, t) => calls.add('$d/$t'),
           onDetail: details.add,
         );
@@ -217,8 +227,11 @@ void main() {
           return http.StreamedResponse(controller.stream, 200);
         }, concurrency: 2);
         final details = <OfflineProgress>[];
+        // songNoFloor(): el test descarga cuerpos sintéticos de 3-10 bytes y el fix 2026-12-22
+        // (isCached con floor por duración) los descartaría como «truncados», rompiendo el segundo
+        // pass que espera que S0 ya esté cacheada. Aquí comprobamos la cancelación, no el floor.
         final run = s.downloadAll(
-          [song('S0'), song('S1'), song('S2'), song('S3')],
+          [songNoFloor('S0'), songNoFloor('S1'), songNoFloor('S2'), songNoFloor('S3')],
           (_, _) {},
           onDetail: details.add,
           cancel: cancel,
@@ -247,10 +260,10 @@ void main() {
         });
         expect(
           await s2.downloadAll([
-            song('S0'),
-            song('S1'),
-            song('S2'),
-            song('S3'),
+            songNoFloor('S0'),
+            songNoFloor('S1'),
+            songNoFloor('S2'),
+            songNoFloor('S3'),
           ], (_, _) {}),
           3,
         );
