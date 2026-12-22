@@ -56,6 +56,7 @@ import {
 import { handlePushRoute, isPushRoute } from './push-api.js';
 import { handleRescateRoute, isRescateRoute } from './rescate.js';
 import { handleStorageReport } from './storage-report.js';
+import { handleAuditoria, isAuditoriaRoute } from './auditoria.js';
 import { notifyCatalogChange } from './fcm.js';
 import {
   handleCachedConvert, handleCachedStatus, handleCachedDownload,
@@ -576,6 +577,10 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   // Informe de ocupación en R2 (ADR-0052): agrupa tamaño por prefijo para ver el uso del plan gratuito.
   if (path === '/api/catalogo/storage-report') {
     return finish(await handleStorageReport(request, env), origin);
+  }
+  // Auditoría de integridad: cruza catálogo con bucket audio/* y clasifica cada canción (2026-12-22).
+  if (isAuditoriaRoute(path)) {
+    return finish(await handleAuditoria(request, env), origin);
   }
   // Búsqueda full-text server-side (ADR-0052): tokeniza q contra title/artist/tags/folder.name con scoring.
   if (isSearchRoute(path)) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
@@ -26,9 +27,12 @@ class WorkerCatalogClient {
     required this.auth,
     http.Client? client,
     ApiRoutes? routes,
-    Duration retryJitter = const Duration(milliseconds: 50),
+    Duration retryJitter = const Duration(milliseconds: 500),
     Future<void> Function(Duration)? delay,
     DateTime Function()? clock,
+    Random? random,
+    // ignore: prefer_initializing_formals
+    bool serializeWrites = true,
     // ignore: prefer_initializing_formals
   }) : _client = client ?? sharedHttpClient,
        // ignore: prefer_initializing_formals
@@ -36,14 +40,30 @@ class WorkerCatalogClient {
        // ignore: prefer_initializing_formals
        _retryJitter = retryJitter,
        _delay = delay ?? Future<void>.delayed,
-       _clock = clock ?? DateTime.now;
+       _clock = clock ?? DateTime.now,
+       _random = random ?? Random(),
+       // ignore: prefer_initializing_formals
+       _serializeWrites = serializeWrites;
 
   final AuthStore auth;
   final http.Client _client;
   final ApiRoutes? _routes;
+
+  /// Cota superior del jitter aleatorio sumado a cada reintento (412/423). Default 500 ms.
+  /// 2026-12-22: antes era 50 ms fijo (sin aleatorio), lo que producía «thundering herd»: 50
+  /// ediciones en paralelo volvían a chocar todas a la vez tras el Retry-After. Ahora cada
+  /// cliente sortea `[0, _retryJitter)` por reintento.
   final Duration _retryJitter;
   final Future<void> Function(Duration) _delay;
   final DateTime Function() _clock;
+  final Random _random;
+
+  /// 2026-12-22: Si true (default), serializa las escrituras concurrentes del MISMO cliente
+  /// contra el Worker: 50 ediciones en bulk no salen todas a la vez. Evita el tsunami de 412
+  /// que degradaba a «fallo silencioso» en operaciones masivas. Se puede desactivar en tests
+  /// que necesiten disparar varias peticiones simultáneas para verificar el servidor.
+  final bool _serializeWrites;
+  Future<void> _writeChain = Future<void>.value();
 
   ApiRoutes get _api => _routes ?? apiRoutes;
 
@@ -136,11 +156,48 @@ class WorkerCatalogClient {
     required String path,
     required Map<String, Object?> initialBody,
     required Map<String, Object?> Function(int newVersion) withRefreshedVersion,
+  }) {
+    if (!_serializeWrites) {
+      return _lockedPostInner(
+        path: path,
+        initialBody: initialBody,
+        withRefreshedVersion: withRefreshedVersion,
+      );
+    }
+    // 2026-12-22: serializa las escrituras del MISMO cliente. Antes, 50 ediciones en bulk salían
+    // todas en paralelo con el mismo if_match; una ganaba y 49 recibían 412 (solo se reintentaba
+    // UNA vez cada una → ~48 fallaban silenciosamente). Ahora la cola garantiza que cada edición
+    // ve la versión real del Worker en el momento de salir.
+    final completer = Completer<CatalogWriteResult>();
+    _writeChain = _writeChain.then((_) async {
+      try {
+        final result = await _lockedPostInner(
+          path: path,
+          initialBody: initialBody,
+          withRefreshedVersion: withRefreshedVersion,
+        );
+        completer.complete(result);
+      } catch (error, stack) {
+        completer.completeError(error, stack);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<CatalogWriteResult> _lockedPostInner({
+    required String path,
+    required Map<String, Object?> initialBody,
+    required Map<String, Object?> Function(int newVersion) withRefreshedVersion,
   }) async {
     var body = initialBody;
-    var retriedConflict = false;
-    var retriedLock = 0;
-    const maxLockRetries = 3;
+    var conflictRetries = 0;
+    var lockRetries = 0;
+    // 2026-12-22: antes era `!retriedConflict` (solo 1). Con bulks de 50, casi todas iban por su
+    // segundo intento con una versión que YA estaba stale otra vez → throw silencioso. Ahora
+    // hasta 6 vueltas con backoff exponencial + jitter real; si en la 7ª aún choca, se da por
+    // perdida (es razonable: hay algo mal — ratio escritura absurdo o bug server).
+    const maxConflictRetries = 6;
+    const maxLockRetries = 6;
     while (true) {
       final headers = await auth.withAuth({'Content-Type': 'application/json'});
       final response = await _post(path, headers: headers, body: body);
@@ -152,19 +209,24 @@ class WorkerCatalogClient {
         await auth.clear();
         throw const AuthRequiredException();
       }
-      if (response.statusCode == 412 && !retriedConflict) {
-        retriedConflict = true;
+      if (response.statusCode == 412 && conflictRetries < maxConflictRetries) {
+        conflictRetries++;
         final json = jsonDecode(utf8.decode(response.bodyBytes));
         final newVersion = json is Map && json['current_version'] is int
             ? json['current_version'] as int
             : await _readCurrentVersion();
         body = withRefreshedVersion(newVersion);
+        // Backoff exponencial corto + jitter real (0..`_retryJitter`) para romper thundering-herd.
+        await _delay(_backoffDelay(conflictRetries));
         continue;
       }
-      if (response.statusCode == 423 && retriedLock < maxLockRetries) {
-        retriedLock++;
+      if (response.statusCode == 423 && lockRetries < maxLockRetries) {
+        lockRetries++;
         final retryAfter = _retryAfter(response.headers['retry-after']);
-        await _delay(retryAfter + _retryJitter);
+        // Jitter real: sorteo uniforme [0, _retryJitter). Antes era fijo _retryJitter → cuando
+        // N clientes recibían 423 con el MISMO Retry-After, todos volvían a chocar a la vez.
+        final jitter = Duration(milliseconds: _random.nextInt(_retryJitter.inMilliseconds + 1));
+        await _delay(retryAfter + jitter);
         continue;
       }
       if (response.statusCode == 409) {
@@ -173,6 +235,13 @@ class WorkerCatalogClient {
       }
       throw AppException(_errorMessage(response));
     }
+  }
+
+  /// Backoff exponencial para 412: 100, 200, 400, 800, 1600, 3200 ms (cap 3 s) + jitter 0..500 ms.
+  Duration _backoffDelay(int attempt) {
+    final baseMs = (100 * (1 << (attempt - 1).clamp(0, 5))).clamp(100, 3200);
+    final jitter = _random.nextInt(_retryJitter.inMilliseconds + 1);
+    return Duration(milliseconds: baseMs + jitter);
   }
 
   Duration _retryAfter(String? header) {
