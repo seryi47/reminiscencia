@@ -114,22 +114,32 @@ describe('aviso de la hoja', () => {
 });
 
 describe('álbumes: identificadores y textos (issue_request.py de feat/portadas-albumes)', () => {
-  test('folder_id admite F + 16 hexadecimales (nuevo) y 10 hexadecimales (antiguo), como FOLDER_ID_RE del backend', () => {
+  test('isFolderId se queda con el formato CANÓNICO (parent_id de create_folder y buzón de portadas)', () => {
+    // `isFolderId` sigue siendo el detector del formato canónico (F + 16 hex, o 10 hex): lo usan `parent_id`,
+    // el buzón de portadas y los marcadores del catálogo. Las operaciones sobre folders EXISTENTES aceptan además
+    // el patrón amplio del Worker (memoria reminiscencia-folder-ids-worker-amplio).
     for (const ok of ['F0123456789abcdef', '0123456789']) assert.equal(isFolderId(ok), true, ok);
     for (const bad of ['f0123456789abcdef', 'F0123456789ABCDEF', 'F0123456789abcde', 'F0123456789abcdef0', '012345678', 'ABCDEF0123', 'S0123456789abcdef', '']) {
       assert.equal(isFolderId(bad), false, bad);
     }
   });
 
-  test('en todas las operaciones con álbum valen los dos formatos y nada más', () => {
-    for (const folderId of ['F0123456789abcdef', '0123456789']) {
-      assert.equal(validateOperation({ op: 'edit_folder', folder_id: folderId, name: 'Valses' }), null);
-      assert.equal(validateOperation({ op: 'rename_folder', folder_id: folderId, name: 'Valses' }), null);
-      assert.equal(validateOperation({ op: 'delete_folder', folder_id: folderId }), null);
-      assert.equal(validateOperation({ op: 'edit_song', song_id: 'S0123456789abcdef', folder_id: folderId }), null);
-      assert.equal(validateOperation({ op: 'create_folder', name: 'Hija', parent_id: folderId }), null);
+  test('operaciones sobre folders existentes aceptan los dos formatos canónicos Y el patrón amplio del Worker', () => {
+    // Canónico y amplio deben valer; el Worker lo autoriza (worker/src/catalog-actions.js). parent_id de
+    // create_folder sigue restringido al canónico (lo ORIGINA el cliente).
+    for (const folderId of ['F0123456789abcdef', '0123456789', 'PLVU-jIOit29A_Sxs78VmE_C_f_v9TqLWJ', 'LMabc123xyz_789', 'spotify_playlist_abc']) {
+      assert.equal(validateOperation({ op: 'edit_folder', folder_id: folderId, name: 'Valses' }), null, folderId);
+      assert.equal(validateOperation({ op: 'rename_folder', folder_id: folderId, name: 'Valses' }), null, folderId);
+      assert.equal(validateOperation({ op: 'delete_folder', folder_id: folderId }), null, folderId);
+      assert.equal(validateOperation({ op: 'edit_song', song_id: 'S0123456789abcdef', folder_id: folderId }), null, folderId);
     }
-    assert.match(validateOperation({ op: 'edit_folder', folder_id: 'F0123', name: 'Valses' }), /identificador del álbum/);
+    for (const canonical of ['F0123456789abcdef', '0123456789']) {
+      assert.equal(validateOperation({ op: 'create_folder', name: 'Hija', parent_id: canonical }), null);
+    }
+    // parent_id no admite el patrón amplio del Worker (sigue estricto).
+    assert.match(validateOperation({ op: 'create_folder', name: 'Hija', parent_id: 'PLVU-jIOit29A_Sxs78VmE_C_f_v9TqLWJ' }), /identificador del álbum/);
+    // Id fuera del rango amplio (contiene «:») en operación sobre folder existente: se rechaza.
+    assert.match(validateOperation({ op: 'edit_folder', folder_id: 'F:0123', name: 'Valses' }), /identificador del álbum/);
   });
 
   test('solo los álbumes F admiten portada', () => {

@@ -72,6 +72,12 @@ const SONG_ID = /^S[0-9a-f]{16}$/;
 // hexadecimales (las antiguas). El backend acepta las dos formas.
 const FOLDER_ID = /^(?:F[0-9a-f]{16}|[0-9a-f]{10})$/;
 const COVER_FOLDER_ID = /^F[0-9a-f]{16}$/;
+// Memoria reminiscencia-folder-ids-worker-amplio: el Worker (worker/src/catalog-actions.js) auto-crea folders al
+// publicar canciones de playlists sin folder previo con `^[A-Za-z0-9_-]{1,64}$` — p. ej. `PL…` (YouTube), `LM…`
+// (Liked Music) o `spotify_playlist_…`. Para operaciones sobre folders EXISTENTES hay que aceptar ese rango amplio
+// (igual que APK con `_knownFolderId` y backend con `KNOWN_FOLDER_ID_RE`); `parent_id` de create_folder queda con
+// el canónico, que es lo que el cliente ORIGINA.
+const KNOWN_FOLDER_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const HTTPS_PREFIX = 'https://';
 const AUTHORITY = /^([A-Za-z0-9.-]+)(?::[0-9]*)?$/;
 const IA_HOST = 'archive.org';
@@ -184,6 +190,8 @@ function cleanIssueTitle(text) {
 
 export const isSongId = (value) => typeof value === 'string' && SONG_ID.test(value);
 export const isFolderId = (value) => typeof value === 'string' && FOLDER_ID.test(value);
+/** Formato amplio que admite el Worker (memoria reminiscencia-folder-ids-worker-amplio). */
+export const isKnownFolderId = (value) => typeof value === 'string' && KNOWN_FOLDER_ID.test(value);
 /** ¿Admite portada este álbum? Solo los de la forma nueva (F + 16 hexadecimales). */
 export const isCoverFolderId = (value) => typeof value === 'string' && COVER_FOLDER_ID.test(value);
 
@@ -332,11 +340,16 @@ export function buildImportRequest({ url, license, title } = {}) {
 const issue = (code, field, message) => ({ code, field: field ?? null, message });
 
 const FOLDER_ID_MESSAGE = 'El identificador del álbum no es válido (F seguida de 16 caracteres hexadecimales en minúscula, o 10 hexadecimales).';
+const KNOWN_FOLDER_ID_MESSAGE = 'El identificador del álbum no es válido (entre 1 y 64 caracteres [A-Za-z0-9_-]).';
 const SONG_ID_MESSAGE = 'El identificador de la canción no es válido (S seguida de 16 caracteres hexadecimales en minúscula).';
 
-function folderRefIssue(value, field, { nullable = false } = {}) {
+// `canonical: true` → formato estricto (F + 16 hex, o 10 hex), para folders que ORIGINA el cliente (parent_id).
+// Por defecto, patrón amplio del Worker (memoria reminiscencia-folder-ids-worker-amplio): operaciones sobre folders
+// EXISTENTES aceptan `PL…`, `LM…`, `spotify_playlist_…` y los demás ids autogenerados.
+function folderRefIssue(value, field, { nullable = false, canonical = false } = {}) {
   if (value === null && nullable) return null;
-  return isFolderId(value) ? null : issue('invalid_folder_id', field, FOLDER_ID_MESSAGE);
+  const ok = canonical ? isFolderId(value) : isKnownFolderId(value);
+  return ok ? null : issue('invalid_folder_id', field, canonical ? FOLDER_ID_MESSAGE : KNOWN_FOLDER_ID_MESSAGE);
 }
 
 function songRefIssue(value, field = 'song_id') {
@@ -423,7 +436,7 @@ export function operationIssue(payload) {
   switch (op) {
     case 'create_folder':
       return folderNameIssue(payload.name)
-        ?? ('parent_id' in payload ? folderRefIssue(payload.parent_id, 'parent_id', { nullable: true }) : null)
+        ?? ('parent_id' in payload ? folderRefIssue(payload.parent_id, 'parent_id', { nullable: true, canonical: true }) : null)
         ?? ('artist' in payload ? folderArtistIssue(payload.artist) : null);
     case 'edit_folder':
       return folderRefIssue(payload.folder_id, 'folder_id')

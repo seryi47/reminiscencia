@@ -71,7 +71,8 @@ describe('order_album (validate_payload del backend)', () => {
       [{ op: 'order_album', folder_id: FOLDER, song_ids: [7] }, /identificador de la canción/],
       [{ op: 'order_album', folder_id: FOLDER, song_ids: A }, /deben ser una lista/],
       [{ op: 'order_album', folder_id: null, song_ids: [A] }, /identificador del álbum/],
-      [{ op: 'order_album', folder_id: 'F12', song_ids: [A] }, /identificador del álbum/],
+      // Folder id fuera del rango amplio del Worker (reminiscencia-folder-ids-worker-amplio): `F12` sería válido.
+      [{ op: 'order_album', folder_id: 'F:12', song_ids: [A] }, /identificador del álbum/],
       [{ op: 'order_album', song_ids: [A] }, /Falta el campo folder_id/],
       [{ op: 'order_album', folder_id: FOLDER }, /Falta el campo song_ids/],
       [{ op: 'order_album', folder_id: FOLDER, song_ids: [A], track: 1 }, /no está permitido/],

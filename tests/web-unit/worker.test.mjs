@@ -1232,6 +1232,92 @@ describe('catálogo en R2 (ADR-0052)', () => {
     assert.equal(response.status, 200);
   });
 
+  // Tuning post code-review 2026-12-23: `addBuzonSongs` saltaba el filtro acústico uno a uno en bucle, lo que
+  // con un batch grande (p. ej. Spotify transfer con cientos de canciones) podía disparar miles de subrequests a
+  // D1 (hasta 20 SELECTs por canción) y agotar el presupuesto CPU/subrequest del Worker. Decisión: desactivar el
+  // filtro cuando `songs.length > 1`; el sha256 dedup sigue cazando re-subidas idénticas. Las subidas reales de
+  // web y APK pasan 1 canción por POST (ver `frontend/web/js/app.js:publishToCatalog`), así que el 100% del
+  // flujo real sigue filtrando. Estos dos tests son el contrato del tuning.
+
+  /** Fake D1 instrumentado: cuenta cuántas veces se ejecuta `all()` sobre la tabla hashes. */
+  const makeCountingFingerprintDb = ({ songId, hashes }) => {
+    const state = { hashesQueryCount: 0 };
+    const db = {
+      prepare(sql) {
+        return {
+          bind(...args) {
+            return {
+              async all() {
+                if (!sql.includes('FROM hashes')) return { results: [] };
+                state.hashesQueryCount += 1;
+                const results = [];
+                for (const h of args) if (hashes.includes(h)) results.push({ hash: h, song_id: songId, offset: 0 });
+                return { results };
+              },
+              async first() { return null; },
+            };
+          },
+        };
+      },
+    };
+    return { db, state };
+  };
+
+  test('buzon.publish con songs.length === 1 y match acústico → 409 (filtro activo)', async () => {
+    const seededId = 'S0000000000000010';
+    const hashes = Array.from({ length: 400 }, (_, i) => 2000 + i);
+    const { db, state } = makeCountingFingerprintDb({ songId: seededId, hashes });
+    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    seed(publicBucket, seededCatalog());
+    const response = await call('/api/buzon/publish', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },
+      body: JSON.stringify({
+        songs: [{
+          title: 'Mismo audio con otros metadatos',
+          artist: 'Otro autor',
+          duration_s: 120, size_bytes: 1024, sha256: 'sha_distinto_1', codec: 'opus',
+          fingerprint: { hashes, offsets: hashes.map(() => 0) },
+        }],
+        if_match: 7,
+      }),
+    });
+    assert.equal(response.status, 409);
+    assert.ok(state.hashesQueryCount > 0, 'con 1 canción se consulta D1');
+    const catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
+    assert.equal(catalog.songs.length, 2, 'la duplicada no entra');
+  });
+
+  test('buzon.publish con batch >1 canción NO consulta D1 (filtro acústico desactivado para no inflar subrequests)', async () => {
+    // 10 canciones, todas con fingerprint, una de ellas con huella que matchearía la seedId del catálogo. Con el
+    // filtro desactivado a partir de 2 canciones, la D1 no debe tocarse NI UNA vez y las 10 deben publicarse (el
+    // sha256 de cada una es nuevo, así que tampoco rebota por dedup histórico).
+    const seededId = 'S0000000000000010';
+    const matchHashes = Array.from({ length: 400 }, (_, i) => 3000 + i);
+    const { db, state } = makeCountingFingerprintDb({ songId: seededId, hashes: matchHashes });
+    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    seed(publicBucket, seededCatalog());
+    const songs = Array.from({ length: 10 }, (_, i) => ({
+      title: `Batch ${i}`,
+      artist: 'Alguien',
+      duration_s: 60, size_bytes: 500,
+      sha256: `sha_batch_${i.toString().padStart(2, '0')}`,
+      codec: 'opus',
+      // La #5 lleva una huella que, si el filtro estuviera activo, dispararía 409.
+      fingerprint: {
+        hashes: i === 5 ? matchHashes : [10_000 + i, 10_001 + i, 10_002 + i],
+        offsets: i === 5 ? matchHashes.map(() => 0) : [0, 0, 0],
+      },
+    }));
+    const response = await call('/api/buzon/publish', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },
+      body: JSON.stringify({ songs, if_match: 7 }),
+    });
+    assert.equal(response.status, 200, 'el batch publica sin bloqueo');
+    assert.equal(state.hashesQueryCount, 0, 'D1 no se consulta cuando songs.length > 1');
+    const catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
+    assert.equal(catalog.songs.length, 2 + 10, 'las 10 canciones del batch se añaden al catálogo');
+  });
+
   test('POST /api/catalogo/rollback restaura el catálogo y registra evento', async () => {
     const { call, publicBucket } = callCat();
     seed(publicBucket, seededCatalog());

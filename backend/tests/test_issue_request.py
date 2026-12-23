@@ -324,8 +324,12 @@ def test_edit_song_without_any_change_is_refused():
 @pytest.mark.parametrize(
     "payload",
     [
-        {"op": "rename_folder", "folder_id": "ABCDEF0123", "name": "x"},
-        {"op": "delete_folder", "folder_id": "0123456789a"},
+        # Las operaciones sobre folders EXISTENTES aceptan ahora el patrón amplio del Worker
+        # (`^[A-Za-z0-9_-]{1,64}$`, memoria reminiscencia-folder-ids-worker-amplio), así que un id con dos puntos
+        # o pasado de 64 caracteres sigue rechazado pero ya no por «mayúsculas» o «11 hex».
+        {"op": "rename_folder", "folder_id": "a" * 65, "name": "x"},
+        {"op": "delete_folder", "folder_id": "0123:456789a"},
+        # parent_id de create_folder sigue restringido al formato canónico (lo origina el cliente).
         {"op": "create_folder", "name": "x", "parent_id": "zzzzzzzzzz"},
         {"op": "edit_song", "song_id": "S0123456789ABCDEF", "public": True},
         {"op": "edit_song", "song_id": "0123456789abcdef", "public": True},
@@ -336,6 +340,36 @@ def test_edit_song_without_any_change_is_refused():
 def test_folder_and_song_ids_must_match_their_format(payload):
     with pytest.raises(RequestError, match="id de"):
         parse_request(organize(payload))
+
+
+@pytest.mark.parametrize(
+    "folder_id",
+    # Playlists que el Worker auto-crea al publicar (ver memoria reminiscencia-folder-ids-worker-amplio).
+    # Aquí la petición ORGANIZE tiene que poder referenciarlas en operaciones sobre folders existentes.
+    [
+        "PLVU-jIOit29A_Sxs78VmE_C_f_v9TqLWJ",  # YouTube playlist (PL + 32 chars)
+        "LMabc123xyz_789",                       # Liked Music (LM + …)
+        "spotify_playlist_abc123",               # auto-generada por el pipeline del Worker
+        "a",                                      # 1 carácter, el mínimo
+        "F" + "0" * 16,                          # el canónico también sigue valiendo
+    ],
+)
+def test_existing_folder_ops_accept_known_worker_folder_ids(folder_id):
+    # delete, edit, rename, order y move_songs admiten el patrón amplio; la existencia la comprueba el Worker.
+    assert validate_payload({"op": "delete_folder", "folder_id": folder_id})["folder_id"] == folder_id
+    assert validate_payload({"op": "rename_folder", "folder_id": folder_id, "name": "x"})["folder_id"] == folder_id
+    assert validate_payload({"op": "edit_folder", "folder_id": folder_id, "name": "x"})["folder_id"] == folder_id
+    assert validate_payload({"op": "move_songs", "song_ids": [SONG], "folder_id": folder_id})["folder_id"] == folder_id
+    assert validate_payload({"op": "order_album", "folder_id": folder_id, "song_ids": [SONG]})["folder_id"] == folder_id
+    assert validate_payload({"op": "edit_song", "song_id": SONG, "folder_id": folder_id})["folder_id"] == folder_id
+
+
+def test_create_folder_parent_id_stays_canonical_even_for_worker_known_ids():
+    # `parent_id` de create_folder lo ORIGINA el cliente: debe seguir con el formato canónico (F + 16 hex | 10 hex)
+    # aunque el folder referenciado podría existir como id amplio en el catálogo. El cliente no «crea bajo» una
+    # carpeta auto-generada de playlist; si hiciera falta, bastaría con quitar `canonical=True` en el validador.
+    with pytest.raises(RequestError, match="id de"):
+        validate_payload({"op": "create_folder", "name": "Nueva", "parent_id": "PLabc123xyz_789"})
 
 
 @pytest.mark.parametrize("year", [999, 2101, "1925", True, 1925.5])
@@ -459,7 +493,10 @@ ALBUM = "F0123456789abcdef"
 def test_folder_ids_accept_the_new_f_format_and_the_previous_one():
     for folder_id in (ALBUM, FOLDER):
         assert validate_payload({"op": "delete_folder", "folder_id": folder_id})["folder_id"] == folder_id
-    for bad in ("f0123456789abcdef", "F0123456789ABCDEF", "F0123456789abcde", "S0123456789abcdef", "F0123456789abcdef0"):
+    # El validador acepta ahora el patrón amplio del Worker (memoria reminiscencia-folder-ids-worker-amplio), así
+    # que un id con letras, mayúsculas o longitud distinta de 10/17 es válido mientras entre en [A-Za-z0-9_-]{1,64}.
+    # Siguen rechazados los que meten caracteres fuera de ese conjunto o pasan de 64.
+    for bad in ("S0123:456789abcdef", "a" * 65, "", "folder id con espacio"):
         with pytest.raises(RequestError, match="id de carpeta"):
             validate_payload({"op": "delete_folder", "folder_id": bad})
 

@@ -357,6 +357,16 @@ const BUZON_MAX_SONGS_PER_CALL = 500;
  * huellas y el cliente adjunta `incoming.fingerprint = {hashes, offsets}`, también por match acústico fichero-vs-fichero
  * con umbrales estrictos (ADR-0048 ampliado, 2026-12-23). Sin `opts.db` o sin `fingerprint`, se comporta igual que antes.
  * Es async para poder consultar la D1.
+ *
+ * Nota de rendimiento (2026-12-23, tuning post code-review): el filtro acústico SOLO se activa cuando el batch trae
+ * UNA canción (`songs.length === 1`). Motivo: cada `findSongByFingerprint` hace hasta 20 SELECTs secuenciales a D1
+ * (DB_LOOKUP_BATCH=100 sobre ~2000 hashes únicos), y aplicarlo en bucle a un batch grande (p. ej. Spotify transfer con
+ * 300 canciones) dispararía miles de subrequests y arriesgaría el presupuesto CPU/subrequest del Worker. En la
+ * práctica todas las subidas de web/APK publican 1 canción por POST (ver `frontend/web/js/app.js:publishToCatalog`
+ * → `publishBuzon([payload])`), así que el filtro cubre el 100% de ese flujo. En batches multi-canción (histórico y
+ * teórico), el filtro se desactiva: el sha256 dedup sigue cazando re-subidas idénticas, y una paralelización con
+ * cap (Promise.all + pLimit) tampoco resolvía la presión de subrequests. Si en el futuro hace falta filtrar batches,
+ * el camino limpio es exigir que el cliente llame uno a uno (o abrir un endpoint dedicado con semántica aparte).
  */
 export async function addBuzonSongs(catalog, songs, opts = {}) {
   if (!Array.isArray(songs) || songs.length === 0) throw new ActionError(400, 'buzon: falta la lista de canciones.');
@@ -371,6 +381,8 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
   for (const s of next.songs) byId.set(s.id, s);
   const added = [];
   const republished = [];
+  // Ver nota en el JSDoc: el filtro acústico sólo corre con batches de 1 canción, para acotar subrequests a D1.
+  const fingerprintFilterEnabled = songs.length === 1;
   for (const incoming of songs) {
     const title = trimmed(incoming?.title);
     if (!title) throw new ActionError(400, 'buzon: una canción no tiene título.');
@@ -392,8 +404,8 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
     // previo). Umbrales estrictos para no confundir covers o versiones distintas con «la misma»: solo pasa un
     // match con mucho peso histográmico y confianza alta. Sin huella o sin DB, se continúa normal.
     const fingerprint = incoming?.fingerprint;
-    if (opts?.db && fingerprint && Array.isArray(fingerprint.hashes) && Array.isArray(fingerprint.offsets)
-        && fingerprint.hashes.length > 0) {
+    if (fingerprintFilterEnabled && opts?.db && fingerprint && Array.isArray(fingerprint.hashes)
+        && Array.isArray(fingerprint.offsets) && fingerprint.hashes.length > 0) {
       const match = await findSongByFingerprint({
         db: opts.db,
         hashes: fingerprint.hashes,

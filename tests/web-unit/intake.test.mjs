@@ -231,17 +231,25 @@ describe("validatePayload: operaciones e identificadores", () => {
 
   it("valida los identificadores de carpeta y de canción", () => {
     assert.equal(validatePayload({ op: "delete_folder", folder_id: FOLDER }), null);
-    assert.notEqual(validatePayload({ op: "delete_folder", folder_id: "ABCDEF0123" }), null);
-    assert.notEqual(validatePayload({ op: "delete_folder", folder_id: "012345678" }), null);
+    // Memoria reminiscencia-folder-ids-worker-amplio: operaciones sobre folders existentes aceptan el patrón amplio
+    // del Worker (`^[A-Za-z0-9_-]{1,64}$`); se rechaza lo que caiga fuera de ese conjunto (p. ej. con ":" o vacío).
+    assert.notEqual(validatePayload({ op: "delete_folder", folder_id: "ABCDEF:0123" }), null);
+    assert.notEqual(validatePayload({ op: "delete_folder", folder_id: "" }), null);
     assert.notEqual(validatePayload({ op: "edit_song", song_id: "S123" }), null);
     assert.notEqual(validatePayload({ op: "edit_song", song_id: "0123456789abcdef" }), null);
     assert.equal(validatePayload({ op: "edit_song", song_id: SONG, folder_id: null }), null);
   });
 
-  it("acepta los dos formatos de álbum del backend: F + 16 hexadecimales (nuevo) y 10 hexadecimales (antiguo)", () => {
+  it("acepta los dos formatos de álbum del backend y los ids amplios del Worker (reminiscencia-folder-ids-worker-amplio)", () => {
     assert.equal(validatePayload({ op: "delete_folder", folder_id: "F0123456789abcdef" }), null);
     assert.equal(validatePayload({ op: "edit_song", song_id: SONG, folder_id: "F0123456789abcdef" }), null);
-    for (const bad of ["f0123456789abcdef", "F0123456789ABCDEF", "F0123456789abcde", "G0123456789abcdef"]) {
+    // Playlists auto-creadas por el Worker (PL…, LM…, spotify_playlist_…) también son válidas aquí.
+    for (const ok of ["PLVU-jIOit29A_Sxs78VmE_C_f_v9TqLWJ", "LMabc123xyz_789", "spotify_playlist_abc123"]) {
+      assert.equal(validatePayload({ op: "delete_folder", folder_id: ok }), null, ok);
+      assert.equal(validatePayload({ op: "edit_song", song_id: SONG, folder_id: ok }), null, ok);
+    }
+    // Lo que no cabe en `^[A-Za-z0-9_-]{1,64}$` sigue rechazado.
+    for (const bad of ["", "con espacio", "a:b", "a".repeat(65)]) {
       assert.notEqual(validatePayload({ op: "delete_folder", folder_id: bad }), null, bad);
     }
   });
@@ -335,7 +343,8 @@ describe("buildOrganizeBody", () => {
   });
 
   it("no genera texto para una operación inválida", () => {
-    assert.throws(() => buildOrganizeBody({ op: "delete_folder", folder_id: "bad" }), /identificador/);
+    // El id `bad:id` está fuera del rango amplio que admite el Worker (memoria reminiscencia-folder-ids-worker-amplio).
+    assert.throws(() => buildOrganizeBody({ op: "delete_folder", folder_id: "bad:id" }), /identificador/);
   });
 });
 

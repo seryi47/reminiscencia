@@ -209,7 +209,8 @@ describe('validateOperation (validate_payload del backend)', () => {
     assert.equal(validateOperation({ op: 'create_folder', name: 'Años 20' }), null);
     assert.match(validateOperation({ op: 'create_folder', name: '   ' }), /no puede quedar en blanco/);
     assert.equal(validateOperation({ op: 'rename_folder', folder_id: FOLDER, name: 'Nueva' }), null);
-    assert.match(validateOperation({ op: 'rename_folder', folder_id: 'ABC', name: 'Nueva' }), /identificador del álbum no es válido/);
+    // `A:C` no cabe en el patrón amplio del Worker (reminiscencia-folder-ids-worker-amplio); `ABC` sí sería válido.
+    assert.match(validateOperation({ op: 'rename_folder', folder_id: 'A:C', name: 'Nueva' }), /identificador del álbum no es válido/);
     assert.equal(validateOperation({ op: 'delete_folder', folder_id: FOLDER }), null);
     assert.match(validateOperation({ op: 'delete_folder' }), /Falta el campo folder_id/);
   });
@@ -392,7 +393,8 @@ describe('move_songs (validate_payload del backend)', () => {
       [{ op: 'move_songs', song_ids: [SONG, 'L0011223344556677'], folder_id: NEW_FOLDER }, /identificador de la canción/],
       [{ op: 'move_songs', song_ids: [SONG, 7], folder_id: NEW_FOLDER }, /identificador de la canción/],
       [{ op: 'move_songs', song_ids: SONG, folder_id: NEW_FOLDER }, /deben ser una lista/],
-      [{ op: 'move_songs', song_ids: [SONG], folder_id: 'F12' }, /identificador del álbum/],
+      // Folder id fuera del rango amplio del Worker (reminiscencia-folder-ids-worker-amplio): `F12` sería válido.
+      [{ op: 'move_songs', song_ids: [SONG], folder_id: 'F:12' }, /identificador del álbum/],
       [{ op: 'move_songs', song_ids: [SONG] }, /Falta el campo folder_id/],
       [{ op: 'move_songs', folder_id: NEW_FOLDER }, /Falta el campo song_ids/],
       [{ op: 'move_songs', song_ids: [SONG], folder_id: NEW_FOLDER, title: 'x' }, /no está permitido/],

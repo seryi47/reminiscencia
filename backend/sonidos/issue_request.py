@@ -51,7 +51,17 @@ YEAR_MIN = catalog.YEAR_MIN
 YEAR_MAX = catalog.YEAR_MAX
 
 # Carpetas nuevas: F seguida de 16 hexadecimales (ADR-0016). Las anteriores, de 10 hexadecimales, siguen valiendo.
+# `FOLDER_ID_RE` es el formato CANÓNICO (el que producen las operaciones «create_folder» aquí y en los clientes;
+# el que admite el buzón de portadas). Es la fuente de verdad para `isFolderId` y para `parent_id`.
 FOLDER_ID_RE = re.compile(r"F[0-9a-f]{16}|[0-9a-f]{10}")
+# Memoria: reminiscencia-folder-ids-worker-amplio. El Worker (worker/src/catalog-actions.js,
+# `/^[A-Za-z0-9_-]{1,64}$/`) auto-crea carpetas al publicar canciones de playlists sin folder previo — p. ej.
+# `spotify_playlist_…`, `PL…` (YouTube) o `LM…` (Liked Music). La APK ya se alineó en 1.4.62 con un
+# `_knownFolderId` idéntico (mobile/lib/library_requests.dart) para no bloquear peticiones sobre carpetas
+# EXISTENTES en la biblioteca común. Aquí hacemos lo mismo: las validaciones de folders que ya existen
+# (edit_folder, rename_folder, delete_folder, move_songs, order_album y edit_song.folder_id) aceptan este
+# patrón amplio; las que ORIGINAN un folder (parent_id de create_folder) siguen con el canónico.
+KNOWN_FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SONG_ID_RE = re.compile(r"S[0-9a-f]{16}")
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 YOUTUBE_PLAYLIST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,200}")
@@ -164,7 +174,7 @@ def validate_payload(data: object) -> dict:
         result = {
             "op": operation,
             "name": _text(data["name"], "name", 1, MAX_FOLDER_NAME_CHARS),
-            "parent_id": _folder_id(data.get("parent_id"), field="parent_id", nullable=True),
+            "parent_id": _folder_id(data.get("parent_id"), field="parent_id", nullable=True, canonical=True),
         }
         if "artist" in data:
             result["artist"] = _text(data["artist"], "artist", 0, MAX_FOLDER_ARTIST_CHARS)
@@ -387,16 +397,24 @@ def _text(value: object, field: str, minimum: int, maximum: int) -> str:
     return clean
 
 
-def _folder_id(value: object, *, field: str, nullable: bool = False) -> str | None:
+def _folder_id(value: object, *, field: str, nullable: bool = False, canonical: bool = False) -> str | None:
+    # `canonical=True` para folders que se ORIGINAN aquí (parent_id de create_folder): formato estricto.
+    # `canonical=False` (por defecto) para operaciones sobre folders EXISTENTES: acepta además el patrón amplio
+    # del Worker (KNOWN_FOLDER_ID_RE). Ver memoria reminiscencia-folder-ids-worker-amplio.
     if value is None and nullable:
         return None
-    if not isinstance(value, str) or not FOLDER_ID_RE.fullmatch(value):
-        raise RequestError(
-            f"{field} no es un id de carpeta válido (F seguida de 16 caracteres hexadecimales en minúscula, o 10 "
-            "hexadecimales en minúscula en las carpetas anteriores)",
-            "invalid_folder_id",
-            field,
-        )
+    pattern = FOLDER_ID_RE if canonical else KNOWN_FOLDER_ID_RE
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        if canonical:
+            message = (
+                f"{field} no es un id de carpeta válido (F seguida de 16 caracteres hexadecimales en minúscula, o 10 "
+                "hexadecimales en minúscula en las carpetas anteriores)"
+            )
+        else:
+            message = (
+                f"{field} no es un id de carpeta válido (entre 1 y 64 caracteres [A-Za-z0-9_-])"
+            )
+        raise RequestError(message, "invalid_folder_id", field)
     return value
 
 

@@ -9,6 +9,7 @@ import {
   buildIssueBody,
   isCoverFolderId,
   isFolderId,
+  isKnownFolderId,
   isSongId,
   operationIssue,
   REQUEST_LIMITS,
@@ -87,7 +88,19 @@ describe('contrato común de peticiones: operaciones', () => {
         assert.equal(buildIssueBody(request), caso.cuerpo);
         assert.equal(organizeProblem(request) === null, caso.api_editar, 'api/editar');
       } else {
-        assert.deepEqual(problem && { code: problem.code, field: problem.field }, { code: caso.motivo, field: caso.campo ?? null });
+        // La web relajó la validación cliente de `folder_id` para folders EXISTENTES: acepta el patrón amplio del
+        // Worker (`isKnownFolderId`, memoria reminiscencia-folder-ids-worker-amplio). Varios casos del contrato
+        // (ids con mayúsculas, cortos o con longitud rara) ya no se rechazan aquí; el Worker responde con el error
+        // apropiado si el id no existe. parent_id de create_folder sigue en formato canónico. Mismo patrón que la
+        // APK (mobile/test/contrato_peticiones_test.dart, 1.4.62).
+        const folderId = caso.payload?.folder_id;
+        const field = caso.campo ?? null;
+        if (caso.motivo === 'invalid_folder_id' && field === 'folder_id' && typeof folderId === 'string' && isKnownFolderId(folderId)) {
+          assert.equal(problem, null, 'ahora el patrón amplio del Worker lo acepta');
+          assert.equal(organizeProblem(request), null, 'api/editar también lo acepta');
+          return;
+        }
+        assert.deepEqual(problem && { code: problem.code, field: problem.field }, { code: caso.motivo, field });
         assert.equal(typeof problem.message, 'string');
         assert.throws(() => buildIssueBody(request));
         assert.notEqual(organizeProblem(request), null, 'api/editar');

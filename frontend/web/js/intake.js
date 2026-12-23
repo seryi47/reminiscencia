@@ -49,9 +49,18 @@ export const BLOCKED_HOSTS = Object.freeze([
 export const AUDIO_EXTENSIONS = Object.freeze([".mp3", ".flac", ".ogg", ".opus", ".m4a", ".wav"]);
 
 // Álbum (carpeta del catálogo): «F» + 16 hexadecimales (las nuevas, las únicas que admiten portada) o 10
-// hexadecimales (las antiguas). El backend acepta las dos formas.
+// hexadecimales (las antiguas). El backend acepta las dos formas en «parent_id» de create_folder y en
+// `isFolderId` (sigue siendo lo que dice «este id tiene el formato canónico del catálogo»).
 const FOLDER_ID = /^(?:F[0-9a-f]{16}|[0-9a-f]{10})$/;
 const COVER_FOLDER_ID = /^F[0-9a-f]{16}$/;
+// Memoria reminiscencia-folder-ids-worker-amplio: el Worker (worker/src/catalog-actions.js) auto-crea folders
+// al publicar canciones de playlists sin folder previo con `^[A-Za-z0-9_-]{1,64}$` — p. ej. `PL…` (YouTube),
+// `LM…` (Liked Music) o `spotify_playlist_…`. Para operaciones sobre folders EXISTENTES (edit_folder,
+// rename_folder, delete_folder, move_songs, order_album, edit_song.folder_id) hay que aceptar ese rango amplio,
+// igual que la APK con `_knownFolderId` (mobile/lib/library_requests.dart, alineada en 1.4.62) y el backend con
+// `KNOWN_FOLDER_ID_RE` (backend/sonidos/issue_request.py). Para `parent_id` de create_folder se sigue exigiendo
+// el canónico, que es lo que el cliente ORIGINA.
+const KNOWN_FOLDER_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SONG_ID = /^S[0-9a-f]{16}$/;
 const HTTP_URL = /^https?:\/\//;
 // Igual que IA_IDENTIFIER en sources.py: sin barras, y sin punto ni guion al principio.
@@ -104,6 +113,8 @@ function tagLength(tag) {
 }
 
 export const isFolderId = (value) => typeof value === "string" && FOLDER_ID.test(value);
+/** Formato amplio que admite el Worker para folders ya existentes (playlist YouTube, Spotify, Liked Music, …). */
+export const isKnownFolderId = (value) => typeof value === "string" && KNOWN_FOLDER_ID.test(value);
 /** ¿Admite portada este álbum? Solo los de la forma nueva (F + 16 hexadecimales). */
 export const isCoverFolderId = (value) => typeof value === "string" && COVER_FOLDER_ID.test(value);
 export const isSongId = (value) => typeof value === "string" && SONG_ID.test(value);
@@ -310,11 +321,14 @@ export function normalizeTags(value) {
 const checkFolderName = (value) => checkText(value, { name: "El nombre de la carpeta", max: LIMITS.folderName, required: true });
 
 function checkFolderRef(value) {
+  // Folder EXISTENTE (rename/delete y folder_id de edit_song): patrón amplio del Worker (memoria
+  // reminiscencia-folder-ids-worker-amplio). La existencia la decide el servidor al aplicar la operación.
   if (value === undefined) return "Falta la carpeta.";
-  return isFolderId(value) ? null : "El identificador de la carpeta no es válido.";
+  return isKnownFolderId(value) ? null : "El identificador de la carpeta no es válido.";
 }
 
 function checkParentRef(value) {
+  // parent_id lo ORIGINA el cliente (create_folder): sigue restringido al formato canónico.
   if (value === undefined) return "Falta la carpeta padre (parent_id; null si va en la raíz).";
   return value === null || isFolderId(value) ? null : "La carpeta padre no es válida.";
 }
@@ -345,7 +359,8 @@ function checkEditFields(data) {
       if (problem) return problem;
     }
   }
-  if (data.folder_id !== undefined && data.folder_id !== null && !isFolderId(data.folder_id)) {
+  // folder_id en edit_song apunta a una carpeta YA EXISTENTE: patrón amplio (ver `checkFolderRef`).
+  if (data.folder_id !== undefined && data.folder_id !== null && !isKnownFolderId(data.folder_id)) {
     return "El identificador de la carpeta no es válido.";
   }
   if (data.public !== undefined && typeof data.public !== "boolean") return "El campo «public» debe ser true o false.";
