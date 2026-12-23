@@ -15,7 +15,7 @@
 // Tope defensivo: se recortan a 50000 hashes por canción. El payload de buzón no soporta canciones arbitrariamente
 // grandes y 50k ya corresponde a canciones muy largas (>15 min a ~50 hashes/s).
 
-import { fingerprintSamples, SAMPLE_RATE } from '../../server/recognize-fingerprint.js';
+import { fingerprintSamples, SAMPLE_RATE } from '../recognize-fingerprint.js';
 
 /** Tope duro de hashes por canción. Un Opus muy largo no debe hacer crecer el payload sin medida. */
 export const MAX_HASHES = 50_000;

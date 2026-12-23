@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { fingerprintSamples, pcm16leToFloat32, SAMPLE_RATE } from '../../frontend/web/server/recognize-fingerprint.js';
+import { fingerprintSamples, pcm16leToFloat32, SAMPLE_RATE } from '../../frontend/web/js/recognize-fingerprint.js';
 
 function parseArgs(argv) {
   const args = {

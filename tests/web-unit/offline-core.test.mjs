@@ -529,6 +529,12 @@ describe('cobertura de SHELL_ASSETS', () => {
     '/js/youtube-cache-client.js',
     // Recortador de audio (ADR-0053): WaveSurfer + ffmpeg-wasm, cargado solo al abrir el editor desde el menú contextual.
     '/js/audio-editor.js',
+    // Huella Shazam-style (ADR-0048): la usan views/recognize.js (al pulsar «Reconocer canción») y
+    // cuidador/fingerprint-opus.js (al publicar en el buzón). Ambos entry points son lazy, así que su
+    // dependencia también lo es. 2026-12-23 CRÍTICO: estaba en /server/ pero Workers Static Assets excluye
+    // /server/ (ver .assetsignore), así que daba 404 en producción y rompía el import estático de
+    // fingerprint-opus.js al arranque de app.js. Movido a /js/.
+    '/js/recognize-fingerprint.js',
     // ffmpeg-wasm vendoreado (ADR-0053): solo lo usa /js/audio-editor.js, que ya es lazy. Los módulos se cargan por
     // dynamic import cuando el usuario abre el recortador; no entran en el shell inicial.
     '/js/vendor/ffmpeg/classes.js',

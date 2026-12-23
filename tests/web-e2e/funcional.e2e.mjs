@@ -1290,7 +1290,8 @@ describe("Subir canciones", () => {
       ]);
       assert.equal(await textOf(page, "upload-summary"), "0 de 2 publicadas");
       const estados = await page.evaluate(() => window.__estados.filter((text) => text.startsWith("Tono de prueba.wav")));
-      for (const paso of ["En cola", "Convirtiendo a Opus…", "Guardada en GitHub", "Publicándose…"]) {
+      // ADR-0052 (2026-11-26): el buzón escribe directo a R2 vía el Worker; «Guardada en GitHub» pasó a «Guardada en R2».
+      for (const paso of ["En cola", "Convirtiendo a Opus…", "Guardada en R2", "Publicándose…"]) {
         assert.ok(estados.includes(`Tono de prueba.wav: ${paso}`), `pasa por «${paso}»: ${estados.join(" | ")}`);
       }
       assert.ok(estados.some((text) => /^Tono de prueba\.wav: Subiendo… \d+\u00a0%$/.test(text)), `pasa por «Subiendo… N %»: ${estados.join(" | ")}`);

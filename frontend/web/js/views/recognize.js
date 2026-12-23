@@ -1,7 +1,7 @@
 // Hoja «Reconocer canción» en la web (ADR-0048). Mismo flujo que la app: micrófono → huella local → consulta a D1 →
 // si no hay match, Whisper + letras. Sin dependencias externas: usa getUserMedia + AudioContext.
 
-import { fingerprintSamples, SAMPLE_RATE } from '../../server/recognize-fingerprint.js';
+import { fingerprintSamples, SAMPLE_RATE } from '../recognize-fingerprint.js';
 import { el, openDialog } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
 

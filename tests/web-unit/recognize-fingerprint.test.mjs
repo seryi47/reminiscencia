@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   fingerprintSamples, pcm16leToFloat32, SAMPLE_RATE, WINDOW_SIZE, HOP_SIZE,
-} from '../../frontend/web/server/recognize-fingerprint.js';
+} from '../../frontend/web/js/recognize-fingerprint.js';
 
 /** Genera un tono senoidal mono de [durationS] segundos a [freq] Hz, a [SAMPLE_RATE]. */
 function tone(freq, durationS, amplitude = 0.5) {
