@@ -55,20 +55,33 @@ double? _duration(double? value) =>
 
 /// ¿Esta pista ya está en la biblioteca? Simétrica. Misma lógica que isSameLibraryTrack de la web.
 /// - mismo videoId YT (si ambos lo tienen) → misma canción, sin más (ADR-0046 ampliado, 2026-12-23);
-/// - mismo artista exacto → misma grabación aunque la duración difiera (radio edit);
-/// - solape parcial (uno es «feat» del otro) → solo si la duración cuadra (±tolerancia);
-/// - artistas distintos → no; falta algún artista → decide la duración o, sin ella, basta el título.
+/// - mismo título normalizado → luego artistas: mismo artista exacto → misma grabación aunque la duración difiera
+///   (radio edit); solape parcial (uno es «feat» del otro) → solo si la duración cuadra (±tolerancia); artistas
+///   distintos → no; falta algún artista → decide la duración o, sin ella, basta el título;
+/// - cross ADR-0032 (2026-12-23): el título de un lado es «Artista - Título» del otro («Adele - Skyfall» de YouTube
+///   vs «Skyfall» + artist «Adele» del catálogo). Antes el matcher fallaba y la playlist de 304 vídeos daba
+///   «todas nuevas» aunque ~190 ya estuvieran. Si cruzó por aquí, el artista ya está incrustado en el título cruzado,
+///   así que basta con que la duración (si se conoce en ambos) encaje; sin duración, confía en el cross.
 bool isSameLibraryTrack(DuplicateCandidate a, DuplicateCandidate b) {
   // Dedup «duro» por videoId YT: si ambos lo tienen y coinciden, es LA MISMA — se salta la regla tolerante.
   if (a.youtubeId.isNotEmpty && a.youtubeId == b.youtubeId) return true;
   final keyA = libraryTitleKey(a.title);
   final keyB = libraryTitleKey(b.title);
-  if (keyA.isEmpty || keyA != keyB) return false;
-  final ta = _artistTokens(a.artist);
-  final tb = _artistTokens(b.artist);
+  if (keyA.isEmpty) return false;
+  final bool sameTitle = keyA == keyB;
+  final String keyBExp = b.artist.isNotEmpty ? libraryTitleKey('${b.artist} ${b.title}') : '';
+  final String keyAExp = a.artist.isNotEmpty ? libraryTitleKey('${a.artist} ${a.title}') : '';
+  final bool crossA = keyBExp.isNotEmpty && keyA == keyBExp;
+  final bool crossB = keyAExp.isNotEmpty && keyB == keyAExp;
+  if (!sameTitle && !crossA && !crossB) return false;
   final da = _duration(a.durationS);
   final db = _duration(b.durationS);
   final bool? durationOk = da != null && db != null ? (da - db).abs() <= kLibraryMatchToleranceS : null;
+  if (!sameTitle && (crossA || crossB)) {
+    return durationOk ?? true;
+  }
+  final ta = _artistTokens(a.artist);
+  final tb = _artistTokens(b.artist);
   if (ta.isNotEmpty && tb.isNotEmpty) {
     if (_sameArtistSet(ta, tb)) return true;
     if (!(_isSubset(ta, tb) || _isSubset(tb, ta))) return false;

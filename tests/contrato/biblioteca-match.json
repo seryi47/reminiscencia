@@ -102,6 +102,30 @@
       "a": { "title": "Yellow", "artist": "Coldplay", "duration_s": 269 },
       "b": { "title": "Clocks", "artist": "Coldplay", "duration_s": 269 },
       "esperado": false
+    },
+    {
+      "nota": "cross ADR-0032 (2026-12-23): YouTube trae «Artista - Título (Official Video)», catálogo sólo «Título»+artist — misma canción",
+      "a": { "title": "Adele - Skyfall (Official Lyric Video)", "artist": "Adele" },
+      "b": { "title": "Skyfall", "artist": "Adele" },
+      "esperado": true
+    },
+    {
+      "nota": "cross ADR-0032 con artista distinto: «Adele - Skyfall» vs catálogo «Skyfall»+artist «Otro Cover» — NO es la misma (evita falso positivo)",
+      "a": { "title": "Adele - Skyfall", "artist": "Adele" },
+      "b": { "title": "Skyfall", "artist": "Otro Cover" },
+      "esperado": false
+    },
+    {
+      "nota": "cross ADR-0032: «SIAMÉS \"The Wolf\" [Official Animated Music Video]» vs catálogo «The Wolf»+SIAMÉS",
+      "a": { "title": "SIAMÉS \"The Wolf\" [Official Animated Music Video]", "artist": "SIAMES" },
+      "b": { "title": "The Wolf", "artist": "SIAMÉS" },
+      "esperado": true
+    },
+    {
+      "nota": "cross ADR-0032: «La Raíz - Entre Poetas y Presos» vs catálogo «Entre Poetas y Presos»+La Raíz",
+      "a": { "title": "La Raíz - Entre Poetas y Presos", "artist": "La Raíz Oficial" },
+      "b": { "title": "Entre Poetas y Presos", "artist": "La Raíz" },
+      "esperado": true
     }
   ]
 }

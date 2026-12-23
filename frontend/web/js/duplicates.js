@@ -28,6 +28,11 @@ export { FOLD_FROM, FOLD_TO };
 export const DUPLICATE_TAGS = Object.freeze([
   'official video',
   'official music video',
+  'official animated music video',
+  'official animated video',
+  'animated music video',
+  'official mv',
+  'mv',
   'official audio',
   'official lyric video',
   'official visualizer',

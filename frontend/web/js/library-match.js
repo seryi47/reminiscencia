@@ -71,12 +71,25 @@ export function isSameLibraryTrack(a, b) {
   if (ida && ida === idb) return true;
   const keyA = libraryTitleKey(a?.title);
   const keyB = libraryTitleKey(b?.title);
-  if (keyA === '' || keyA !== keyB) return false;
-  const ta = artistTokens(a?.artist);
-  const tb = artistTokens(b?.artist);
+  if (keyA === '') return false;
+  const sameTitle = keyA === keyB;
+  // Cross ADR-0032 (2026-12-23): el título de un lado es «Artista - Título» del otro («Adele - Skyfall» de YouTube
+  // vs «Skyfall»+artist «Adele» del catálogo). Si cruzó aquí, el artista ya va incrustado y basta con la duración
+  // (si se conoce en ambos lados). Sin este cross, una playlist YouTube de 304 vídeos daba «todas nuevas» aunque
+  // ~190 ya estuvieran en la biblioteca.
+  const keyBExp = (b?.artist ?? '').length > 0 ? libraryTitleKey(`${b.artist} ${b?.title}`) : '';
+  const keyAExp = (a?.artist ?? '').length > 0 ? libraryTitleKey(`${a.artist} ${a?.title}`) : '';
+  const crossA = keyBExp !== '' && keyA === keyBExp;
+  const crossB = keyAExp !== '' && keyB === keyAExp;
+  if (!sameTitle && !crossA && !crossB) return false;
   const da = durationOf(a?.durationS);
   const db = durationOf(b?.durationS);
   const durationOk = da !== null && db !== null ? Math.abs(da - db) <= LIBRARY_MATCH_TOLERANCE_S : null;
+  if (!sameTitle && (crossA || crossB)) {
+    return durationOk ?? true;
+  }
+  const ta = artistTokens(a?.artist);
+  const tb = artistTokens(b?.artist);
   if (ta.length > 0 && tb.length > 0) {
     if (sameArtistSet(ta, tb)) return true;
     if (!(isSubset(ta, tb) || isSubset(tb, ta))) return false;

@@ -33,6 +33,11 @@ const String kFoldTo = 'aaaaaaaeeeeeiiiiiooooooouuuuuncyy';
 const List<String> kDuplicateTags = [
   'official video',
   'official music video',
+  'official animated music video',
+  'official animated video',
+  'animated music video',
+  'official mv',
+  'mv',
   'official audio',
   'official lyric video',
   'official visualizer',
