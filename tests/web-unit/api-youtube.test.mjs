@@ -382,7 +382,9 @@ describe('API del importador de YouTube', () => {
     });
     assert.deepEqual(await invalidQueueMetrics.json(), { status: 'queued', queueLength: 50 });
 
-    const wav = new Uint8Array(48);
+    // WAV mínimo usable (≥ 64 KB; fix 2026-12-23 contra WAVs truncados del pool). Header RIFF/WAVE legítimo.
+    const wavSize = 64 * 1024 + 128;
+    const wav = new Uint8Array(wavSize);
     wav.set(new TextEncoder().encode('RIFF'), 0);
     wav.set(new TextEncoder().encode('WAVE'), 8);
     const urls = [];
@@ -390,13 +392,26 @@ describe('API del importador de YouTube', () => {
       fetchImpl: async (url) => {
         urls.push(url);
         if (String(url).includes('/api/status')) return new Response(JSON.stringify({ status: 'completed' }), { status: 200 });
-        return new Response(wav, { status: 200, headers: { 'content-type': 'audio/wav', 'content-length': '48' } });
+        return new Response(wav, { status: 200, headers: { 'content-type': 'audio/wav', 'content-length': String(wavSize) } });
       },
     });
     assert.equal(download.status, 200);
     assert.equal(download.headers.get('content-type'), 'audio/wav');
-    assert.equal((await download.arrayBuffer()).byteLength, 48);
+    assert.equal((await download.arrayBuffer()).byteLength, wavSize);
     assert.ok(urls.some((url) => String(url).startsWith('https://api.yttowav.org/api/download/')));
     assert.ok(!urls.some((url) => String(url).includes('attacker.test')));
+  });
+
+  test('rechaza WAV declarado por debajo del mínimo usable (fix 2026-12-23): 48 B → 502', async () => {
+    const wav = new Uint8Array(48);
+    wav.set(new TextEncoder().encode('RIFF'), 0);
+    wav.set(new TextEncoder().encode('WAVE'), 8);
+    const download = await handleDownload(new Request('https://reminiscencia.test/api/youtube/download?jobId=job_x'), {
+      fetchImpl: async (url) => {
+        if (String(url).includes('/api/status')) return new Response(JSON.stringify({ status: 'completed' }), { status: 200 });
+        return new Response(wav, { status: 200, headers: { 'content-type': 'audio/wav', 'content-length': '48' } });
+      },
+    });
+    assert.equal(download.status, 502);
   });
 });

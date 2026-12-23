@@ -552,9 +552,10 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Netlify con fallback propio
     status: init.status ?? 200,
     headers: { 'Content-Type': 'application/json', [YOUTUBE_MARK_HEADER]: '1', ...(init.headers ?? {}) },
   });
-  /** 48 bytes con cabecera RIFF/WAVE, lo mínimo que acepta la descarga nativa. */
+  /** WAV mínimo usable (≥ 64 KB; fix 2026-12-23 contra WAVs truncados del pool). Header RIFF/WAVE real. */
+  const FAKE_WAV_SIZE = 64 * 1024 + 128;
   const fakeWav = () => {
-    const wav = new Uint8Array(48);
+    const wav = new Uint8Array(FAKE_WAV_SIZE);
     wav.set(new TextEncoder().encode('RIFF'), 0);
     wav.set(new TextEncoder().encode('WAVE'), 8);
     return wav;
@@ -636,13 +637,13 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Netlify con fallback propio
       fetchImpl: async (url) => {
         downloadUrls.push(String(url));
         if (String(url).includes('/api/status')) return new Response(JSON.stringify({ status: 'completed' }), { status: 200 });
-        return new Response(fakeWav(), { status: 200, headers: { 'content-type': 'audio/wav', 'content-length': '48' } });
+        return new Response(fakeWav(), { status: 200, headers: { 'content-type': 'audio/wav', 'content-length': String(FAKE_WAV_SIZE) } });
       },
     });
     assert.equal(download.status, 200);
     assert.equal(download.headers.get('content-type'), 'audio/wav');
     assert.equal(download.headers.get(YOUTUBE_MARK_HEADER), '1');
-    assert.equal((await download.arrayBuffer()).byteLength, 48);
+    assert.equal((await download.arrayBuffer()).byteLength, FAKE_WAV_SIZE);
     assert.ok(downloadUrls.some((url) => url.startsWith('https://api.yttowav.org/api/download/')));
   });
 

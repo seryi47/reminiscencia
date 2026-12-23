@@ -76,14 +76,28 @@ export const CONVERT_UPSTREAM_ALERT_STREAK = 3;
  *  Si env.NTFY_TOPIC está puesta, además lanza una notificación push vía https://ntfy.sh/<topic>
  *  (free, sin registro; user debe suscribirse al mismo topic desde la app ntfy en móvil).
  *  Pensado para el cron horario del Worker. Devuelve el snapshot actualizado. */
-export async function checkConvertPoolHealth({ upstreams, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = 5_000, ntfyTopic = '' } = {}) {
+export async function checkConvertPoolHealth({ upstreams, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = 10_000, ntfyTopic = '' } = {}) {
+  // Health check REAL (ADR-0054 ampliado 2026-12-23): un POST a /api/convert con una URL fija y comprobar que devuelve JSON
+  // con `jobId`. Antes solo mirábamos GET `/` → cualquier upstream con una página marketing devolvía 200 aunque el endpoint
+  // de conversión estuviera caído (yttowav.org devuelve 403 en /api/convert pero 200 en /, con lo que el pool lo marcaba up).
+  // No descargamos el WAV: un `jobId` en segundos ya demuestra que el worker arranca; el ciclo completo lo validan los
+  // descargas reales con MIN_USABLE_WAV_BYTES en youtube-download.js.
+  const PROBE_URL = 'https://www.youtube.com/watch?v=jNQXAC9IVRw'; // "Me at the zoo", 19 s, público y permanente.
   for (const url of upstreams) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let ok = false;
     try {
-      const response = await fetchImpl(`${url.replace(/\/+$/, '')}/`, { signal: controller.signal });
-      ok = response.ok;
+      const response = await fetchImpl(`${url.replace(/\/+$/, '')}/api/convert`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: PROBE_URL }),
+        signal: controller.signal,
+      });
+      if (response.ok) {
+        const body = await response.json().catch(() => null);
+        ok = typeof body?.jobId === 'string' && body.jobId.length > 0;
+      }
     } catch (_) {
       ok = false;
     } finally {

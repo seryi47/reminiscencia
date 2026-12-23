@@ -10,6 +10,12 @@ import {
 
 const MAX_WAV_BYTES = 256 * 1024 * 1024;
 
+// Mínimo razonable de un WAV convertido: ~1.5 s a 22050 Hz mono 16-bit (~66 KB). Por debajo, el upstream devolvió basura
+// (yt-dlp cortó, yttowav escupió un HTML de 403 renombrado como .wav, Render dormido envió stream vacío, etc.). 2026-12-23:
+// antes solo rechazábamos `declared <= 44` (header RIFF solo), que dejaba pasar WAVs de 3-34 s inservibles que luego el
+// frontend tiraba con "La descarga salió demasiado corta". Ahora el Worker marca 502 antes de enviarlos.
+const MIN_USABLE_WAV_BYTES = 64 * 1024;
+
 async function readPrefix(body, length) {
   if (!body) return new Uint8Array();
   const reader = body.getReader();
@@ -86,7 +92,9 @@ export async function handleDownload(request, { fetchImpl = globalThis.fetch, en
     const upstream = await fetchWithTimeout(fetchImpl, downloadUrl.href, { headers: upstreamHeaders() }, 180_000);
     if (!upstream.ok || !upstream.body) throw new YoutubeApiError(502, 'No se pudo descargar el WAV convertido.');
     const declared = Number(upstream.headers.get('content-length'));
-    if (Number.isFinite(declared) && (declared <= 44 || declared > MAX_WAV_BYTES)) throw new YoutubeApiError(502, 'El WAV descargado no tiene un tamaño válido.');
+    if (Number.isFinite(declared) && (declared < MIN_USABLE_WAV_BYTES || declared > MAX_WAV_BYTES)) {
+      throw new YoutubeApiError(502, 'El WAV descargado no tiene un tamaño válido.');
+    }
     const [probe, stream] = upstream.body.tee();
     const prefix = await readPrefix(probe, 12);
     if (!validWavPrefix(prefix)) throw new YoutubeApiError(502, 'El conversor no devolvió un WAV válido.');

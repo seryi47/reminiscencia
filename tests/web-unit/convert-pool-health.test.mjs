@@ -27,18 +27,19 @@ describe('pool de conversores: salud y alertas', () => {
     }
   });
 
-  it('checkConvertPoolHealth: 200 OK mantiene up; streak limpia tras cada éxito', async () => {
+  it('checkConvertPoolHealth: POST /api/convert con jobId válido mantiene up; streak limpia tras cada éxito', async () => {
     const calls = [];
-    const fetchImpl = async (url) => {
-      calls.push(url);
-      return new Response('', { status: 200 });
+    const fetchImpl = async (url, init = {}) => {
+      calls.push({ url, method: init.method });
+      return new Response(JSON.stringify({ jobId: 'abc123' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
     const snapshot = await checkConvertPoolHealth({
       upstreams: ['https://a.test', 'https://b.test'],
       fetchImpl,
     });
     assert.equal(calls.length, 2);
-    assert.ok(calls[0].endsWith('/'));
+    assert.ok(calls[0].url.endsWith('/api/convert'));
+    assert.equal(calls[0].method, 'POST');
     assert.ok(snapshot.every((entry) => entry.up));
     assert.equal(converterFailureStreak('https://a.test'), 0);
   });
@@ -65,11 +66,11 @@ describe('pool de conversores: salud y alertas', () => {
     }
   });
 
-  it('checkConvertPoolHealth: tras fallos sucesivos, un 200 resetea la racha y limpia caído', async () => {
+  it('checkConvertPoolHealth: tras fallos sucesivos, un 200 con jobId resetea la racha y limpia caído', async () => {
     let fail = true;
     const fetchImpl = async () => (fail
       ? new Response('', { status: 500 })
-      : new Response('', { status: 200 }));
+      : new Response(JSON.stringify({ jobId: 'ok' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     await checkConvertPoolHealth({ upstreams: ['https://a.test'], fetchImpl });
     await checkConvertPoolHealth({ upstreams: ['https://a.test'], fetchImpl });
     assert.equal(converterFailureStreak('https://a.test'), 2);
