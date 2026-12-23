@@ -16,6 +16,11 @@ import 'library_match.dart';
 import 'song.dart';
 import 'youtube_importer.dart';
 
+/// Hosts legítimos que sirven el formato `youtu.be/<id>`. Igualdad estricta: `endsWith('youtu.be')` aceptaría
+/// `evil-youtu.be/aaa` y permitiría colisionar con un videoId del catálogo, haciendo que el dedup «duro»
+/// marque como «ya la tienes» una pista ajena (fix auditoría 2026-12-23).
+const Set<String> _kYoutuBeHosts = {'youtu.be', 'www.youtu.be', 'm.youtu.be'};
+
 /// Extrae el id del vídeo de YouTube de una URL típica (`https://www.youtube.com/watch?v=...` o
 /// `https://youtu.be/...`), para dedup «duro» por videoId (ADR-0026 ampliado, 2026-12-23). Vacío si no se puede.
 String youtubeVideoIdFromUrl(String url) {
@@ -23,7 +28,7 @@ String youtubeVideoIdFromUrl(String url) {
   if (uri == null) return '';
   final v = uri.queryParameters['v'];
   if (v != null && v.isNotEmpty) return v;
-  if (uri.host.endsWith('youtu.be') && uri.pathSegments.isNotEmpty) {
+  if (_kYoutuBeHosts.contains(uri.host.toLowerCase()) && uri.pathSegments.isNotEmpty) {
     return uri.pathSegments.first;
   }
   return '';

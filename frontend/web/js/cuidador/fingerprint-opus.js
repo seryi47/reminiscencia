@@ -110,15 +110,17 @@ export async function computeFingerprintForOpus(bytes, {
     const pairs = fingerprint(samples);
     if (!Array.isArray(pairs) || pairs.length === 0) return null;
     const limit = Math.min(pairs.length, Math.max(1, maxHashes | 0));
-    const hashes = new Array(limit);
-    const offsets = new Array(limit);
+    const hashes = [];
+    const offsets = [];
+    // Los Workers esperan enteros válidos. Un par con hash/offset no numérico se descarta sin tirar toda la huella
+    // (fix auditoría 2026-12-23: antes un solo NaN entre miles anulaba el filtro entero para esa canción).
     for (let i = 0; i < limit; i += 1) {
       const p = pairs[i];
-      // Los Workers esperan enteros válidos. Un par con hash/offset no numérico se descarta silenciosamente.
-      if (!p || !Number.isFinite(p.hash) || !Number.isFinite(p.offset)) return null;
-      hashes[i] = p.hash >>> 0;
-      offsets[i] = p.offset | 0;
+      if (!p || !Number.isFinite(p.hash) || !Number.isFinite(p.offset)) continue;
+      hashes.push(p.hash >>> 0);
+      offsets.push(p.offset | 0);
     }
+    if (hashes.length === 0) return null;
     return { hashes, offsets };
   } catch (error) {
     logger?.warn?.('Reminiscencia: no se pudo calcular la huella del Opus; se publica sin ella.', error);

@@ -77,8 +77,15 @@ void main() {
     test('youtubeVideoIdFromUrl: parsea ?v= y youtu.be, vacío en malformadas', () {
       expect(youtubeVideoIdFromUrl('https://www.youtube.com/watch?v=abc123'), 'abc123');
       expect(youtubeVideoIdFromUrl('https://youtu.be/xyz-789'), 'xyz-789');
+      expect(youtubeVideoIdFromUrl('https://m.youtu.be/mobile-id'), 'mobile-id');
       expect(youtubeVideoIdFromUrl('https://example.com/nope'), '');
       expect(youtubeVideoIdFromUrl(''), '');
+    });
+
+    test('youtubeVideoIdFromUrl: NO acepta hosts con sufijo youtu.be (anti-spoof, fix auditoría)', () {
+      expect(youtubeVideoIdFromUrl('https://evil-youtu.be/abc123'), '');
+      expect(youtubeVideoIdFromUrl('https://youtu.be.ejemplo.com/aaa'), '');
+      expect(youtubeVideoIdFromUrl('https://notyoutu.be/xxx'), '');
     });
 
     test('youtubePlaylistIdFromUrl: extrae `list=`, vacío si no lo hay o no cuadra el formato', () {

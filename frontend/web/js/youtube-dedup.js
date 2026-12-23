@@ -30,13 +30,18 @@ export function youtubePlaylistIdFromUrl(url) {
  * Extrae el id del vídeo YT de una URL (`?v=…` o `youtu.be/…`), para dedup «duro» por videoId (ADR-0026 ampliado,
  * 2026-12-23). Cadena vacía si no se puede. Espejo de `youtubeVideoIdFromUrl` en mobile/lib/youtube_dedup.dart.
  */
+// Hosts legítimos que sirven el formato `youtu.be/<id>`. Igualdad estricta: `endsWith('youtu.be')` aceptaría
+// `evil-youtu.be/aaa` y permitiría colisionar con un videoId del catálogo, haciendo que el dedup «duro»
+// marque como «ya la tienes» una pista ajena (fix auditoría 2026-12-23).
+const YOUTU_BE_HOSTS = new Set(['youtu.be', 'www.youtu.be', 'm.youtu.be']);
+
 export function youtubeVideoIdFromUrl(url) {
   if (typeof url !== 'string' || !url) return '';
   try {
     const uri = new URL(url);
     const v = uri.searchParams.get('v');
     if (v) return v;
-    if (uri.hostname.endsWith('youtu.be')) {
+    if (YOUTU_BE_HOSTS.has(uri.hostname.toLowerCase())) {
       const first = uri.pathname.split('/').filter(Boolean)[0];
       if (first) return first;
     }

@@ -95,7 +95,10 @@ Map<String, Object?>? fingerprintToPayload(List<FingerprintHash> hashes) {
 Float32List wavMonoS16leToFloat32(Uint8List bytes) {
   var dataStart = 44;
   var dataEnd = bytes.length;
-  for (var i = 12; i + 8 < bytes.length - 4; i++) {
+  // Fix auditoría 2026-12-23: el cap antiguo (`i + 8 < bytes.length - 4`) exigía 12 bytes libres; si el chunk
+  // `data` empezaba cerca del final del fichero (WAV corto o truncado) no se encontraba y caíamos al offset
+  // literal 44 con basura. Basta con 8 bytes para leer el tag + size.
+  for (var i = 12; i + 8 <= bytes.length; i++) {
     if (bytes[i] == 0x64 &&
         bytes[i + 1] == 0x61 &&
         bytes[i + 2] == 0x74 &&

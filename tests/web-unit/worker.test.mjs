@@ -1181,6 +1181,36 @@ describe('catálogo en R2 (ADR-0052)', () => {
     assert.equal(catalog.songs.length, 3);
   });
 
+  test('buzon.publish con fingerprint REALISTA (10k hashes) dispara el 409 (regresión share)', async () => {
+    // Regresión del fix auditoría 2026-12-23: antes `share` se dividía por hashes totales (10k) en vez de por los
+    // consultados a D1 (stride cap ~2000), así share≈0.1 < 0.15 y matched:false siempre. Ahora share se mide
+    // sobre los consultados (todos los 2000 votan en el mismo delta), así que share=1 y 409.
+    const seededId = 'S0000000000000010';
+    // Generamos 10 000 hashes únicos consecutivos; stride=ceil(10000/2000)=5 → se consultan 2000.
+    const totalHashes = 10_000;
+    const hashes = Array.from({ length: totalHashes }, (_, i) => 100_000 + i);
+    // La D1 solo conoce los que vamos a consultar (los de índice 0,5,10,...): el resto no retorna fila.
+    const dbKnownHashes = hashes.filter((_, i) => i % 5 === 0);
+    const db = makeFingerprintDb({ songId: seededId, hashes: dbKnownHashes });
+    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    seed(publicBucket, seededCatalog());
+    const response = await call('/api/buzon/publish', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },
+      body: JSON.stringify({
+        songs: [{
+          title: 'Canción larga, misma grabación',
+          artist: 'Alguien',
+          duration_s: 360, size_bytes: 8192, sha256: 'sha_largo_distinto', codec: 'opus',
+          fingerprint: { hashes, offsets: hashes.map(() => 0) },
+        }],
+        if_match: 7,
+      }),
+    });
+    assert.equal(response.status, 409, 'un fingerprint realista también debe dispararse');
+    const catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
+    assert.equal(catalog.songs.length, 2, 'no se añadió la duplicada');
+  });
+
   test('buzon.publish con fingerprint DÉBIL (pocos votos) no bloquea: publica normal', async () => {
     // Solo 30 hashes alineados → <200 votos → no supera minVotes estricto.
     const hashes = Array.from({ length: 30 }, (_, i) => 500 + i);

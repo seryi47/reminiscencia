@@ -46,6 +46,21 @@ function cloneCatalog(catalog) {
   };
 }
 
+/** Regex AMPLIO para folder_id que viene del cliente como «playlist YouTube» (any prefix, 10-64 chars de
+ * `[A-Za-z0-9_-]`). Lo usa `addBuzonSongs` para registrar en `imported_playlists` CUALQUIER playlist que
+ * el cliente propague (web y APK ya aceptan ese rango), no sólo las de prefijo oficial. Así playlists tipo
+ * `LM…` (Liked Music) o ids legacy no se pierden en la memoria entre importaciones (fix auditoría 2026-12-23).
+ * El autocreado de `youtube_playlist_id` en la carpeta sigue limitado a prefijos conocidos (es señal
+ * informativa sobre la procedencia, no funcional).
+ */
+const YOUTUBE_PLAYLIST_FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,64}$/;
+/** Detecta como YT playlist CUALQUIER folder_id dentro del rango aceptado. Devuelve false para los F+16hex
+ * de folders creados a mano (longitud 17, empieza por F pero tiene mezcla hex válida → también la cubre el
+ * regex; se descartan por ir con prefijo F y por que su creación nunca sucede desde flujo de YouTube). */
+export function looksLikeYoutubePlaylistFolderId(id) {
+  return typeof id === 'string' && YOUTUBE_PLAYLIST_FOLDER_ID_RE.test(id) && !/^F[0-9a-f]{16}$/.test(id);
+}
+
 /** Regex para IDs de playlist de YouTube: YouTube usa prefijos PL/OL/RD/UU/FL. Mismo set que el folder_id
  *  autodetectado en addBuzonSongs (2026-12-14). */
 const YOUTUBE_PLAYLIST_ID_RE = /^(PL|OL|RD|UU|FL)[A-Za-z0-9_-]{1,62}$/;
@@ -454,7 +469,9 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
   for (const addedRow of added) {
     const song = byId.get(addedRow.id);
     const fid = song?.folder_id;
-    if (isYoutubePlaylistId(fid)) byPlaylist.set(fid, (byPlaylist.get(fid) ?? 0) + 1);
+    // Fix auditoría 2026-12-23: usamos el regex amplio para que CUALQUIER playlist YT que el cliente propague
+    // quede registrada. `isYoutubePlaylistId` (prefijo PL/OL/RD/UU/FL) no cubría LM/WL ni ids legacy.
+    if (looksLikeYoutubePlaylistFolderId(fid)) byPlaylist.set(fid, (byPlaylist.get(fid) ?? 0) + 1);
   }
   if (byPlaylist.size > 0) {
     if (!Array.isArray(next.imported_playlists)) next.imported_playlists = [];

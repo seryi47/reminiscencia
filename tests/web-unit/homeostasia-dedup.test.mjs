@@ -60,8 +60,17 @@ describe('filterYoutubePlaylist (ADR-0019 + ADR-0046)', () => {
   test('youtubeVideoIdFromUrl: parsea ?v= y youtu.be, vacío en malformadas', () => {
     assert.equal(youtubeVideoIdFromUrl('https://www.youtube.com/watch?v=abc123'), 'abc123');
     assert.equal(youtubeVideoIdFromUrl('https://youtu.be/xyz-789'), 'xyz-789');
+    assert.equal(youtubeVideoIdFromUrl('https://m.youtu.be/mobile-id'), 'mobile-id');
     assert.equal(youtubeVideoIdFromUrl('https://example.com/nope'), '');
     assert.equal(youtubeVideoIdFromUrl(''), '');
+  });
+
+  test('youtubeVideoIdFromUrl: NO acepta hosts con sufijo youtu.be (anti-spoof, fix auditoría)', () => {
+    // Antes `endsWith('youtu.be')` permitía `evil-youtu.be/aaa` → colisión con videoId del catálogo → falso
+    // positivo en el dedup «duro» que marcaba como «ya la tienes» pistas ajenas.
+    assert.equal(youtubeVideoIdFromUrl('https://evil-youtu.be/abc123'), '');
+    assert.equal(youtubeVideoIdFromUrl('https://youtu.be.ejemplo.com/aaa'), '');
+    assert.equal(youtubeVideoIdFromUrl('https://notyoutu.be/xxx'), '');
   });
 
   test('youtubePlaylistIdFromUrl: extrae el param list=, vacío si falta o no cuadra el formato', () => {

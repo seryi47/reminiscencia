@@ -50,14 +50,20 @@ export async function findSongByFingerprint({
     return { matched: false, reason: 'invalid_input' };
   }
   // Muestreo uniforme con dedup: cubrir toda la canción sin disparar subrequests.
+  // 2026-12-23 fix auditoría: ANTES solo se muestreaban los hashes para la consulta D1 pero a `matchFingerprint`
+  // iba el array COMPLETO, así que `share = votos/query.hashes.length` nunca superaba `minShare=0.15` con una
+  // canción real (stride≥8 → votos ≤ 2000, share ≤ 0.04) y el filtro era inerte. Ahora el histograma se mide
+  // SOLO contra los hashes consultados (los mismos que pueden votar), así el share es realista.
   const stride = Math.max(1, Math.ceil(hashes.length / maxUniqueHashes));
   const seenHash = new Set();
   const uniqueHashes = [];
+  const uniqueOffsets = [];
   for (let i = 0; i < hashes.length; i += stride) {
     const h = hashes[i];
     if (!Number.isInteger(h) || seenHash.has(h)) continue;
     seenHash.add(h);
     uniqueHashes.push(h);
+    uniqueOffsets.push(offsets[i]);
     if (uniqueHashes.length >= maxUniqueHashes) break;
   }
   const indexForMatch = new Map();
@@ -80,7 +86,9 @@ export async function findSongByFingerprint({
   } catch (error) {
     return { matched: false, reason: 'db_query_failed', detail: String(error?.message ?? error) };
   }
-  const result = matchFingerprint({ hashes, offsets }, indexForMatch, {
+  // `matchFingerprint` recibe los MISMOS hashes/offsets que preguntamos a D1: así share y confianza son
+  // comparables con los umbrales. Pasar el array completo falseaba a la baja el share y el filtro no activaba.
+  const result = matchFingerprint({ hashes: uniqueHashes, offsets: uniqueOffsets }, indexForMatch, {
     minVotes: thresholds.minVotes ?? BUZON_FINGERPRINT_THRESHOLDS.minVotes,
     minRatio: thresholds.minRatio ?? BUZON_FINGERPRINT_THRESHOLDS.minRatio,
     minShare: thresholds.minShare ?? BUZON_FINGERPRINT_THRESHOLDS.minShare,
@@ -95,7 +103,8 @@ export async function findSongByFingerprint({
     songId: result.songId,
     votes: result.votes,
     ratio: result.ratio ?? null,
-    share: result.votes / hashes.length,
+    share: uniqueHashes.length ? result.votes / uniqueHashes.length : 0,
     confidence: result.confidence,
+    queriedHashes: uniqueHashes.length,
   };
 }
