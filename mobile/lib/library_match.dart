@@ -54,10 +54,13 @@ double? _duration(double? value) =>
     value != null && value.isFinite && value > 0 ? value : null;
 
 /// ¿Esta pista ya está en la biblioteca? Simétrica. Misma lógica que isSameLibraryTrack de la web.
+/// - mismo videoId YT (si ambos lo tienen) → misma canción, sin más (ADR-0046 ampliado, 2026-12-23);
 /// - mismo artista exacto → misma grabación aunque la duración difiera (radio edit);
 /// - solape parcial (uno es «feat» del otro) → solo si la duración cuadra (±tolerancia);
 /// - artistas distintos → no; falta algún artista → decide la duración o, sin ella, basta el título.
 bool isSameLibraryTrack(DuplicateCandidate a, DuplicateCandidate b) {
+  // Dedup «duro» por videoId YT: si ambos lo tienen y coinciden, es LA MISMA — se salta la regla tolerante.
+  if (a.youtubeId.isNotEmpty && a.youtubeId == b.youtubeId) return true;
   final keyA = libraryTitleKey(a.title);
   final keyB = libraryTitleKey(b.title);
   if (keyA.isEmpty || keyA != keyB) return false;

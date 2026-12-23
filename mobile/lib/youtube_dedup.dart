@@ -16,6 +16,19 @@ import 'library_match.dart';
 import 'song.dart';
 import 'youtube_importer.dart';
 
+/// Extrae el id del vídeo de YouTube de una URL típica (`https://www.youtube.com/watch?v=...` o
+/// `https://youtu.be/...`), para dedup «duro» por videoId (ADR-0026 ampliado, 2026-12-23). Vacío si no se puede.
+String youtubeVideoIdFromUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return '';
+  final v = uri.queryParameters['v'];
+  if (v != null && v.isNotEmpty) return v;
+  if (uri.host.endsWith('youtu.be') && uri.pathSegments.isNotEmpty) {
+    return uri.pathSegments.first;
+  }
+  return '';
+}
+
 /// Resultado del filtrado por catálogo.
 class YoutubeDedupResult {
   const YoutubeDedupResult({
@@ -38,18 +51,26 @@ class YoutubeDedupResult {
   int get newCount => toDownload.length;
 }
 
-/// Convierte una canción publicada de la biblioteca en un candidato para `isSameLibraryTrack`.
-DuplicateCandidate candidateFromSong(Song song) =>
-    DuplicateCandidate(title: song.title, artist: song.artist, durationS: song.durationS);
+/// Convierte una canción publicada de la biblioteca en un candidato para `isSameLibraryTrack`. Propaga el `youtubeId`
+/// si la canción lo guarda en el catálogo (ADR-0026 ampliado, 2026-12-23): así el dedup «duro» cruza una pista nueva
+/// contra la que YA tienes salida del MISMO vídeo, sin falsos negativos por metadatos distintos.
+DuplicateCandidate candidateFromSong(Song song) => DuplicateCandidate(
+      title: song.title,
+      artist: song.artist,
+      durationS: song.durationS,
+      youtubeId: song.youtubeId,
+    );
 
 /// Convierte una pista de YouTube en un candidato para `isSameLibraryTrack`. El proxy de playlist del Worker no suele
-/// devolver duración, así que `durationS` queda `null` y `library_match` decide por título + artista.
+/// devolver duración, así que `durationS` queda `null` y `library_match` decide por título + artista. El `youtubeId`
+/// se extrae del propio `url`: con él, el dedup «duro» short-circuita contra canciones del catálogo que lleven el mismo.
 DuplicateCandidate candidateFromYoutube(YoutubeTrack track) => DuplicateCandidate(
       title: track.title,
       artist: track.artist,
       // `expectedDurationS` sólo lo rellena el flujo de UNA pista (vídeo suelto o Spotify), nunca una playlist YouTube
       // vista por el proxy. Se pasa igual: si viene, ayuda; si es null, no estorba.
       durationS: track.expectedDurationS,
+      youtubeId: youtubeVideoIdFromUrl(track.url),
     );
 
 /// Parte la lista en «ya la tienes» vs «es nueva» mirando únicamente título, artista y (opcionalmente) duración.

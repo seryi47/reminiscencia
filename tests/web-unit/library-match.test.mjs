@@ -61,4 +61,19 @@ describe('isSameLibraryTrack: casos de regresión del usuario', () => {
     const library = { title: 'Fix You (Live)', artist: 'Coldplay', durationS: 300 };
     assert.equal(isSameLibraryTrack(spotify, library), false);
   });
+  test('short-circuit por videoId YT: mismo id = la MISMA aunque título y artista no cuadren', () => {
+    const playlist = { title: 'rare title v1', artist: 'Topic', durationS: 200, youtubeVideoId: 'abc123xyz_1' };
+    const library = { title: 'completamente otro título', artist: 'otro artista', durationS: 180, youtubeVideoId: 'abc123xyz_1' };
+    assert.equal(isSameLibraryTrack(playlist, library), true);
+  });
+  test('videoId YT distinto NO fuerza false: sigue la regla tolerante por título+artista', () => {
+    const playlist = { title: 'Clocks', artist: 'Coldplay', durationS: 307, youtubeVideoId: 'yt_new_001' };
+    const library = { title: 'Clocks (Remastered 2011)', artist: 'Coldplay', durationS: 307, youtubeVideoId: 'yt_old_999' };
+    assert.equal(isSameLibraryTrack(playlist, library), true);
+  });
+  test('videoId vacío en uno = la regla tolerante decide normal', () => {
+    const playlist = { title: 'Clocks', artist: 'Coldplay', durationS: 307, youtubeVideoId: 'yt_new_001' };
+    const library = { title: 'Clocks', artist: 'Coldplay', durationS: 307 };
+    assert.equal(isSameLibraryTrack(playlist, library), true);
+  });
 });

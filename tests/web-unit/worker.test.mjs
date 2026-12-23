@@ -1019,6 +1019,94 @@ describe('catálogo en R2 (ADR-0052)', () => {
     assert.ok(!Number.isNaN(Date.parse(added.added_at)));
   });
 
+  // Filtro acústico (ADR-0048 ampliado, 2026-12-23): un fake D1 con una canción cuyos 400 hashes alinean en el mismo
+  // delta de offset dispara match >200 votos, ratio y share altos → 409. Sin fingerprint en el payload (comportamiento
+  // histórico) o sin `RECOGNIZE_DB` binding, el flujo es el de siempre.
+  const makeFingerprintDb = ({ songId, hashes }) => ({
+    prepare(sql) {
+      const stmt = {
+        bind(...args) {
+          return {
+            async all() {
+              if (!sql.includes('FROM hashes')) return { results: [] };
+              const results = [];
+              // A cada hash del catálogo le damos offset 0; la query mantiene offset 0 → delta=0 para todas.
+              for (const h of args) if (hashes.includes(h)) results.push({ hash: h, song_id: songId, offset: 0 });
+              return { results };
+            },
+            async first() {
+              if (sql.includes('FROM songs')) return { id: songId, title: 'Catalogada', artist: 'A' };
+              return null;
+            },
+          };
+        },
+      };
+      return stmt;
+    },
+  });
+
+  test('buzon.publish con fingerprint que matchea una del catálogo → 409 (dedup acústico)', async () => {
+    const seededId = 'S0000000000000010';
+    const hashes = Array.from({ length: 400 }, (_, i) => 1000 + i);
+    const db = makeFingerprintDb({ songId: seededId, hashes });
+    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    seed(publicBucket, seededCatalog());
+    const response = await call('/api/buzon/publish', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },
+      body: JSON.stringify({
+        songs: [{
+          title: 'Mismo audio con otros metadatos',
+          artist: 'Otro autor',
+          duration_s: 120, size_bytes: 1024, sha256: 'sha_distinto', codec: 'opus',
+          fingerprint: { hashes, offsets: hashes.map(() => 0) },
+        }],
+        if_match: 7,
+      }),
+    });
+    assert.equal(response.status, 409);
+    const data = await response.json();
+    assert.match(data.error, /ya estaba en la biblioteca.*match acústico/);
+    const catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
+    assert.equal(catalog.songs.length, 2, 'no se añadió la canción duplicada');
+  });
+
+  test('buzon.publish sin fingerprint ignora RECOGNIZE_DB y publica normal', async () => {
+    const db = makeFingerprintDb({ songId: 'ignored', hashes: [] });
+    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    seed(publicBucket, seededCatalog());
+    const response = await call('/api/buzon/publish', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },
+      body: JSON.stringify({
+        songs: [{ title: 'Sin huella', artist: 'X', duration_s: 60, size_bytes: 500, sha256: 'sha_nueva_x', codec: 'opus' }],
+        if_match: 7,
+      }),
+    });
+    assert.equal(response.status, 200);
+    const catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
+    assert.equal(catalog.songs.length, 3);
+  });
+
+  test('buzon.publish con fingerprint DÉBIL (pocos votos) no bloquea: publica normal', async () => {
+    // Solo 30 hashes alineados → <200 votos → no supera minVotes estricto.
+    const hashes = Array.from({ length: 30 }, (_, i) => 500 + i);
+    const db = makeFingerprintDb({ songId: 'S0000000000000011', hashes });
+    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    seed(publicBucket, seededCatalog());
+    const response = await call('/api/buzon/publish', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },
+      body: JSON.stringify({
+        songs: [{
+          title: 'Casi pero no',
+          artist: 'X',
+          duration_s: 60, size_bytes: 500, sha256: 'sha_nueva_y', codec: 'opus',
+          fingerprint: { hashes, offsets: hashes.map(() => 0) },
+        }],
+        if_match: 7,
+      }),
+    });
+    assert.equal(response.status, 200);
+  });
+
   test('POST /api/catalogo/rollback restaura el catálogo y registra evento', async () => {
     const { call, publicBucket } = callCat();
     seed(publicBucket, seededCatalog());

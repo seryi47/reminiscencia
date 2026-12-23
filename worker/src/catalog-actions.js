@@ -4,6 +4,13 @@
 // Un 'id' nuevo para canciones/folders se crea con `nextId('S' | 'F')` (16 hex aleatorios). Las validaciones son las
 // mínimas que mantienen la integridad referencial (no admite folder_id que no existe, no admite borrar un folder con
 // hijos, no admite subir dos canciones con el mismo sha256).
+//
+// Excepción puntual (ADR-0048 ampliado, 2026-12-23): `addBuzonSongs` es async porque, opcionalmente, consulta la base
+// D1 de huellas acústicas para rechazar una canción cuya GRABACIÓN ya está en la biblioteca con otros metadatos (una
+// re-subida renombrada, o con sha256 nuevo porque viene recomprimida). Sin `opts.db` o sin `incoming.fingerprint`, el
+// flujo síncrono histórico es idéntico al de antes.
+
+import { findSongByFingerprint } from './recognize-lookup.js';
 
 const HEX = '0123456789abcdef';
 
@@ -316,7 +323,13 @@ export function supportedActions() {
  * 500 da margen al batching de Spotify transfer (ADR-0044 habla de lotes hasta 300).  */
 const BUZON_MAX_SONGS_PER_CALL = 500;
 
-export function addBuzonSongs(catalog, songs) {
+/**
+ * Añade canciones del buzón al catálogo. Rechaza duplicados por sha256 (histórico) y, si `opts.db` es la base D1 de
+ * huellas y el cliente adjunta `incoming.fingerprint = {hashes, offsets}`, también por match acústico fichero-vs-fichero
+ * con umbrales estrictos (ADR-0048 ampliado, 2026-12-23). Sin `opts.db` o sin `fingerprint`, se comporta igual que antes.
+ * Es async para poder consultar la D1.
+ */
+export async function addBuzonSongs(catalog, songs, opts = {}) {
   if (!Array.isArray(songs) || songs.length === 0) throw new ActionError(400, 'buzon: falta la lista de canciones.');
   if (songs.length > BUZON_MAX_SONGS_PER_CALL) {
     throw new ActionError(400, `buzon: demasiadas canciones en una sola llamada (${songs.length}); el máximo es ${BUZON_MAX_SONGS_PER_CALL}.`);
@@ -325,6 +338,8 @@ export function addBuzonSongs(catalog, songs) {
   // Mapa sha256 → canción existente (la referencia dentro de next.songs para poder mutarla).
   const bySha = new Map();
   for (const s of next.songs) if (s.sha256) bySha.set(s.sha256, s);
+  const byId = new Map();
+  for (const s of next.songs) byId.set(s.id, s);
   const added = [];
   const republished = [];
   for (const incoming of songs) {
@@ -342,6 +357,35 @@ export function addBuzonSongs(catalog, songs) {
       }
       // Si ya está publicada y es la misma sha256, el 409 sigue teniendo sentido: es un duplicado real innecesario.
       throw new ActionError(409, `buzon: la canción ${title} ya estaba publicada (sha256 duplicado).`);
+    }
+    // Dedup «acústico» (ADR-0048 ampliado, 2026-12-23): si la petición trae huella y hay base D1, miramos si la
+    // misma GRABACIÓN ya está en la biblioteca con OTROS metadatos (p. ej. renombrada, otro artista, sin sha256
+    // previo). Umbrales estrictos para no confundir covers o versiones distintas con «la misma»: solo pasa un
+    // match con mucho peso histográmico y confianza alta. Sin huella o sin DB, se continúa normal.
+    const fingerprint = incoming?.fingerprint;
+    if (opts?.db && fingerprint && Array.isArray(fingerprint.hashes) && Array.isArray(fingerprint.offsets)
+        && fingerprint.hashes.length > 0) {
+      const match = await findSongByFingerprint({
+        db: opts.db,
+        hashes: fingerprint.hashes,
+        offsets: fingerprint.offsets,
+      });
+      if (match.matched && match.songId) {
+        const existing = byId.get(match.songId);
+        if (existing) {
+          // Mismo comportamiento que sha256 duplicado: si estaba unpublished, republica; si ya está publicada, 409.
+          if (existing.public === false) {
+            existing.public = true;
+            republished.push(existing.id);
+            continue;
+          }
+          throw new ActionError(409,
+            `buzon: la canción ${title} ya estaba en la biblioteca como «${existing.title}» `
+            + `(match acústico ${match.votes} votos, confianza ${(match.confidence ?? 0).toFixed(2)}).`);
+        }
+        // El id devuelto por el matcher no vive en el catálogo actual (la D1 lleva retraso respecto a R2). No
+        // bloqueamos: dejamos que el flujo normal lo publique y el próximo `regenerar-huellas` la indexe.
+      }
     }
     const folderId = incoming?.folder_id ?? null;
     if (folderId !== null && !next.folders.some((f) => f.id === folderId)) {
@@ -382,6 +426,7 @@ export function addBuzonSongs(catalog, songs) {
     if (incoming?.license) song.license = incoming.license;
     next.songs.push(song);
     if (song.sha256) bySha.set(song.sha256, song);
+    byId.set(song.id, song);
     added.push({ id: song.id, title: song.title });
   }
   const event = { kind: 'buzon_publish', added, ...(republished.length ? { republished } : {}) };

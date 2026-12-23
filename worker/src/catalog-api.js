@@ -116,7 +116,9 @@ async function withLockedWrite(request, env, mutate) {
     let next;
     let event;
     try {
-      const applied = mutate(latest, body);
+      // 2026-12-23: `await` para admitir mutators async (p. ej. `addBuzonSongs` consulta la base D1 de huellas
+      // antes de aceptar una canción nueva, ADR-0048 ampliado). Los mutators sync siguen funcionando igual.
+      const applied = await mutate(latest, body);
       next = applied.catalog;
       event = applied.event;
     } catch (error) {
@@ -165,7 +167,11 @@ export async function handleCatalogEdit(request, env) {
 /** POST /api/buzon/publish */
 export async function handleBuzonPublish(request, env) {
   if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Solo se admite POST.' });
-  return withLockedWrite(request, env, (catalog, body) => addBuzonSongs(catalog, body?.songs));
+  // Si el cliente adjunta `fingerprint: {hashes,offsets}` por canción, el buzón contrasta con la base D1 de huellas
+  // antes de publicar; un match estricto se trata como duplicado. Sin binding RECOGNIZE_DB o sin fingerprint en el
+  // payload, el flujo es el de siempre (ADR-0048 ampliado, 2026-12-23).
+  return withLockedWrite(request, env, (catalog, body) =>
+    addBuzonSongs(catalog, body?.songs, { db: env?.RECOGNIZE_DB }));
 }
 
 /** POST /api/catalogo/rollback */

@@ -526,6 +526,19 @@ describe('cobertura de SHELL_ASSETS', () => {
     '/js/youtube-cache-client.js',
     // Recortador de audio (ADR-0053): WaveSurfer + ffmpeg-wasm, cargado solo al abrir el editor desde el menú contextual.
     '/js/audio-editor.js',
+    // ffmpeg-wasm vendoreado (ADR-0053): solo lo usa /js/audio-editor.js, que ya es lazy. Los módulos se cargan por
+    // dynamic import cuando el usuario abre el recortador; no entran en el shell inicial.
+    '/js/vendor/ffmpeg/classes.js',
+    '/js/vendor/ffmpeg/const.js',
+    '/js/vendor/ffmpeg/errors.js',
+    '/js/vendor/ffmpeg/ffmpeg-core.js',
+    '/js/vendor/ffmpeg/ffmpeg.js',
+    '/js/vendor/ffmpeg/types.js',
+    '/js/vendor/ffmpeg/utils.js',
+    '/js/vendor/ffmpeg/worker.js',
+    '/js/vendor/ffmpeg-util/const.js',
+    '/js/vendor/ffmpeg-util/errors.js',
+    '/js/vendor/ffmpeg-util/index.js',
   ]);
 
   test('incluye todas las hojas, fuentes, módulos no-lazy, datos e iconos (los lazy no van al shell)', () => {

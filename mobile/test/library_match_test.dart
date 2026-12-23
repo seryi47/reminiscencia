@@ -81,4 +81,34 @@ void main() {
       isFalse,
     );
   });
+
+  test('short-circuit por videoId YT: mismo id = la MISMA aunque título/artista no cuadren', () {
+    expect(
+      isSameLibraryTrack(
+        const DuplicateCandidate(title: 'rare title v1', artist: 'Topic', durationS: 200, youtubeId: 'abc123xyz_1'),
+        const DuplicateCandidate(title: 'completamente otro', artist: 'otro', durationS: 180, youtubeId: 'abc123xyz_1'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('videoId YT distinto NO fuerza false: sigue la regla tolerante por título+artista', () {
+    expect(
+      isSameLibraryTrack(
+        const DuplicateCandidate(title: 'Clocks', artist: 'Coldplay', durationS: 307, youtubeId: 'yt_new_001'),
+        const DuplicateCandidate(title: 'Clocks (Remastered 2011)', artist: 'Coldplay', durationS: 307, youtubeId: 'yt_old_999'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('videoId vacío en uno: la regla tolerante decide normal', () {
+    expect(
+      isSameLibraryTrack(
+        const DuplicateCandidate(title: 'Clocks', artist: 'Coldplay', durationS: 307, youtubeId: 'yt_new_001'),
+        const DuplicateCandidate(title: 'Clocks', artist: 'Coldplay', durationS: 307),
+      ),
+      isTrue,
+    );
+  });
 }

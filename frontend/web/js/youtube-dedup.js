@@ -9,9 +9,29 @@
 import { isSameLibraryTrack } from './library-match.js';
 
 /**
+ * Extrae el id del vídeo YT de una URL (`?v=…` o `youtu.be/…`), para dedup «duro» por videoId (ADR-0026 ampliado,
+ * 2026-12-23). Cadena vacía si no se puede. Espejo de `youtubeVideoIdFromUrl` en mobile/lib/youtube_dedup.dart.
+ */
+export function youtubeVideoIdFromUrl(url) {
+  if (typeof url !== 'string' || !url) return '';
+  try {
+    const uri = new URL(url);
+    const v = uri.searchParams.get('v');
+    if (v) return v;
+    if (uri.hostname.endsWith('youtu.be')) {
+      const first = uri.pathname.split('/').filter(Boolean)[0];
+      if (first) return first;
+    }
+  } catch (_) {
+    // URL malformada: cae a cadena vacía.
+  }
+  return '';
+}
+
+/**
  * Parte la lista de items devuelta por listarPlaylist en «ya la tienes» vs «es nueva».
- * @param {Array<{title:string,artist?:string,url:string,durationS?:number}>} items — items del proxy.
- * @param {Array<{title:string,artist?:string,durationS?:number}>} librarySongs — catálogo publicado.
+ * @param {Array<{title:string,artist?:string,url:string,durationS?:number,videoId?:string}>} items — items del proxy.
+ * @param {Array<{title:string,artist?:string,durationS?:number,youtubeVideoId?:string}>} librarySongs — catálogo.
  * @returns {{all:Array,toDownload:Array,skipped:Array,total:number,alreadyCount:number,newCount:number}}
  */
 export function filterYoutubePlaylist(items, librarySongs) {
@@ -20,6 +40,7 @@ export function filterYoutubePlaylist(items, librarySongs) {
     title: song?.title ?? '',
     artist: song?.artist ?? '',
     durationS: typeof song?.durationS === 'number' ? song.durationS : undefined,
+    youtubeVideoId: song?.youtubeVideoId ?? song?.youtube_video_id ?? '',
   }));
   const toDownload = [];
   const skipped = [];
@@ -30,6 +51,8 @@ export function filterYoutubePlaylist(items, librarySongs) {
       // Las playlists de YouTube no llevan duración desde el proxy; durationS queda undefined y library-match
       // (ADR-0046) decide por título+artista cuando falta una de las dos duraciones.
       durationS: typeof item?.durationS === 'number' ? item.durationS : undefined,
+      // El proxy /api/youtube/playlist devuelve `url` con `?v=…`; se extrae aquí para el dedup «duro» por videoId.
+      youtubeVideoId: item?.videoId || item?.youtubeVideoId || youtubeVideoIdFromUrl(item?.url ?? ''),
     };
     const already = library.some((song) => isSameLibraryTrack(probe, song));
     if (already) skipped.push(item);

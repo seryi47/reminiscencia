@@ -3,10 +3,10 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterYoutubePlaylist } from '../../frontend/web/js/youtube-dedup.js';
+import { filterYoutubePlaylist, youtubeVideoIdFromUrl } from '../../frontend/web/js/youtube-dedup.js';
 
-const song = ({ id, title, artist = '', durationS = 180 }) => ({ id, title, artist, durationS });
-const ytItem = ({ title, artist = '' }) => ({ url: `https://youtu.be/${title}`, title, artist });
+const song = ({ id, title, artist = '', durationS = 180, youtubeVideoId }) => ({ id, title, artist, durationS, youtubeVideoId });
+const ytItem = ({ title, artist = '', videoId }) => ({ url: videoId ? `https://youtu.be/${videoId}` : `https://youtu.be/${title}`, title, artist });
 
 describe('filterYoutubePlaylist (ADR-0019 + ADR-0046)', () => {
   test('sin biblioteca, todo es nuevo', () => {
@@ -47,6 +47,21 @@ describe('filterYoutubePlaylist (ADR-0019 + ADR-0046)', () => {
     const res = filterYoutubePlaylist(tracks, library);
     assert.equal(res.alreadyCount, 0);
     assert.equal(res.newCount, 1);
+  });
+
+  test('dedup «duro» por videoId YT: mismo id = ya la tienes, aunque metadatos no cuadren', () => {
+    const library = [song({ id: 's1', title: 'título raro', artist: 'desconocido', durationS: 180, youtubeVideoId: 'vid_xyz_123' })];
+    const tracks = [ytItem({ title: 'otra cosa', artist: 'otro', videoId: 'vid_xyz_123' })];
+    const res = filterYoutubePlaylist(tracks, library);
+    assert.equal(res.alreadyCount, 1);
+    assert.equal(res.newCount, 0);
+  });
+
+  test('youtubeVideoIdFromUrl: parsea ?v= y youtu.be, vacío en malformadas', () => {
+    assert.equal(youtubeVideoIdFromUrl('https://www.youtube.com/watch?v=abc123'), 'abc123');
+    assert.equal(youtubeVideoIdFromUrl('https://youtu.be/xyz-789'), 'xyz-789');
+    assert.equal(youtubeVideoIdFromUrl('https://example.com/nope'), '');
+    assert.equal(youtubeVideoIdFromUrl(''), '');
   });
 
   test('mezcla preserva orden y cuenta correctamente', () => {

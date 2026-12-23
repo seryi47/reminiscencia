@@ -54,7 +54,8 @@ const sameArtistSet = (x, y) => x.length === y.length && isSubset(x, y) && isSub
 const durationOf = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null);
 
 /**
- * ¿Esta pista ya está en la biblioteca? a y b: { title, artist, durationS }. Simétrica.
+ * ¿Esta pista ya está en la biblioteca? a y b: { title, artist, durationS, youtubeVideoId? }. Simétrica.
+ * - mismo videoId YT (si ambos lo tienen) → misma canción, sin más (ADR-0046 ampliado, 2026-12-23);
  * - clave de título igual y no vacía (obligatorio);
  * - si ambos artistas se conocen:
  *   · el MISMO artista (mismos tokens) → es la misma grabación aunque la duración difiera (p. ej. un «radio edit»);
@@ -64,6 +65,10 @@ const durationOf = (value) => (typeof value === 'number' && Number.isFinite(valu
  * - si a alguno le falta el artista, decide la duración (±tolerancia) y, sin duración, basta el título.
  */
 export function isSameLibraryTrack(a, b) {
+  // Dedup «duro» por videoId YT: si ambos lo tienen y coinciden, es LA MISMA — se salta la regla tolerante.
+  const ida = a?.youtubeVideoId ?? a?.youtube_video_id ?? '';
+  const idb = b?.youtubeVideoId ?? b?.youtube_video_id ?? '';
+  if (ida && ida === idb) return true;
   const keyA = libraryTitleKey(a?.title);
   const keyB = libraryTitleKey(b?.title);
   if (keyA === '' || keyA !== keyB) return false;

@@ -183,16 +183,19 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
       if (!mounted) return;
       final dedup = filterYoutubePlaylist(listed, widget.services.library.catalogSongs);
       List<YoutubeTrack> selected = dedup.toDownload;
-      if (dedup.alreadyCount > 0 && dedup.newCount < dedup.total) {
-        final choice = await _askPlaylistDedupChoice(dedup);
-        if (choice == null) {
+      // Preview granular (#1, 2026-12-23): si hay solape O más de una pista, el usuario ve la lista con checkbox
+      // por fila y decide qué se descarga de verdad — así una sola IA tolerante que marca de más o de menos no
+      // le encierra en «todas» o «ninguna». Un vídeo suelto (total == 1) sin solape no abre la pantalla.
+      if (dedup.alreadyCount > 0 || dedup.total > 1) {
+        final selection = await _showPlaylistReviewSheet(dedup);
+        if (selection == null) {
           _show('Importación cancelada.');
           return;
         }
-        selected = choice == _PlaylistChoice.downloadAll ? dedup.all : dedup.toDownload;
+        selected = selection;
       }
       if (selected.isEmpty) {
-        _show('Nada nuevo que descargar: la playlist ya está en tu biblioteca.');
+        _show('No hay nada seleccionado para descargar.');
         return;
       }
       setState(() => _status = 'Convirtiendo ${selected.length} canciones…');
@@ -249,38 +252,179 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
     setState(() => _status = message);
   }
 
-  /// Pregunta al usuario si quiere saltar las canciones de la playlist que ya están en su biblioteca.
-  Future<_PlaylistChoice?> _askPlaylistDedupChoice(YoutubeDedupResult dedup) async {
-    final palette = paletteOf(context);
-    return showDialog<_PlaylistChoice>(
+  /// Preview granular antes de importar (#1, 2026-12-23): muestra la playlist completa con checkbox por pista,
+  /// pre-seleccionando solo las que NO están ya en la biblioteca. Permite marcar/desmarcar cualquiera, por si
+  /// la regla tolerante falla (quiere una «otra versión» que detectó como duplicada, o quiere saltar alguna nueva).
+  /// Devuelve la lista final a descargar o null si se cancela.
+  Future<List<YoutubeTrack>?> _showPlaylistReviewSheet(YoutubeDedupResult dedup) async {
+    final alreadyIds = Set<YoutubeTrack>.identity()..addAll(dedup.skipped);
+    final selected = Set<YoutubeTrack>.identity()..addAll(dedup.toDownload);
+    return showModalBottomSheet<List<YoutubeTrack>>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Esta playlist se solapa con tu biblioteca'),
-        content: Text(
-          '${dedup.total} canciones en la playlist · '
-          '${dedup.alreadyCount} ya las tienes · '
-          '${dedup.newCount} nuevas por descargar.\n\n'
-          'Puedes ahorrarte descargar las que ya tienes, o bajarlas igual si quieres otra versión.',
-        ),
-        actions: [
-          TextButton(
-            key: const Key('playlist-dedup-cancel'),
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            key: const Key('playlist-dedup-all'),
-            onPressed: () => Navigator.of(dialogContext).pop(_PlaylistChoice.downloadAll),
-            child: const Text('Descargar todas de todos modos'),
-          ),
-          FilledButton(
-            key: const Key('playlist-dedup-new'),
-            onPressed: () => Navigator.of(dialogContext).pop(_PlaylistChoice.downloadNew),
-            style: FilledButton.styleFrom(backgroundColor: palette.accent),
-            child: Text('Descargar solo nuevas (${dedup.newCount})'),
-          ),
-        ],
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: paletteOf(context).card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
+      builder: (sheetContext) {
+        final palette = paletteOf(sheetContext);
+        return DraggableScrollableSheet(
+          initialChildSize: 0.85,
+          minChildSize: 0.5,
+          maxChildSize: 0.95,
+          expand: false,
+          builder: (_, scrollController) => StatefulBuilder(
+            builder: (builderContext, setSheetState) {
+              final count = selected.length;
+              return SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Elige qué descargar',
+                            style: Theme.of(builderContext).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${dedup.total} en la playlist · ${dedup.alreadyCount} ya las tienes · '
+                            '${dedup.newCount} nuevas',
+                            style: Theme.of(builderContext)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(color: palette.outline),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              OutlinedButton(
+                                key: const Key('playlist-review-select-new'),
+                                onPressed: () => setSheetState(() {
+                                  selected
+                                    ..clear()
+                                    ..addAll(dedup.toDownload);
+                                }),
+                                child: Text('Solo nuevas (${dedup.newCount})'),
+                              ),
+                              OutlinedButton(
+                                key: const Key('playlist-review-select-all'),
+                                onPressed: () => setSheetState(() {
+                                  selected
+                                    ..clear()
+                                    ..addAll(dedup.all);
+                                }),
+                                child: Text('Todas (${dedup.total})'),
+                              ),
+                              OutlinedButton(
+                                key: const Key('playlist-review-select-none'),
+                                onPressed: () => setSheetState(selected.clear),
+                                child: const Text('Ninguna'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: ListView.builder(
+                        controller: scrollController,
+                        itemCount: dedup.all.length,
+                        itemBuilder: (_, index) {
+                          final track = dedup.all[index];
+                          final isSelected = selected.contains(track);
+                          final alreadyInLibrary = alreadyIds.contains(track);
+                          return CheckboxListTile(
+                            key: Key('playlist-review-item-$index'),
+                            value: isSelected,
+                            onChanged: (checked) {
+                              setSheetState(() {
+                                if (checked ?? false) {
+                                  selected.add(track);
+                                } else {
+                                  selected.remove(track);
+                                }
+                              });
+                            },
+                            controlAffinity: ListTileControlAffinity.leading,
+                            dense: true,
+                            title: Text(
+                              track.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Row(
+                              children: [
+                                if (track.artist.isNotEmpty)
+                                  Flexible(
+                                    child: Text(
+                                      track.artist,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(builderContext).textTheme.bodySmall,
+                                    ),
+                                  ),
+                                if (alreadyInLibrary) ...[
+                                  if (track.artist.isNotEmpty) const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: palette.elevated,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      'Ya la tienes',
+                                      style: Theme.of(builderContext).textTheme.labelSmall?.copyWith(
+                                            color: palette.outline,
+                                          ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+                      child: Row(
+                        children: [
+                          TextButton(
+                            key: const Key('playlist-review-cancel'),
+                            onPressed: () => Navigator.of(sheetContext).pop(),
+                            child: const Text('Cancelar'),
+                          ),
+                          const Spacer(),
+                          FilledButton(
+                            key: const Key('playlist-review-confirm'),
+                            onPressed: count == 0
+                                ? null
+                                : () => Navigator.of(sheetContext).pop(
+                                      [for (final track in dedup.all) if (selected.contains(track)) track],
+                                    ),
+                            style: FilledButton.styleFrom(backgroundColor: palette.accent),
+                            child: Text(count == 0 ? 'Descargar' : 'Descargar $count'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -435,5 +579,3 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
   }
 }
 
-/// Elección del usuario en el diálogo de dedup de playlist YouTube.
-enum _PlaylistChoice { downloadNew, downloadAll }
