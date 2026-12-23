@@ -230,6 +230,24 @@ describe('markDuplicates / selectedTracks', () => {
     // 0 alta (u0), 1 media (u1, su mejor), 3 alta (u3); la 2 es baja (best null) y queda fuera
     assert.deepEqual(chosen.map((t) => [t.index, t.url]), [[0, 'u0'], [1, 'u1'], [3, 'u3']]);
   });
+
+  test('selectedTracks propaga hasta 3 altUrls distintas del best, para el fallback de homeostasia (2026-12-23)', () => {
+    const results = [{
+      index: 0,
+      tier: 'media',
+      best: { candidate: { url: 'u0' } },
+      alternatives: [
+        { candidate: { url: 'u0' } },       // duplicado del best: se descarta
+        { candidate: { url: 'alt-a' } },
+        { candidate: { url: 'alt-b' } },
+        { candidate: { url: 'alt-c' } },
+        { candidate: { url: 'alt-d' } },    // 4ª → se descarta por tope de 3
+      ],
+      track: { title: 'X', artists: ['A'], durationMs: 200000 },
+    }];
+    const [chosen] = selectedTracks(results);
+    assert.deepEqual(chosen.altUrls, ['alt-a', 'alt-b', 'alt-c']);
+  });
 });
 
 describe('compareCollection (comparación al abrir, sin resolver YouTube)', () => {

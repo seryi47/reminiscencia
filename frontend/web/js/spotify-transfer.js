@@ -330,7 +330,21 @@ export function selectedTracks(results, { excluded = new Set(), overrides = new 
     const pick = overrides.get(result.index) ?? result.best;
     const url = pick?.candidate?.url;
     if (!url) continue;
-    chosen.push({ index: result.index, url, title: result.track.title, artist: trackArtist(result.track) });
+    // ADR-0046 ampliado 2026-12-23: también propagamos hasta 3 URLs alternativas distintas, para que `convertirCancion`
+    // pueda caerse al siguiente candidato cuando el primero esté borrado, geo-bloqueado o entregue un WAV truncado.
+    // Sin esto, la pista se perdía aunque YouTube tuviera más versiones válidas (p. ej. «DISPARA ***» tenía 3 subidas,
+    // la primera retirada por el canal).
+    const seen = new Set([url]);
+    const altUrls = [];
+    const alternatives = Array.isArray(result.alternatives) ? result.alternatives : [];
+    for (const alt of alternatives) {
+      const u = alt?.candidate?.url;
+      if (!u || seen.has(u)) continue;
+      seen.add(u);
+      altUrls.push(u);
+      if (altUrls.length >= 3) break;
+    }
+    chosen.push({ index: result.index, url, title: result.track.title, artist: trackArtist(result.track), altUrls });
   }
   return chosen;
 }

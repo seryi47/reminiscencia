@@ -688,7 +688,50 @@ export function wavDurationSeconds(head, totalSize) {
   return dataBytes > 0 ? dataBytes / byteRate : null;
 }
 
+/** Errores que NO son de red ni de cuota, sino de «candidato equivocado» (vídeo borrado, geo-bloqueado, o el conversor
+ *  entregó un WAV basura): si hay URL alternativa (ADR-0046 ampliado 2026-12-23), merece la pena probar otra subida de
+ *  YouTube antes de rendirse con la pista entera. Un 429/503 o un timeout son de pool, no de match: NO se reintenta
+ *  con otro vídeo, se reintenta con el mismo. */
+function esErrorDeCandidatoEquivocado(error) {
+  const msg = String(error?.message ?? '').toLowerCase();
+  if (error?.status === 502) return true;
+  return msg.includes('demasiado corta')
+    || msg.includes('wav válido')
+    || msg.includes('wav descargado no tiene un tamaño')
+    || msg.includes('video is unavailable')
+    || msg.includes('video unavailable')
+    || msg.includes('no se pudo descargar el wav');
+}
+
 async function convertirCancion(item, index, total, signal, onRetry, onStatus) {
+  // Fallback de candidatos alternativos (ADR-0046 ampliado 2026-12-23): si la URL elegida falla por «match equivocado»
+  // (vídeo borrado/geo-bloqueado o WAV truncado), probamos la siguiente alternativa. Tope: 1 principal + 3 alternativas.
+  const altUrlsQueue = Array.isArray(item.altUrls) ? [...item.altUrls] : [];
+  let currentItem = item;
+  let lastError = null;
+  for (let attempt = 0; attempt < 1 + altUrlsQueue.length; attempt += 1) {
+    if (attempt > 0) {
+      const nextUrl = altUrlsQueue.shift();
+      if (!nextUrl) break;
+      currentItem = { ...item, url: nextUrl };
+      if (onStatus) {
+        try { onStatus({ status: 'alt-candidate', attempt, from: item.url, to: nextUrl }); } catch { /* ignore */ }
+      }
+      console.warn(`[${index + 1}/${total}] Reintentando ${item.title} con alternativo ${attempt}: ${nextUrl}`);
+    }
+    try {
+      return await _convertirCancionUnaVez(currentItem, index, total, signal, onRetry, onStatus);
+    } catch (error) {
+      lastError = error;
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      if (!esErrorDeCandidatoEquivocado(error)) throw error;
+      // Hay error de match; probaremos la siguiente alternativa en la próxima iteración si queda.
+    }
+  }
+  throw lastError ?? new Error('Sin candidatos para esta pista.');
+}
+
+async function _convertirCancionUnaVez(item, index, total, signal, onRetry, onStatus) {
   const videoId = getVideoId(item.url);
 
   if (!videoId || completedVideos.has(videoId) || activeVideos.has(videoId) || cachedRecord(videoId)?.state === 'queued') {
