@@ -29,6 +29,18 @@ String youtubeVideoIdFromUrl(String url) {
   return '';
 }
 
+/// Extrae el id de la playlist YouTube del parámetro `list=` de la URL (memoria entre importaciones,
+/// 2026-12-23). Vacío si no se puede o la URL no es una playlist.
+String youtubePlaylistIdFromUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return '';
+  final list = uri.queryParameters['list'];
+  if (list == null) return '';
+  // Mismo rango que acepta el Worker (`[A-Za-z0-9_-]{1,64}`). Algo más largo o vacío → no es válido.
+  if (!RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(list)) return '';
+  return list;
+}
+
 /// Resultado del filtrado por catálogo.
 class YoutubeDedupResult {
   const YoutubeDedupResult({

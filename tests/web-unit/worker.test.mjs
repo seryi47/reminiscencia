@@ -1019,6 +1019,101 @@ describe('catálogo en R2 (ADR-0052)', () => {
     assert.ok(!Number.isNaN(Date.parse(added.added_at)));
   });
 
+  // Memoria entre importaciones (2026-12-23): tras publicar canciones con folder_id = playlist YouTube,
+  // el catálogo debe recoger la entrada en `imported_playlists`; el endpoint playlist-info la devuelve.
+  test('buzon.publish con folder_id = YouTube playlist ID crea/actualiza imported_playlists', async () => {
+    const { call, publicBucket } = callCat();
+    seed(publicBucket, seededCatalog());
+    const playlistId = 'PLtestfiesta_01';
+    // Primer batch: dos canciones con el mismo playlist id.
+    const r1 = await call('/api/buzon/publish', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH }, body: JSON.stringify({
+      songs: [
+        { title: 'Pista A', artist: 'X', duration_s: 60, size_bytes: 500, sha256: 'sha_a', codec: 'opus', folder_id: playlistId, folder_name: 'Fiesta' },
+        { title: 'Pista B', artist: 'X', duration_s: 60, size_bytes: 500, sha256: 'sha_b', codec: 'opus', folder_id: playlistId, folder_name: 'Fiesta' },
+      ],
+      if_match: 7,
+    }) });
+    assert.equal(r1.status, 200);
+    let catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
+    assert.ok(Array.isArray(catalog.imported_playlists));
+    assert.equal(catalog.imported_playlists.length, 1);
+    const firstEntry = catalog.imported_playlists[0];
+    assert.equal(firstEntry.playlist_id, playlistId);
+    assert.equal(firstEntry.name, 'Fiesta');
+    assert.equal(firstEntry.songs_count, 2);
+    assert.ok(!Number.isNaN(Date.parse(firstEntry.first_imported_at)));
+    assert.equal(firstEntry.first_imported_at, firstEntry.last_imported_at);
+    // Segundo batch sobre la misma playlist: `last_imported_at` cambia (o se mantiene si misma ms), songs_count += 1.
+    const firstImported = firstEntry.first_imported_at;
+    const r2 = await call('/api/buzon/publish', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH }, body: JSON.stringify({
+      songs: [
+        { title: 'Pista C', artist: 'X', duration_s: 60, size_bytes: 500, sha256: 'sha_c', codec: 'opus', folder_id: playlistId },
+      ],
+      if_match: 8,
+    }) });
+    assert.equal(r2.status, 200);
+    catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
+    assert.equal(catalog.imported_playlists.length, 1, 'no duplica entrada');
+    const entry2 = catalog.imported_playlists[0];
+    assert.equal(entry2.songs_count, 3);
+    assert.equal(entry2.first_imported_at, firstImported, 'first_imported_at NO cambia');
+    // Un batch SIN playlist id no toca imported_playlists.
+    const r3 = await call('/api/buzon/publish', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH }, body: JSON.stringify({
+      songs: [{ title: 'Solitaria', artist: 'Y', duration_s: 60, size_bytes: 500, sha256: 'sha_solitaria', codec: 'opus' }],
+      if_match: 9,
+    }) });
+    assert.equal(r3.status, 200);
+    catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
+    assert.equal(catalog.imported_playlists.length, 1, 'batch sin playlist id no añade');
+    assert.equal(catalog.imported_playlists[0].songs_count, 3);
+  });
+
+  test('GET /api/catalogo/playlist-info devuelve known_video_ids y fechas de la playlist', async () => {
+    const { call, publicBucket } = callCat();
+    seed(publicBucket, seededCatalog());
+    const playlistId = 'PLtestinfo_02';
+    // Publica tres canciones; dos llevan youtube_video_id (via cover_id no funciona — usamos source
+    // injection vía el shape que ya respeta `addBuzonSongs`). Para simplificar seedeamos el catálogo
+    // directamente con las canciones ya con el campo.
+    seed(publicBucket, {
+      version: 7,
+      folders: [
+        { id: 'F0000000000000001', name: 'Álbum 1', parent_id: null },
+        { id: playlistId, name: 'Mi playlist', parent_id: null, youtube_playlist_id: playlistId },
+      ],
+      songs: [
+        { id: 'S0000000000000010', title: 'Antigua', artist: 'A1', year: 2000, tags: [], folder_id: 'F0000000000000001', sha256: 'sha_antigua' },
+        { id: 'S0000000000000020', title: 'YT1', artist: 'YT', year: 2024, tags: [], folder_id: playlistId, sha256: 'yt1', youtube_video_id: 'vid_AAA' },
+        { id: 'S0000000000000021', title: 'YT2', artist: 'YT', year: 2024, tags: [], folder_id: playlistId, sha256: 'yt2', youtube_video_id: 'vid_BBB' },
+        { id: 'S0000000000000022', title: 'YT3 sin videoId', artist: 'YT', year: 2024, tags: [], folder_id: playlistId, sha256: 'yt3' },
+      ],
+      imported_playlists: [
+        { playlist_id: playlistId, name: 'Mi playlist', first_imported_at: '2026-11-15T10:00:00.000Z', last_imported_at: '2026-12-20T09:30:00.000Z', songs_count: 3 },
+      ],
+      updated_at: '2026-12-20T09:30:00.000Z',
+    });
+    const response = await call(`/api/catalogo/playlist-info?id=${playlistId}`);
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.playlist_id, playlistId);
+    assert.deepEqual(data.known_video_ids.sort(), ['vid_AAA', 'vid_BBB']);
+    assert.equal(data.first_imported_at, '2026-11-15T10:00:00.000Z');
+    assert.equal(data.last_imported_at, '2026-12-20T09:30:00.000Z');
+    assert.equal(data.songs_count, 3);
+    assert.equal(data.name, 'Mi playlist');
+    // id fuera de forma → 400.
+    const bad = await call('/api/catalogo/playlist-info?id=');
+    assert.equal(bad.status, 400);
+    // Sin entrada previa: fechas null pero known_video_ids desde el catálogo.
+    const nunca = await call('/api/catalogo/playlist-info?id=PLnunca_importada');
+    assert.equal(nunca.status, 200);
+    const nuncaData = await nunca.json();
+    assert.equal(nuncaData.last_imported_at, null);
+    assert.equal(nuncaData.first_imported_at, null);
+    assert.deepEqual(nuncaData.known_video_ids, []);
+  });
+
   // Filtro acústico (ADR-0048 ampliado, 2026-12-23): un fake D1 con una canción cuyos 400 hashes alinean en el mismo
   // delta de offset dispara match >200 votos, ratio y share altos → 409. Sin fingerprint en el payload (comportamiento
   // histórico) o sin `RECOGNIZE_DB` binding, el flujo es el de siempre.

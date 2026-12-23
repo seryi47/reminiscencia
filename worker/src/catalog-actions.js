@@ -31,14 +31,28 @@ class ActionError extends Error {
   }
 }
 
-/** Devuelve una copia honda ligera (solo lo que vamos a tocar: arrays de folders/songs). */
+/** Devuelve una copia honda ligera (solo lo que vamos a tocar: arrays de folders/songs/imported_playlists). */
 function cloneCatalog(catalog) {
   return {
     version: catalog.version,
     updated_at: catalog.updated_at,
     folders: catalog.folders.map((f) => ({ ...f })),
     songs: catalog.songs.map((s) => ({ ...s, tags: Array.isArray(s.tags) ? [...s.tags] : [] })),
+    // 2026-12-23: memoria entre importaciones (dedup playlist YouTube). Si el catálogo trae `imported_playlists`
+    // (top-level), lo propagamos como array de clones ligeros; si no, queda undefined y el consumidor decide.
+    ...(Array.isArray(catalog.imported_playlists)
+      ? { imported_playlists: catalog.imported_playlists.map((p) => ({ ...p })) }
+      : {}),
   };
+}
+
+/** Regex para IDs de playlist de YouTube: YouTube usa prefijos PL/OL/RD/UU/FL. Mismo set que el folder_id
+ *  autodetectado en addBuzonSongs (2026-12-14). */
+const YOUTUBE_PLAYLIST_ID_RE = /^(PL|OL|RD|UU|FL)[A-Za-z0-9_-]{1,62}$/;
+
+/** True si `id` tiene la forma de un playlist ID de YouTube. */
+export function isYoutubePlaylistId(id) {
+  return typeof id === 'string' && YOUTUBE_PLAYLIST_ID_RE.test(id);
 }
 
 function findSong(catalog, songId) {
@@ -428,6 +442,47 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
     if (song.sha256) bySha.set(song.sha256, song);
     byId.set(song.id, song);
     added.push({ id: song.id, title: song.title });
+  }
+  // Memoria entre importaciones (2026-12-23): si en este batch hay canciones NUEVAS cuyo `folder_id` es
+  // un YouTube playlist ID, dejamos constancia en catalog.imported_playlists para que el cliente pueda
+  // enseñar "importaste esta playlist el DD-MMM; desde entonces han añadido N vídeos nuevos" en
+  // próximas importaciones de la misma. `songs_count` acumula las publicadas DESDE la 1ª vez (así no
+  // hace falta recomputar escaneando el catálogo entero, y refleja la actividad real de importación).
+  // Usamos `added` + `byId` para contar solo las que de verdad se añadieron (las republished y las que
+  // reventaron por `throw` no cuentan — a `throw` ni siquiera se llega aquí).
+  const byPlaylist = new Map();
+  for (const addedRow of added) {
+    const song = byId.get(addedRow.id);
+    const fid = song?.folder_id;
+    if (isYoutubePlaylistId(fid)) byPlaylist.set(fid, (byPlaylist.get(fid) ?? 0) + 1);
+  }
+  if (byPlaylist.size > 0) {
+    if (!Array.isArray(next.imported_playlists)) next.imported_playlists = [];
+    const nowIso = new Date().toISOString();
+    const byPlaylistId = new Map(next.imported_playlists.map((p) => [p.playlist_id, p]));
+    for (const [playlistId, countFromBatch] of byPlaylist) {
+      let entry = byPlaylistId.get(playlistId);
+      // El folder autocreado de la playlist tiene `name = folder_name ?? album ?? playlistId`; lo reusamos
+      // para `name` humano en imported_playlists (si no existe ya una entrada previa).
+      const folder = next.folders.find((f) => f.id === playlistId);
+      const folderName = folder?.name ?? playlistId;
+      if (!entry) {
+        entry = {
+          playlist_id: playlistId,
+          name: folderName,
+          first_imported_at: nowIso,
+          last_imported_at: nowIso,
+          songs_count: countFromBatch,
+        };
+        next.imported_playlists.push(entry);
+        byPlaylistId.set(playlistId, entry);
+      } else {
+        entry.last_imported_at = nowIso;
+        entry.songs_count = (Number.isInteger(entry.songs_count) ? entry.songs_count : 0) + countFromBatch;
+        // Actualiza el nombre si el folder se renombró.
+        if (folderName) entry.name = folderName;
+      }
+    }
   }
   const event = { kind: 'buzon_publish', added, ...(republished.length ? { republished } : {}) };
   return { catalog: next, event };

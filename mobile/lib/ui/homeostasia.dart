@@ -5,6 +5,7 @@ import '../local_audio.dart';
 import '../services.dart';
 import '../shared_upload.dart';
 import '../theme.dart';
+import '../worker_catalog_client.dart' show PlaylistInfo;
 import '../youtube_dedup.dart';
 import '../youtube_importer.dart';
 import 'common.dart';
@@ -175,6 +176,19 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
     });
     List<YoutubeImportedAudio>? imported;
     try {
+      // Memoria entre importaciones (#2, 2026-12-23): si el URL trae `list=<playlistId>` preguntamos al Worker
+      // qué sabe de esa playlist antes de listar: fechas y vídeos ya en la biblioteca. Si falla (red, 404,
+      // Worker apagado), la importación sigue sin mostrar la pancarta — no bloquea nada.
+      final playlistId = youtubePlaylistIdFromUrl(youtubeUrl);
+      PlaylistInfo? playlistInfo;
+      final workerCatalog = widget.services.workerCatalog;
+      if (playlistId.isNotEmpty && workerCatalog != null) {
+        try {
+          playlistInfo = await workerCatalog.playlistInfo(playlistId);
+        } catch (_) {
+          playlistInfo = null;
+        }
+      }
       // Dedup con la biblioteca ANTES de convertir: al proxy de playlist le pedimos la lista, cruzamos con lo que ya
       // tienes por `library_match` (ADR-0046) y, si hay solape, preguntamos qué quieres descargar. Ahorra tiempo,
       // tráfico y cupo diario del conversor (ADR-0045).
@@ -187,7 +201,7 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
       // por fila y decide qué se descarga de verdad — así una sola IA tolerante que marca de más o de menos no
       // le encierra en «todas» o «ninguna». Un vídeo suelto (total == 1) sin solape no abre la pantalla.
       if (dedup.alreadyCount > 0 || dedup.total > 1) {
-        final selection = await _showPlaylistReviewSheet(dedup);
+        final selection = await _showPlaylistReviewSheet(dedup, playlistInfo: playlistInfo);
         if (selection == null) {
           _show('Importación cancelada.');
           return;
@@ -252,11 +266,49 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
     setState(() => _status = message);
   }
 
+  /// Texto humano de la pancarta "memoria entre importaciones" (#2, 2026-12-23). Ej:
+  /// «Ya importaste esta playlist el 15 nov 2026. Canciones en tu biblioteca: 42. Vídeos nuevos
+  /// desde entonces: 3.»
+  static String _memoryBannerText(PlaylistInfo info, YoutubeDedupResult dedup) {
+    final last = info.lastImportedAt;
+    final knownIds = info.knownVideoIds.toSet();
+    // "Vídeos nuevos desde entonces": pistas de la playlist actual cuyo videoId NO está en known.
+    var newSinceThen = 0;
+    for (final track in dedup.all) {
+      final vid = youtubeVideoIdFromUrl(track.url);
+      if (vid.isEmpty || !knownIds.contains(vid)) newSinceThen += 1;
+    }
+    final dateText = last != null ? _formatDateEs(last.toLocal()) : null;
+    final buf = StringBuffer();
+    if (dateText != null) {
+      buf.write('Ya importaste esta playlist el $dateText. ');
+    } else {
+      buf.write('Ya importaste esta playlist antes. ');
+    }
+    buf.write('Canciones tuyas vinculadas: ${info.songsCount}. ');
+    buf.write('Vídeos nuevos desde entonces: $newSinceThen.');
+    return buf.toString();
+  }
+
+  static const _monthsEs = [
+    'ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic',
+  ];
+
+  static String _formatDateEs(DateTime date) {
+    final day = date.day.toString().padLeft(2, '0');
+    final month = _monthsEs[date.month - 1];
+    return '$day $month ${date.year}';
+  }
+
   /// Preview granular antes de importar (#1, 2026-12-23): muestra la playlist completa con checkbox por pista,
   /// pre-seleccionando solo las que NO están ya en la biblioteca. Permite marcar/desmarcar cualquiera, por si
   /// la regla tolerante falla (quiere una «otra versión» que detectó como duplicada, o quiere saltar alguna nueva).
-  /// Devuelve la lista final a descargar o null si se cancela.
-  Future<List<YoutubeTrack>?> _showPlaylistReviewSheet(YoutubeDedupResult dedup) async {
+  /// Si [playlistInfo] viene no nulo y el usuario ya importó esta playlist, pinta en la cabecera cuándo lo hizo
+  /// y cuántos vídeos nuevos hay desde entonces (#2, 2026-12-23). Devuelve la lista final o null si se cancela.
+  Future<List<YoutubeTrack>?> _showPlaylistReviewSheet(
+    YoutubeDedupResult dedup, {
+    PlaylistInfo? playlistInfo,
+  }) async {
     final alreadyIds = Set<YoutubeTrack>.identity()..addAll(dedup.skipped);
     final selected = Set<YoutubeTrack>.identity()..addAll(dedup.toDownload);
     return showModalBottomSheet<List<YoutubeTrack>>(
@@ -301,6 +353,21 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
                                 .bodyMedium
                                 ?.copyWith(color: palette.outline),
                           ),
+                          if (playlistInfo != null && playlistInfo.previouslyImported) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              key: const Key('playlist-review-memory'),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: palette.elevated,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                _memoryBannerText(playlistInfo, dedup),
+                                style: Theme.of(builderContext).textTheme.bodySmall,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 10),
                           Wrap(
                             spacing: 8,

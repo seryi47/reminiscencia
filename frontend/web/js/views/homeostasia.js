@@ -2,7 +2,7 @@
 import { summaryText } from '../cuidador/subida-estado.js';
 import { el, openDialog } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
-import { filterYoutubePlaylist } from '../youtube-dedup.js';
+import { filterYoutubePlaylist, youtubePlaylistIdFromUrl, youtubeVideoIdFromUrl } from '../youtube-dedup.js';
 
 // ==================================================
 // CONFIGURACIÓN
@@ -18,6 +18,9 @@ const CONVERTER_ENDPOINTS = {
 
 // Endpoint del backend que utiliza yt-dlp para listar los vídeos sin descargarlos.
 const PLAYLIST_ENDPOINT = '/api/youtube/playlist';
+// Memoria entre importaciones (2026-12-23): el Worker devuelve known_video_ids y fechas de la última vez
+// que esta playlist se importó (catalog.imported_playlists). Si falla, la importación sigue sin pancarta.
+const PLAYLIST_INFO_ENDPOINT = '/api/catalogo/playlist-info';
 
 const CONFIG = {
   format: 'wav',
@@ -292,17 +295,81 @@ function conversionStatusLabel({ status, queuePosition, queueLength, progress } 
   return status || 'estado desconocido';
 }
 
+/**
+ * Memoria entre importaciones (2026-12-23): si el URL del input trae `list=<playlistId>`, preguntamos al
+ * Worker qué sabe de esa playlist antes de listar. Si la respuesta no está o falla, devolvemos null y la
+ * importación sigue sin pancarta — nunca bloquea el flujo. `known_video_ids` se usa para contar «vídeos
+ * nuevos desde entonces» mirando cuáles del listado NO están ya en la biblioteca por ese videoId.
+ */
+async function fetchPlaylistInfo(playlistUrl, signal) {
+  const playlistId = youtubePlaylistIdFromUrl(playlistUrl);
+  if (!playlistId) return null;
+  try {
+    const response = await fetch(
+      `${PLAYLIST_INFO_ENDPOINT}?id=${encodeURIComponent(playlistId)}`,
+      { method: 'GET', headers: { Accept: 'application/json' }, signal },
+    );
+    if (!response.ok) return null;
+    const data = await response.json().catch(() => null);
+    if (!data || data.ok !== true) return null;
+    const knownRaw = Array.isArray(data.known_video_ids) ? data.known_video_ids : [];
+    return {
+      playlistId,
+      knownVideoIds: knownRaw.filter((v) => typeof v === 'string' && v),
+      firstImportedAt: typeof data.first_imported_at === 'string' ? data.first_imported_at : null,
+      lastImportedAt: typeof data.last_imported_at === 'string' ? data.last_imported_at : null,
+      songsCount: Number.isInteger(data.songs_count) ? data.songs_count : knownRaw.length,
+      name: typeof data.name === 'string' ? data.name : null,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Formatea una ISO como «15 nov 2026», en español. Devuelve cadena vacía si no es fecha válida. */
+function formatDateEs(iso) {
+  if (typeof iso !== 'string' || !iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${day} ${months[date.getMonth()]} ${date.getFullYear()}`;
+}
+
+/** Texto de la pancarta «memoria entre importaciones». */
+function memoryBannerText(info, dedup) {
+  const dateText = info.lastImportedAt ? formatDateEs(info.lastImportedAt) : '';
+  const known = new Set(info.knownVideoIds);
+  let newSinceThen = 0;
+  for (const item of dedup.all) {
+    const vid = item?.videoId || youtubeVideoIdFromUrl(item?.url ?? '');
+    if (!vid || !known.has(vid)) newSinceThen += 1;
+  }
+  const head = dateText
+    ? `Ya importaste esta playlist el ${dateText}.`
+    : 'Ya importaste esta playlist antes.';
+  return `${head} Canciones tuyas vinculadas: ${info.songsCount}. Vídeos nuevos desde entonces: ${newSinceThen}.`;
+}
+
 // Diálogo que resume cuántas canciones de la playlist ya están en la biblioteca y ofrece descargar solo las nuevas
 // o todas igualmente (ADR-0019 ampliado). Devuelve 'new' | 'all' | 'cancel'.
-async function askPlaylistDedupChoice(dedup) {
+async function askPlaylistDedupChoice(dedup, { playlistInfo = null } = {}) {
   const result = await openDialog({
     title: 'Esta playlist se solapa con tu biblioteca',
     testid: 'playlist-dedup',
     render: (body, close) => {
-      body.append(
+      const children = [
         el('p', { class: 'dialog-text' },
           `${dedup.total} canciones en la playlist · ${dedup.alreadyCount} ya las tienes · ${dedup.newCount} nuevas por descargar.`,
         ),
+      ];
+      if (playlistInfo && playlistInfo.lastImportedAt) {
+        children.push(el('p', {
+          class: 'dialog-text',
+          'data-testid': 'playlist-dedup-memory',
+        }, memoryBannerText(playlistInfo, dedup)));
+      }
+      children.push(
         el('p', { class: 'dialog-text' },
           'Puedes saltarte las que ya tienes o descargarlas igual (por si quieres otra versión).',
         ),
@@ -321,6 +388,7 @@ async function askPlaylistDedupChoice(dedup) {
           }, `Descargar solo nuevas (${dedup.newCount})`),
         ),
       );
+      body.append(...children);
     },
     initialFocus: (dialog) => dialog.querySelector('[data-testid="playlist-dedup-new"]'),
   });
@@ -1113,6 +1181,9 @@ function homeostasiaPanel(ctx, close) {
       status.textContent =
         'Leyendo YouTube…';
 
+      // Memoria entre importaciones (2026-12-23): pre-fetch al Worker de qué sabe de esta playlist. Se lanza en
+      // paralelo con el listPlaylist para no añadir latencia perceptible (lo normal es que se resuelva antes).
+      const playlistInfoPromise = fetchPlaylistInfo(playlistUrl, controller.signal);
       const { items, album } = await listarPlaylist(playlistUrl, controller.signal);
       failedAlbum = album;
 
@@ -1127,7 +1198,8 @@ function homeostasiaPanel(ctx, close) {
       const dedup = filterYoutubePlaylist(items, ctx.librarySongs?.() ?? []);
       let itemsToConvert = dedup.toDownload;
       if (dedup.alreadyCount > 0 && dedup.newCount < dedup.total) {
-        const choice = await askPlaylistDedupChoice(dedup);
+        const playlistInfo = await playlistInfoPromise.catch(() => null);
+        const choice = await askPlaylistDedupChoice(dedup, { playlistInfo });
         if (choice === 'cancel') {
           status.textContent = 'Importación cancelada.';
           return;

@@ -449,6 +449,45 @@ export async function handleCatalogWait(request, env) {
   return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
 }
 
+/** GET /api/catalogo/playlist-info?id=<playlist_id> — memoria entre importaciones (2026-12-23).
+ *  Devuelve `{known_video_ids, last_imported_at, first_imported_at, songs_count, name}` para que el cliente
+ *  pueda enseñar "importaste esta playlist el DD-MMM; han añadido N vídeos nuevos desde entonces" antes de
+ *  convertir. `known_video_ids` se obtiene mirando las canciones del catálogo cuyo `folder_id === id`; no se
+ *  escanea todo (filtro por folder). Sin entrada previa en imported_playlists, las fechas quedan null pero los
+ *  known_video_ids se devuelven igual (un usuario puede haber importado hace meses sin que estuviera el campo).
+ */
+export async function handleCatalogPlaylistInfo(request, env) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return jsonResponse(405, { ok: false, error: 'Solo se admite GET.' });
+  }
+  if (!env?.PUBLIC_BUCKET) return catalogBucketMissing();
+  const url = new URL(request.url);
+  const playlistId = (url.searchParams.get('id') ?? '').trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(playlistId)) {
+    return jsonResponse(400, { ok: false, error: 'Falta "id" o no tiene forma de playlist ID.' });
+  }
+  const catalog = await readCatalog(env.PUBLIC_BUCKET);
+  if (!catalog) return catalogNotMigrated();
+  const knownVideoIds = [];
+  for (const song of catalog.songs) {
+    if (song?.folder_id !== playlistId) continue;
+    const vid = song.youtube_video_id;
+    if (typeof vid === 'string' && vid) knownVideoIds.push(vid);
+  }
+  const entry = Array.isArray(catalog.imported_playlists)
+    ? catalog.imported_playlists.find((p) => p?.playlist_id === playlistId)
+    : null;
+  return jsonResponse(200, {
+    ok: true,
+    playlist_id: playlistId,
+    known_video_ids: knownVideoIds,
+    first_imported_at: entry?.first_imported_at ?? null,
+    last_imported_at: entry?.last_imported_at ?? null,
+    songs_count: Number.isInteger(entry?.songs_count) ? entry.songs_count : knownVideoIds.length,
+    name: entry?.name ?? null,
+  });
+}
+
 /** Devuelve true si la ruta es una de las nuevas del catálogo (para router). */
 export function isCatalogRoute(path) {
   return path === '/api/catalogo/latest'
@@ -457,6 +496,7 @@ export function isCatalogRoute(path) {
     || path === '/api/catalogo/edit'
     || path === '/api/catalogo/rollback'
     || path === '/api/catalogo/historial'
+    || path === '/api/catalogo/playlist-info'
     || path === '/api/buzon/publish'
     || path === '/api/catalogo/snapshot/latest'
     || path === '/api/catalogo/feed.atom'
@@ -472,6 +512,7 @@ export async function handleCatalogRoute(path, request, env) {
     case '/api/catalogo/edit': return handleCatalogEdit(request, env);
     case '/api/catalogo/rollback': return handleCatalogRollback(request, env);
     case '/api/catalogo/historial': return handleCatalogHistorial(request, env);
+    case '/api/catalogo/playlist-info': return handleCatalogPlaylistInfo(request, env);
     case '/api/buzon/publish': return handleBuzonPublish(request, env);
     case '/api/catalogo/snapshot/latest': return handleSnapshotLatest(request, env);
     case '/api/catalogo/feed.atom': return handleFeedAtom(request, env);

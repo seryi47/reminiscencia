@@ -81,6 +81,30 @@ void main() {
       expect(youtubeVideoIdFromUrl(''), '');
     });
 
+    test('youtubePlaylistIdFromUrl: extrae `list=`, vacío si no lo hay o no cuadra el formato', () {
+      expect(
+        youtubePlaylistIdFromUrl('https://www.youtube.com/playlist?list=PLabc-123_XYZ'),
+        'PLabc-123_XYZ',
+      );
+      expect(
+        youtubePlaylistIdFromUrl('https://www.youtube.com/watch?v=abc&list=PL999'),
+        'PL999',
+      );
+      expect(youtubePlaylistIdFromUrl('https://www.youtube.com/watch?v=abc'), '');
+      expect(youtubePlaylistIdFromUrl(''), '');
+      // Supera 64 chars → vacío.
+      final long = 'A' * 65;
+      expect(
+        youtubePlaylistIdFromUrl('https://www.youtube.com/playlist?list=$long'),
+        '',
+      );
+      // `!` no está en el rango → vacío.
+      expect(
+        youtubePlaylistIdFromUrl('https://www.youtube.com/playlist?list=PL!nope'),
+        '',
+      );
+    });
+
     test('mezcla de ambos: cuenta y preserva orden', () {
       final library = [
         _song(id: 's1', title: 'Pólvora mojada', artist: 'Rayden', duration: 221),

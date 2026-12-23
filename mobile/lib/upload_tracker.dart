@@ -14,6 +14,7 @@ import 'library_store.dart';
 import 'local_audio.dart';
 import 'shared_upload.dart';
 import 'song.dart';
+import 'upload_fingerprint.dart';
 import 'worker_catalog_client.dart';
 import 'zip_audio.dart';
 
@@ -501,11 +502,13 @@ class UploadTracker extends ChangeNotifier {
     this.onPublished,
     ApiRoutes? routes,
     this.workerCatalog,
+    OpusFingerprinter? fingerprinter,
   }) : _routes = routes ?? apiRoutes,
        _clock = clock ?? DateTime.now,
        _timerFactory = timer ?? _periodic,
        _random = random ?? Random.secure(),
-       _knownIds = knownIds ?? (() => <String>{});
+       _knownIds = knownIds ?? (() => <String>{}),
+       _fingerprinter = fingerprinter ?? computeOpusFingerprint;
 
   /// Cliente del catálogo en el Worker (ADR-0052). Si está, la publicación del buzón es síncrona (POST
   /// /api/buzon/publish tras subir cada canción). Si es null, se cae al flujo antiguo (polling del catálogo
@@ -537,6 +540,11 @@ class UploadTracker extends ChangeNotifier {
 
   /// Ids del catálogo conocidos, si no se puede leer `songs.json` antes de subir.
   final Set<String> Function() _knownIds;
+
+  /// Función que calcula la huella acústica del Opus que se va a publicar (ADR-0048 Fase B, 2026-12-23).
+  /// Por defecto decodifica con FFmpeg a 16 kHz mono y llama a `fingerprint()`; en pruebas se inyecta una
+  /// que devuelve el payload fijo (y no necesita audio real).
+  final OpusFingerprinter _fingerprinter;
 
   final List<UploadEntry> _entries = [];
 
@@ -1052,6 +1060,18 @@ class UploadTracker extends ChangeNotifier {
     try {
       final latest = await catalog.getLatest();
       final version = latest?.version ?? 0;
+      // Huella acústica (ADR-0048 Fase B, 2026-12-23). Opcional: si falla, se publica sin ella y el
+      // filtro queda inerte para esta canción, pero NUNCA bloquea la publicación.
+      Map<String, Object?>? fp;
+      final opusPath = entry.opusPath;
+      if (opusPath != null) {
+        try {
+          fp = await _fingerprinter(opusPath);
+        } catch (error, stack) {
+          debugPrint('buzón: no se pudo calcular la huella acústica: $error\n$stack');
+          fp = null;
+        }
+      }
       final song = <String, Object?>{
         'sha256': item.sha256,
         'title': item.title,
@@ -1068,6 +1088,7 @@ class UploadTracker extends ChangeNotifier {
         // folder_id del payload (import de playlist YouTube/Spotify sin create_folder previo), usará
         // este campo como nombre; sin él la carpeta queda con el id crudo (PL... o similar).
         if (item.albumName != null && item.albumName!.isNotEmpty) 'folder_name': item.albumName,
+        'fingerprint': ?fp,
       };
       await catalog.buzonPublish(songs: [song], ifMatch: version);
       entry.stage = UploadStage.published;

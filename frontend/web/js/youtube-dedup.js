@@ -9,6 +9,24 @@
 import { isSameLibraryTrack } from './library-match.js';
 
 /**
+ * Extrae el id de la playlist YT del parámetro `list=` de una URL (memoria entre importaciones, 2026-12-23).
+ * Cadena vacía si no se puede. Espejo de `youtubePlaylistIdFromUrl` en mobile/lib/youtube_dedup.dart.
+ */
+export function youtubePlaylistIdFromUrl(url) {
+  if (typeof url !== 'string' || !url) return '';
+  try {
+    const uri = new URL(url);
+    const list = uri.searchParams.get('list');
+    if (!list) return '';
+    // Mismo rango que acepta el Worker: `[A-Za-z0-9_-]{1,64}`.
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(list)) return '';
+    return list;
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
  * Extrae el id del vídeo YT de una URL (`?v=…` o `youtu.be/…`), para dedup «duro» por videoId (ADR-0026 ampliado,
  * 2026-12-23). Cadena vacía si no se puede. Espejo de `youtubeVideoIdFromUrl` en mobile/lib/youtube_dedup.dart.
  */

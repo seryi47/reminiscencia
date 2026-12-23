@@ -136,6 +136,39 @@ class WorkerCatalogClient {
     );
   }
 
+  /// Memoria entre importaciones (2026-12-23): devuelve lo que el Worker sabe de una playlist YouTube
+  /// previamente importada (`known_video_ids`, fechas, conteo). Si la playlist nunca se ha importado,
+  /// devuelve un `PlaylistInfo` con fechas nulas y `knownVideoIds` vacío (no lanza). Devuelve null si
+  /// la respuesta no se puede interpretar: el caller enseña el preview normal sin pancarta.
+  Future<PlaylistInfo?> playlistInfo(String playlistId) async {
+    final encoded = Uri.encodeQueryComponent(playlistId);
+    final response = await _get('/api/catalogo/playlist-info?id=$encoded');
+    if (response.statusCode != 200) return null;
+    try {
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (body is! Map) return null;
+      final knownRaw = body['known_video_ids'];
+      final known = <String>[
+        if (knownRaw is List)
+          for (final v in knownRaw) if (v is String && v.isNotEmpty) v,
+      ];
+      DateTime? parseIso(Object? v) {
+        if (v is! String || v.isEmpty) return null;
+        return DateTime.tryParse(v);
+      }
+      return PlaylistInfo(
+        playlistId: playlistId,
+        knownVideoIds: known,
+        firstImportedAt: parseIso(body['first_imported_at']),
+        lastImportedAt: parseIso(body['last_imported_at']),
+        songsCount: body['songs_count'] is int ? body['songs_count'] as int : known.length,
+        name: body['name'] is String ? body['name'] as String : null,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Últimos N eventos del historial.
   Future<List<Map<String, Object?>>> historial({int limit = 100}) async {
     final response = await _get('/api/catalogo/historial?limit=$limit');
@@ -444,6 +477,29 @@ class CatalogLatest {
   final String etag;
 
   int get version => (body['version'] as num?)?.toInt() ?? 0;
+}
+
+/// Memoria de importaciones previas de una playlist YouTube (2026-12-23). Lo devuelve
+/// `WorkerCatalogClient.playlistInfo`. Si no hay entrada previa, las fechas son null y
+/// `knownVideoIds` puede ser vacío.
+class PlaylistInfo {
+  const PlaylistInfo({
+    required this.playlistId,
+    required this.knownVideoIds,
+    required this.firstImportedAt,
+    required this.lastImportedAt,
+    required this.songsCount,
+    required this.name,
+  });
+
+  final String playlistId;
+  final List<String> knownVideoIds;
+  final DateTime? firstImportedAt;
+  final DateTime? lastImportedAt;
+  final int songsCount;
+  final String? name;
+
+  bool get previouslyImported => lastImportedAt != null;
 }
 
 /// Se lanza cuando el Worker rechaza una canción del buzón con 409 por sha256 duplicado (ADR-0052).

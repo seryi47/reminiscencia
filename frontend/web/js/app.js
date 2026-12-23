@@ -47,6 +47,7 @@ import {
   saveUploadCopy,
 } from './cuidador/subida-local.js';
 import { sendOpusSmart } from './cuidador/subida-publica.js';
+import { computeFingerprintForOpus } from './cuidador/fingerprint-opus.js';
 import { sha256Hex as sha256HexWeb } from './cuidador/subida-presigned.js';
 import { expandSelection } from './cuidador/subida-zip.js';
 import { duplicateMessage, findUploadDuplicates } from './duplicates.js';
@@ -1491,6 +1492,11 @@ function createUploads({ authFetch = null } = {}) {
       ? async ({ bytes, sha256, sizeBytes, item, converted }) => {
           const hash = sha256 ?? (bytes ? await sha256HexWeb(bytes) : null);
           if (!hash) return;
+          // ADR-0048 Fase B (2026-12-23): calculamos la huella acústica del Opus que acabamos de subir y la mandamos
+          // al Worker. Si la misma GRABACIÓN ya está en la biblioteca (misma huella, otro sha256 por recompresión o
+          // metadatos distintos), el Worker la rechaza con 409 o republica si estaba despublicada. Un fallo aquí no
+          // bloquea: se publica sin el campo y el filtro queda inerte para esa canción.
+          const fingerprint = bytes ? await computeFingerprintForOpus(bytes) : null;
           const payload = {
             sha256: hash,
             title: item.title,
@@ -1508,6 +1514,7 @@ function createUploads({ authFetch = null } = {}) {
             // `folder_name` con el título real de la playlist evita que la carpeta quede con nombre feo
             // (sería el id PL... sin más). Ver catalog-actions.js:addBuzonSongs.
             ...(item.album?.name ? { folder_name: item.album.name } : {}),
+            ...(fingerprint ? { fingerprint } : {}),
           };
           try {
             await publishBuzon([payload]);

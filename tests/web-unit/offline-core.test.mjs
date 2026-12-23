@@ -522,6 +522,9 @@ describe('cobertura de SHELL_ASSETS', () => {
     '/js/cuidador/subida-estado.js',
     '/js/cuidador/subida-zip.js',
     '/js/cuidador/zip.js',
+    // Helper de huella acústica para publicaciones del buzón (ADR-0048 Fase B): se importa desde app.js como el resto
+    // de módulos cuidador/, pero sigue su misma convención (fuera del shell inicial; se cachea al primer uso).
+    '/js/cuidador/fingerprint-opus.js',
     // Helper del preflight de cache YouTube (ADR-0052): se importa bajo demanda desde homeostasia, no en el shell inicial.
     '/js/youtube-cache-client.js',
     // Recortador de audio (ADR-0053): WaveSurfer + ffmpeg-wasm, cargado solo al abrir el editor desde el menú contextual.

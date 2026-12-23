@@ -3,7 +3,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterYoutubePlaylist, youtubeVideoIdFromUrl } from '../../frontend/web/js/youtube-dedup.js';
+import { filterYoutubePlaylist, youtubeVideoIdFromUrl, youtubePlaylistIdFromUrl } from '../../frontend/web/js/youtube-dedup.js';
 
 const song = ({ id, title, artist = '', durationS = 180, youtubeVideoId }) => ({ id, title, artist, durationS, youtubeVideoId });
 const ytItem = ({ title, artist = '', videoId }) => ({ url: videoId ? `https://youtu.be/${videoId}` : `https://youtu.be/${title}`, title, artist });
@@ -62,6 +62,26 @@ describe('filterYoutubePlaylist (ADR-0019 + ADR-0046)', () => {
     assert.equal(youtubeVideoIdFromUrl('https://youtu.be/xyz-789'), 'xyz-789');
     assert.equal(youtubeVideoIdFromUrl('https://example.com/nope'), '');
     assert.equal(youtubeVideoIdFromUrl(''), '');
+  });
+
+  test('youtubePlaylistIdFromUrl: extrae el param list=, vacío si falta o no cuadra el formato', () => {
+    assert.equal(
+      youtubePlaylistIdFromUrl('https://www.youtube.com/playlist?list=PLabc-123_XYZ'),
+      'PLabc-123_XYZ',
+    );
+    assert.equal(
+      youtubePlaylistIdFromUrl('https://www.youtube.com/watch?v=abc&list=PL999'),
+      'PL999',
+    );
+    assert.equal(youtubePlaylistIdFromUrl('https://www.youtube.com/watch?v=abc'), '');
+    assert.equal(youtubePlaylistIdFromUrl(''), '');
+    // Supera el tope de 64 caracteres → vacío.
+    assert.equal(
+      youtubePlaylistIdFromUrl(`https://www.youtube.com/playlist?list=${'A'.repeat(65)}`),
+      '',
+    );
+    // Caracter inválido («!») → vacío.
+    assert.equal(youtubePlaylistIdFromUrl('https://www.youtube.com/playlist?list=PL!nope'), '');
   });
 
   test('mezcla preserva orden y cuenta correctamente', () => {
