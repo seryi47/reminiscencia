@@ -216,7 +216,9 @@ describe('localStorage', () => {
       base('sin-copia', { state: S.CONVERTING }),
       base('hecha', { state: S.PUBLISHED, songId: 'S5' }),
     ]);
-    const restored = parseItems(raw);
+    // Auto-limpieza 2026-12-24: pasamos `now` cerca del savedAt=50 para que la fantasma `esperando` NO se descarte
+    // por tiempo. El test de fantasma (stuck) está en el bloque siguiente.
+    const restored = parseItems(raw, { now: 100 });
     assert.deepEqual(restored.map((item) => [item.key, item.state, item.error]), [
       ['esperando', S.PUBLISHING, null],
       ['subiendo', S.ERROR, INTERRUPTED_TEXT],
@@ -227,6 +229,21 @@ describe('localStorage', () => {
     assert.equal(restored[0].serverName, 'esperando.opus');
     assert.deepEqual(restored[0].album, album);
     assert.equal(restored[1].retryable, true);
+  });
+
+  test('fantasma: PUBLISHING sin localId que lleva >10 min guardada se descarta al leer (fix 2026-12-24)', () => {
+    const base = (key, extra) => ({ ...createItem({ key, name: `${key}.wav`, title: key }), ...extra });
+    const raw = serializeItems([
+      base('fantasma-sin-copia', { state: S.PUBLISHING, savedAt: 1_000, knownIds: ['S2'], serverName: 'x.opus' }),
+      base('viva-con-copia', { state: S.PUBLISHING, savedAt: 1_000, localId: 'L0000000000000003', knownIds: ['S3'] }),
+    ]);
+    const now = 1_000 + 11 * 60 * 1000;
+    const restored = parseItems(raw, { now });
+    // fantasma-sin-copia: PUBLISHING + savedAt viejo + sin localId → descartada.
+    // viva-con-copia: PUBLISHING + savedAt viejo + CON localId → sobrevive (podrá reintentarse manualmente).
+    assert.deepEqual(restored.map((i) => [i.key, i.state]), [
+      ['viva-con-copia', S.PUBLISHING],
+    ]);
   });
 
   test('lo que no se puede leer se descarta sin fallar', () => {

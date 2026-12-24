@@ -169,9 +169,10 @@ describe('gestor con canciones de un ZIP', () => {
   test('el grupo se guarda con lo pendiente y vuelve al recargar', () => {
     const group = { key: 'z9', name: 'Álbum.zip', songs: 12, ignored: 3 };
     const raw = serializeItems([{ key: 'k1', name: '01 Vals.mp3', title: '01 Vals', state: S.PUBLISHING, localId: 'L1', savedAt: 5, knownIds: [], group }]);
-    const [item] = parseItems(raw);
+    // Auto-limpieza 2026-12-24: pasamos `now` cerca del savedAt para que la entrada sobreviva.
+    const [item] = parseItems(raw, { now: 100 });
     assert.deepEqual(item.group, group);
-    const [sinGrupo] = parseItems(serializeItems([{ key: 'k2', name: 'a.wav', title: 'a', state: S.PUBLISHING, savedAt: 5, knownIds: [], group: { key: '', name: 'x' } }]));
+    const [sinGrupo] = parseItems(serializeItems([{ key: 'k2', name: 'a.wav', title: 'a', state: S.PUBLISHING, savedAt: 5, localId: 'L2', knownIds: [], group: { key: '', name: 'x' } }]), { now: 100 });
     assert.equal(sinGrupo.group, null, 'un grupo mal formado se descarta');
   });
 });

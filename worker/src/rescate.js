@@ -9,6 +9,8 @@
 //   POST /api/admin/rescate/preparar?uploadId=…   → {sha256, durationS, sizeBytes, title}
 //   POST /api/admin/rescate/finalizar?uploadId=…
 //        body { songId }                          → mueve el Opus al público y limpia entrada/
+//   POST /api/admin/rescate/descartar?uploadId=…  → borra entrada/<uploadId>/ sin publicar (basura truncada)
+//   POST /api/admin/rescate/descartar-basura      → borra TODAS las entradas con totalBytes < minBytes (default 5 MB)
 
 import { isAuthorized } from './auth.js';
 
@@ -26,7 +28,9 @@ function jsonResponse(status, body, extraHeaders = {}) {
 export function isRescateRoute(path) {
   return path === '/api/admin/entradas-pendientes'
     || path === '/api/admin/rescate/preparar'
-    || path === '/api/admin/rescate/finalizar';
+    || path === '/api/admin/rescate/finalizar'
+    || path === '/api/admin/rescate/descartar'
+    || path === '/api/admin/rescate/descartar-basura';
 }
 
 export async function handleRescateRoute(path, request, env) {
@@ -37,7 +41,52 @@ export async function handleRescateRoute(path, request, env) {
   if (path === '/api/admin/entradas-pendientes') return handleListEntradas(env);
   if (path === '/api/admin/rescate/preparar') return handlePreparar(request, env);
   if (path === '/api/admin/rescate/finalizar') return handleFinalizar(request, env);
+  if (path === '/api/admin/rescate/descartar') return handleDescartar(request, env);
+  if (path === '/api/admin/rescate/descartar-basura') return handleDescartarBasura(request, env);
   return jsonResponse(404, { ok: false, error: 'Ruta desconocida.' });
+}
+
+/** Borra un prefijo `entrada/<uploadId>/` entero sin publicarlo (basura truncada que no debe entrar al catálogo). */
+async function handleDescartar(request, env) {
+  if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'POST.' });
+  const uploadId = new URL(request.url).searchParams.get('uploadId');
+  if (!uploadId) return jsonResponse(400, { ok: false, error: 'Falta uploadId.' });
+  const listing = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 1000 });
+  await Promise.all(listing.objects.map((o) => env.PRIVATE_BUCKET.delete(o.key)));
+  return jsonResponse(200, { ok: true, uploadId, deletedKeys: listing.objects.length });
+}
+
+/** Barrido: borra TODAS las entradas con totalBytes < minBytes (default 5 MB). Las que ya tengan manifiesto se
+ *  respetan (podrían estar siendo rescatadas ahora mismo). Devuelve el inventario borrado. */
+async function handleDescartarBasura(request, env) {
+  if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'POST.' });
+  const body = await request.json().catch(() => ({}));
+  const minBytes = Number.isFinite(body?.minBytes) ? Number(body.minBytes) : 5 * 1024 * 1024;
+  const sizes = new Map(); // uploadId → bytes acumulados
+  const hasManifest = new Set();
+  let cursor;
+  do {
+    const batch = await env.PRIVATE_BUCKET.list({ prefix: 'entrada/', cursor, limit: 1000 });
+    for (const obj of batch.objects) {
+      const match = obj.key.match(/^entrada\/([^/]+)\//);
+      if (!match) continue;
+      const id = match[1];
+      sizes.set(id, (sizes.get(id) ?? 0) + (obj.size ?? 0));
+      if (obj.key.endsWith('/manifest.json') || obj.key.endsWith('/combined.opus')) hasManifest.add(id);
+    }
+    cursor = batch.truncated ? batch.cursor : undefined;
+  } while (cursor);
+  const toDelete = [];
+  for (const [id, bytes] of sizes) {
+    if (hasManifest.has(id)) continue;
+    if (bytes >= minBytes) continue;
+    toDelete.push({ uploadId: id, bytes });
+  }
+  for (const { uploadId } of toDelete) {
+    const listing = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 1000 });
+    await Promise.all(listing.objects.map((o) => env.PRIVATE_BUCKET.delete(o.key)));
+  }
+  return jsonResponse(200, { ok: true, minBytes, deletedUploads: toDelete.length, deleted: toDelete });
 }
 
 async function handleListEntradas(env) {

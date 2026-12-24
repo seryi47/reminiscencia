@@ -397,8 +397,16 @@ const isText = (value) => typeof value === 'string' && value !== '';
  * Lee lo guardado y lo deja listo para seguir: lo que esperaba vuelve a «Publicándose» (con su fecha, así que el
  * plazo de 10 minutos se respeta), lo que estaba a medias con copia local queda en error con Reintentar y lo demás
  * se descarta. Nunca lanza.
+ *
+ * Auto-limpieza de fantasmas (2026-12-24): si una entrada lleva en «Publicándose…» o «SLOW» más de
+ * STUCK_PUBLISH_MAX_AGE_MS SIN copia local para reintentar, se descarta en silencio al cargar. Antes un lote
+ * cualquiera que fallara dejaba 4-20 entradas sin savedAt reciente que al recargar la web se re-metían en cola
+ * y rebotaban 423/503 contra el Worker para siempre (incidente 24-dic). Con copia local se mantiene como ERROR
+ * retryable para que el usuario decida; sin ella, no hay forma de recuperarla y desaparece.
  */
-export function parseItems(raw) {
+const STUCK_PUBLISH_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutos: coincide con maxWaitMs por defecto
+
+export function parseItems(raw, { now = Date.now() } = {}) {
   let data;
   try {
     data = JSON.parse(raw ?? 'null');
@@ -427,6 +435,9 @@ export function parseItems(raw) {
       savedAt: Number.isFinite(entry.savedAt) ? entry.savedAt : null,
     };
     if ((WAITING_STATES.includes(entry.state) || entry.state === S.SLOW) && base.savedAt !== null) {
+      // Si lleva más del plazo máximo publicándose y no tiene copia local para reintentar → fantasma: descartar.
+      const stuck = (now - base.savedAt) > STUCK_PUBLISH_MAX_AGE_MS && !base.localId;
+      if (stuck) continue;
       result.push({ ...base, state: entry.state === S.SLOW ? S.SLOW : S.PUBLISHING, fraction: 1 });
     } else if (base.localId) {
       const message = entry.state === S.ERROR && isText(entry.error) ? entry.error : INTERRUPTED_TEXT;
