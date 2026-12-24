@@ -119,6 +119,20 @@ class SonidosAudioHandler extends BaseAudioHandler
         AudioPlayer(
           handleInterruptions: false,
           audioPipeline: AudioPipeline(androidAudioEffects: [_loudness]),
+          // 2026-12-25: subimos el buffer del ExoPlayer a 180 s (defaults just_audio: 50 s). Canciones largas
+          // (>10 min, p. ej. álbumes completos importados) con red fluctuante disparaban rebuffers que, en
+          // Opus VBR, a veces resincronizan la posición a un punto cercano y el usuario percibe «salto».
+          // 180 s a ~128 kbps = ~3 MB por canción retenidos en RAM; aceptable para una app de música.
+          // bufferForPlayback sube a 5 s para arrancar con más margen; después del rebuffer 10 s.
+          audioLoadConfiguration: AudioLoadConfiguration(
+            androidLoadControl: AndroidLoadControl(
+              minBufferDuration: const Duration(seconds: 180),
+              maxBufferDuration: const Duration(seconds: 180),
+              bufferForPlaybackDuration: const Duration(seconds: 5),
+              bufferForPlaybackAfterRebufferDuration: const Duration(seconds: 10),
+              backBufferDuration: const Duration(seconds: 30),
+            ),
+          ),
         );
     unawaited(_loudness.setEnabled(true));
     // Todas las subs se guardan en `_playerSubs` para cancelarlas en dispose() (ADR-0036
