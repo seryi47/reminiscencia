@@ -11,6 +11,8 @@
 // (sólo título y artista), así que `isSameLibraryTrack` compara por título+artista en ese caso. `library_match` ya
 // decide correctamente cuando falta la duración de una de las dos canciones comparadas (ver `library_match.dart`).
 
+import 'package:flutter/foundation.dart' show compute;
+
 import 'duplicates.dart';
 import 'library_match.dart';
 import 'song.dart';
@@ -107,4 +109,23 @@ YoutubeDedupResult filterYoutubePlaylist(List<YoutubeTrack> tracks, List<Song> l
     }
   }
   return YoutubeDedupResult(all: tracks, toDownload: toDownload, skipped: skipped);
+}
+
+// 2026-12-25: el cross de 200 pistas × 607 catálogo = 121.400 comparaciones fuzzy bloqueó el main isolate y
+// disparó ANR «Reminiscencia no responde» al importar playlists grandes desde la APK (reproducido con la
+// playlist PLINZpJvQaDXA). Fix: ejecutar el filtrado en un isolate aparte vía `compute()`.
+YoutubeDedupResult _filterYoutubePlaylistIsolate(_FilterPlaylistArgs args) =>
+    filterYoutubePlaylist(args.tracks, args.librarySongs);
+
+class _FilterPlaylistArgs {
+  const _FilterPlaylistArgs(this.tracks, this.librarySongs);
+  final List<YoutubeTrack> tracks;
+  final List<Song> librarySongs;
+}
+
+Future<YoutubeDedupResult> filterYoutubePlaylistAsync(
+  List<YoutubeTrack> tracks,
+  List<Song> librarySongs,
+) {
+  return compute(_filterYoutubePlaylistIsolate, _FilterPlaylistArgs(tracks, librarySongs));
 }

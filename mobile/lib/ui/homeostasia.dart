@@ -195,7 +195,7 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
       final listed = await importer.listPlaylist(youtubeUrl, cancellation: cancellation);
       cancellation.throwIfCancelled();
       if (!mounted) return;
-      final dedup = filterYoutubePlaylist(listed, widget.services.library.catalogSongs);
+      final dedup = await filterYoutubePlaylistAsync(listed, widget.services.library.catalogSongs);
       List<YoutubeTrack> selected = dedup.toDownload;
       // Preview granular (#1, 2026-12-23): si hay solape O más de una pista, el usuario ve la lista con checkbox
       // por fila y decide qué se descarga de verdad — así una sola IA tolerante que marca de más o de menos no
