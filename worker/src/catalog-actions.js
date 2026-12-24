@@ -113,6 +113,22 @@ const ACTIONS = {
     song.folder_id = folderId ?? null;
     return { kind: 'move_song', song_id: song.id, folder_id: song.folder_id };
   },
+  /** ADR-0046 ampliado 2026-12-25: permite fijar la ganancia LUFS de una canción ya publicada, para que el pipeline
+   *  cliente (o scripts offline) pueda rellenar el `gain_db` sin tener que ejecutar `analizar_volumen.py` en cada
+   *  caso. Rango de cordura igual al que valida loudness.py (GAIN_MIN_DB=-15, GAIN_MAX_DB=12). `null` lo borra. */
+  set_gain_db(catalog, params) {
+    const song = findSong(catalog, params?.song_id);
+    const raw = params?.gain_db;
+    if (raw === null) {
+      delete song.gain_db;
+      return { kind: 'set_gain_db', song_id: song.id, gain_db: null };
+    }
+    if (!Number.isFinite(raw) || raw < -15 || raw > 12) {
+      throw new ActionError(400, 'set_gain_db: debe ser null o un número entre -15 y 12 dB.');
+    }
+    song.gain_db = raw;
+    return { kind: 'set_gain_db', song_id: song.id, gain_db: raw };
+  },
   move_folder(catalog, params) {
     const folder = findFolder(catalog, params?.folder_id);
     const parentId = params?.parent_id ?? null;
@@ -465,6 +481,12 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
     if (incoming?.cover_id) song.cover_id = incoming.cover_id;
     if (incoming?.source) song.source = incoming.source;
     if (incoming?.license) song.license = incoming.license;
+    // Normalización de volumen (ADR-0046): si el cliente ya midió y manda `gain_db`, lo aceptamos aquí para
+    // evitar tener que lanzar analizar_volumen.py después. Si no viene, lo rellenará ese script. Rango de cordura
+    // igual al que valida loudness.py (GAIN_MIN_DB=-15, GAIN_MAX_DB=12).
+    if (Number.isFinite(incoming?.gain_db) && incoming.gain_db >= -15 && incoming.gain_db <= 12) {
+      song.gain_db = incoming.gain_db;
+    }
     next.songs.push(song);
     if (song.sha256) bySha.set(song.sha256, song);
     byId.set(song.id, song);

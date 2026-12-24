@@ -718,14 +718,17 @@ describe('Media Session y destrucción', () => {
 });
 
 describe('normalización de volumen (ADR-0046)', () => {
-  const loud = track('loud', { gainDb: -6 }); // factor 10^(-6/20) ≈ 0.501
+  // 2026-12-25: tras subir el target a -14 LUFS en backend, el reproductor compensa sumando +2 dB a cada gain_db
+  // al aplicar, hasta que el próximo barrido re-mida todo. Los factores esperados reflejan ese +2.
+  const COMP = 2;
+  const loud = track('loud', { gainDb: -6 }); // -6+2 = -4 dB → factor 10^(-4/20) ≈ 0.631
   const quiet = track('quiet', { gainDb: 6 }); // positivo: el reproductor lo recorta a 1
   const plain = track('plain'); // sin gainDb
 
   test('atenúa un tema fuerte, no sube uno flojo de 1 y sin dato deja el volumen pleno', () => {
     const { audio, player } = setup({ volume: 1 });
     player.load([loud, quiet, plain], 0);
-    assert.ok(Math.abs(audio.volumeValue - Math.pow(10, -6 / 20)) < 1e-9, 'el fuerte se atenúa');
+    assert.ok(Math.abs(audio.volumeValue - Math.pow(10, (-6 + COMP) / 20)) < 1e-9, 'el fuerte se atenúa con compensación');
     player.next();
     assert.equal(audio.volumeValue, 1, 'el flojo no pasa de 1 (audio.volume no sube de 1)');
     player.next();
@@ -735,6 +738,6 @@ describe('normalización de volumen (ADR-0046)', () => {
   test('la ganancia se combina con el volumen base del usuario', () => {
     const { audio, player } = setup({ volume: 0.5 });
     player.load([loud], 0);
-    assert.ok(Math.abs(audio.volumeValue - 0.5 * Math.pow(10, -6 / 20)) < 1e-9);
+    assert.ok(Math.abs(audio.volumeValue - 0.5 * Math.pow(10, (-6 + COMP) / 20)) < 1e-9);
   });
 });

@@ -274,12 +274,18 @@ export function createPlayer(options = {}) {
     }
   }
 
+  // Compensación por el cambio de target -16 → -14 LUFS (2026-12-25, ADR-0046 ampliado). Las canciones medidas con el
+  // target viejo traen un gain_db 2 dB más atenuador del que les tocaría ahora; al sumar +2 al aplicar, suben un ~26 %.
+  // Bajar a 0 cuando el próximo barrido de analizar_volumen.py --force re-mida todo contra -14. Espejo de
+  // `kLoudnessCompensationDb` en mobile/lib/sonidos_audio_handler.dart.
+  const LOUDNESS_COMPENSATION_DB = 2.0;
+
   // Factor de volumen por normalización (ADR-0046): 10^(gainDb/20), recortado a 1 porque audio.volume no sube de 1 (solo se
   // atenúan los temas fuertes; subir los flojos necesitaría un GainNode). Sin gainDb o sin canción, factor 1 (sin cambios).
   function gainFactor() {
     const gainDb = current()?.track?.gainDb;
     if (typeof gainDb !== 'number' || !Number.isFinite(gainDb)) return 1;
-    const factor = Math.pow(10, gainDb / 20);
+    const factor = Math.pow(10, (gainDb + LOUDNESS_COMPENSATION_DB) / 20);
     return factor < 1 ? factor : 1;
   }
 
