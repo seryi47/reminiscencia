@@ -91,8 +91,13 @@ YOUTUBE_UPSTREAMS = "https://reminiscencia.netlify.app"
 #   2) Render (onrender.com) = backup Docker en Render free (4 workers, always-on vía cron horario del Worker).
 #                              Convierte en ~60-90s por canción. Se duerme con 15min inactividad; nuestro cron
 #                              horario /api/admin/convert-pool-health lo mantiene despierto.
-#   3) yttowav.org = último respaldo externo (40/día/IP, cola compartida con otros usuarios).
-CONVERT_UPSTREAMS = "https://convert.cometia.es,https://reminiscencia-convert.onrender.com,https://api.yttowav.org"
+# RETIRADO 2026-12-24: api.yttowav.org — bloqueado por Cloudflare WAF del operador (devuelve HTML 403 en
+# /api/convert aunque la raíz marketing diga 200). Con el health check real (POST con jobId esperado) ya
+# se marcaba caído, pero mientras no vuelva a admitir peticiones no tiene sentido tenerlo en el pool:
+# añade latencia (fetch con timeout) y, cuando el fallback de candidatos escogía su jobId, su /download
+# devolvía basura que el frontend luego tiraba como «demasiado corta». Mac+Render bastan sobradamente.
+# Si yttowav.org vuelve a estar accesible, re-añádelo al final: "...onrender.com,https://api.yttowav.org".
+CONVERT_UPSTREAMS = "https://convert.cometia.es,https://reminiscencia-convert.onrender.com"
 
 # Topic privado de ntfy.sh para notificaciones push del pool de conversores (ADR-0054 ampliado 2026-12-19).
 # Si está vacía, solo se logea console.error (fallback). Cuando un upstream lleva 3× checks horarios fallando
