@@ -498,8 +498,12 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // 2026-12-25: viewInsets.bottom = altura del teclado. Lo añadimos al padding para que el contenido se
+    // eleve cuando aparezca el teclado (antes tapaba el input y el botón de "Importar música").
+    final keyboardHeight = MediaQuery.of(context).viewInsets.bottom;
     return SafeArea(
       child: SingleChildScrollView(
+        padding: EdgeInsets.only(bottom: keyboardHeight),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
           child: Column(
