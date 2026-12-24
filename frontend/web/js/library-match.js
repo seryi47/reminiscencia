@@ -26,9 +26,72 @@ export const NEUTRAL_VERSION_TAGS = Object.freeze([
   'original mix',
 ]);
 
-const FEATURING = new Set(['ft', 'feat', 'featuring', 'con']);
+const FEATURING = new Set(['ft', 'feat', 'featuring', 'con', 'with']);
 const YEAR = '(?:19|20)\\d\\d';
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Palabras que NO aportan al matching fuzzy (ruido residual, artículos, preposiciones). Se quitan de la bolsa de
+ *  tokens antes de calcular el solape. Si queda poca cosa, el matcher cae a la regla estricta. */
+const FUZZY_STOPWORDS = new Set([
+  // Ruido YouTube superviviente a la normalización de duplicados:
+  'official', 'oficial', 'video', 'videoclip', 'music', 'mv', 'lyric', 'lyrics', 'audio', 'letra',
+  'visualizer', 'hd', 'hq', '4k', 'clean', 'version', 'edit', 'original', 'animated', 'live', 'remaster',
+  'remastered', 'remasterizado', 'remasterizada', 'radio', 'single', 'album', 'mix', 'bonus', 'track',
+  'disco', 'completo', 'full', 'teaser', 'trailer',
+  // Artículos/preposiciones es/en:
+  'de', 'del', 'la', 'las', 'el', 'los', 'un', 'una', 'y', 'o', 'a', 'al', 'en', 'the', 'a', 'an', 'of',
+  'and', 'or', 'to', 'in',
+]);
+
+/** Tags de versión que cambian la grabación (NO son la misma pista). Si aparecen en un lado y en el otro no,
+ *  es otra versión y el matcher debe decir false antes incluso del fuzzy. */
+const VERSION_CHANGING_TAGS = new Set([
+  'live', 'directo', 'vivo', 'concierto', 'concert', 'unplugged', 'session', 'sesion',
+  'acoustic', 'acustico', 'acustica',
+  'remix', 'rmx', 'bootleg', 'flip', 'mashup', 'dub',
+  'instrumental', 'karaoke',
+  'cover', 'tribute', 'tributo',
+  'acapella', 'acappella',
+  'demo',
+  'extended',
+  'nightcore', 'slowed', 'sped',
+]);
+
+/** Extrae los tags de versión presentes en el título normalizado (bolsa, para comparar asimetría entre dos pistas). */
+function versionTagsIn(title) {
+  if (!title) return new Set();
+  const key = normalizeDuplicateTitle(title); // preserva paréntesis cuyo contenido no es tag ni featuring (ej. "Song Remix")
+  const out = new Set();
+  for (const w of key.split(' ')) if (VERSION_CHANGING_TAGS.has(w)) out.add(w);
+  return out;
+}
+
+/** Tokens de contenido (>2 letras, no ruido, no stopword) de un título o artista normalizados. */
+function contentTokens(text) {
+  if (!text) return new Set();
+  const t = libraryTitleKey(text); // reutiliza la normalización estricta
+  const out = new Set();
+  for (const w of t.split(' ')) {
+    if (!w) continue;
+    if (w.length < 3 && !/^\d+$/.test(w)) continue; // mantiene "2" si es número; descarta letras sueltas
+    if (FUZZY_STOPWORDS.has(w)) continue;
+    out.add(w);
+  }
+  return out;
+}
+
+/** ¿Hay solape fuzzy? El conjunto PEQUEÑO debe estar contenido en el GRANDE en ≥ 80%, con al menos 2 tokens
+ *  en común (evita falsos positivos por una sola palabra). Para pistas muy cortas (1 token real: «Yelo»,
+ *  «Dákiti») basta con 1 coincidencia pero exige que los artistas solapen. */
+function fuzzySubsetOverlap(a, b, { minOverlap = 0.8, minShared = 2 } = {}) {
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+  if (small.size === 0) return { ok: false, shared: 0, ratio: 0 };
+  let shared = 0;
+  for (const t of small) if (big.has(t)) shared += 1;
+  const ratio = shared / small.size;
+  const effectiveMin = small.size === 1 ? 1 : minShared;
+  return { ok: shared >= effectiveMin && ratio >= minOverlap, shared, ratio };
+}
 
 /**
  * Clave de título para comparar presencia en biblioteca: la normalización de duplicados (minúsculas, sin acentos, sin ruido
@@ -73,27 +136,43 @@ export function isSameLibraryTrack(a, b) {
   const keyB = libraryTitleKey(b?.title);
   if (keyA === '') return false;
   const sameTitle = keyA === keyB;
-  // Cross ADR-0032 (2026-12-23): el título de un lado es «Artista - Título» del otro («Adele - Skyfall» de YouTube
-  // vs «Skyfall»+artist «Adele» del catálogo). Si cruzó aquí, el artista ya va incrustado y basta con la duración
-  // (si se conoce en ambos lados). Sin este cross, una playlist YouTube de 304 vídeos daba «todas nuevas» aunque
-  // ~190 ya estuvieran en la biblioteca.
   const keyBExp = (b?.artist ?? '').length > 0 ? libraryTitleKey(`${b.artist} ${b?.title}`) : '';
   const keyAExp = (a?.artist ?? '').length > 0 ? libraryTitleKey(`${a.artist} ${a?.title}`) : '';
   const crossA = keyBExp !== '' && keyA === keyBExp;
   const crossB = keyAExp !== '' && keyB === keyAExp;
-  if (!sameTitle && !crossA && !crossB) return false;
   const da = durationOf(a?.durationS);
   const db = durationOf(b?.durationS);
   const durationOk = da !== null && db !== null ? Math.abs(da - db) <= LIBRARY_MATCH_TOLERANCE_S : null;
-  if (!sameTitle && (crossA || crossB)) {
+
+  if (sameTitle || crossA || crossB) {
+    if (!sameTitle && (crossA || crossB)) return durationOk ?? true;
+    const ta = artistTokens(a?.artist);
+    const tb = artistTokens(b?.artist);
+    if (ta.length > 0 && tb.length > 0) {
+      if (sameArtistSet(ta, tb)) return true;
+      if (!(isSubset(ta, tb) || isSubset(tb, ta))) return false;
+      return durationOk ?? true;
+    }
     return durationOk ?? true;
   }
-  const ta = artistTokens(a?.artist);
-  const tb = artistTokens(b?.artist);
-  if (ta.length > 0 && tb.length > 0) {
-    if (sameArtistSet(ta, tb)) return true;
-    if (!(isSubset(ta, tb) || isSubset(tb, ta))) return false;
-    return durationOk ?? true; // solape parcial: sin las dos duraciones, se confía en el solape
-  }
-  return durationOk ?? true;
+
+  // Antes del fuzzy, descartar por asimetría de tags de versión: si un lado tiene «live/remix/acoustic/…» y
+  // el otro no → es otra grabación, aunque el nombre base coincida.
+  const vtA = versionTagsIn(a?.title);
+  const vtB = versionTagsIn(b?.title);
+  if (vtA.size !== vtB.size) return false;
+  for (const t of vtA) if (!vtB.has(t)) return false;
+
+  // Segunda puerta: matching FUZZY por tokens de contenido (ampliación 2026-12-24). Los títulos de YouTube llegan
+  // con tanto ruido descriptivo que la lista cerrada de etiquetas no cubre todos los casos («Kaze- Cálmate SIN
+  // AUTOTUNE 😱», «La Raíz - Radio Clandestina [DIRECTO]», «Pavos Reales con HERMANO L y SHABU ONE SHANT»). Si los
+  // tokens de contenido del catálogo (cortos: título + artista) están casi todos en el YouTube crudo → es la misma.
+  const bagA = new Set([...contentTokens(a?.title), ...contentTokens(a?.artist)]);
+  const bagB = new Set([...contentTokens(b?.title), ...contentTokens(b?.artist)]);
+  if (bagA.size === 0 || bagB.size === 0) return false;
+  const fuzzy = fuzzySubsetOverlap(bagA, bagB);
+  if (!fuzzy.ok) return false;
+  // Duración: si ambas están y no cuadran, NO es match (otra versión, directo, extendido…).
+  if (durationOk === false) return false;
+  return true;
 }

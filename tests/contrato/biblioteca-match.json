@@ -126,6 +126,54 @@
       "a": { "title": "La Raíz - Entre Poetas y Presos", "artist": "La Raíz Oficial" },
       "b": { "title": "Entre Poetas y Presos", "artist": "La Raíz" },
       "esperado": true
+    },
+    {
+      "nota": "featuring español «(con Mikky Ekko)» ahora cuenta como featuring en grupos (fix 2026-12-24)",
+      "a": { "title": "Stay (con Mikky Ekko)", "artist": "Rihanna" },
+      "b": { "title": "Stay", "artist": "Rihanna" },
+      "esperado": true
+    },
+    {
+      "nota": "featuring español «(con Dosseh)» vs biblioteca limpia",
+      "a": { "title": "Blue Lights (con Dosseh)", "artist": "Jorja Smith" },
+      "b": { "title": "Blue Lights", "artist": "Jorja Smith" },
+      "esperado": true
+    },
+    {
+      "nota": "grupo entero de ruido («Official Video - Clean Version») se elimina aunque la frase no sea tag exacta",
+      "a": { "title": "The Real Slim Shady (Official Video - Clean Version)", "artist": "Eminem" },
+      "b": { "title": "The Real Slim Shady", "artist": "Eminem" },
+      "esperado": true
+    },
+    {
+      "nota": "fuzzy: título YouTube con MUCHO ruido colateral («Prod. XX & YY», tracklist, feats) pero tokens de contenido coinciden",
+      "a": { "title": "KASE.O - 08. PAVOS REALES con HERMANO L, SHABU ONE SHANT y MCKLOPEDIA Prod. CRUDO MEANS RAW & KASE.O", "artist": "KaseO TV Oficial" },
+      "b": { "title": "Pavos Reales", "artist": "Kase.O" },
+      "esperado": true
+    },
+    {
+      "nota": "fuzzy: énfasis coloquial «Kaze- Cálmate SIN AUTOTUNE 😱» subido por otro canal (no Kaze) pero contenido = «Cálmate»",
+      "a": { "title": "Kaze- Cálmate SIN AUTOTUNE 😱", "artist": "Iker" },
+      "b": { "title": "Cálmate", "artist": "Kaze" },
+      "esperado": true
+    },
+    {
+      "nota": "fuzzy: «con GREEN VALLEY» como colab en el título YouTube con sufijo (LYRIC VIDEO)",
+      "a": { "title": "SFDK con GREEN VALLEY- CANTANDO BAJO LA VIDA  (LYRIC VIDEO)", "artist": "Boa Música Urbana" },
+      "b": { "title": "Cantando Bajo la Vida", "artist": "SFDK" },
+      "esperado": true
+    },
+    {
+      "nota": "fuzzy: artista uploader distinto («Doja Cat» canal) con feat.extra en título, mismo contenido",
+      "a": { "title": "Doja Cat - Tia Tamera (Official Video) ft. Rico Nasty", "artist": "Doja Cat" },
+      "b": { "title": "Tia Tamera", "artist": "Doja Cat" },
+      "esperado": true
+    },
+    {
+      "nota": "fuzzy: artista/título distintos → NO es la misma aunque compartan una palabra («Pavos»)",
+      "a": { "title": "Pavos del campo", "artist": "Otro Artista Totalmente Distinto" },
+      "b": { "title": "Pavos Reales", "artist": "Kase.O" },
+      "esperado": false
     }
   ]
 }

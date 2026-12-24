@@ -56,9 +56,24 @@ export const DUPLICATE_TAGS = Object.freeze([
   '4k',
 ]);
 export const FEATURING_MARKS = Object.freeze(['ft', 'feat', 'featuring']);
+/** Dentro de un grupo `(...)`, además de ft/feat/featuring cuentan como featuring los enlaces en español/inglés
+ *  «con» y «with». NO se añaden a FEATURING_MARKS top-level porque cortarían títulos legítimos tipo
+ *  «Hablando con Dios». Ampliación 2026-12-24 tras ver «Stay (con Mikky Ekko)» o «Blue Lights (con Dosseh)»
+ *  pasar como «nuevas» en Transferir música aunque la biblioteca tuviera «Stay» / «Blue Lights» ya. */
+export const FEATURING_IN_GROUPS = Object.freeze(['ft', 'feat', 'featuring', 'con', 'with']);
+/** Palabras-ruido sueltas: si TODAS las palabras del grupo están aquí, el grupo se elimina, aunque la frase
+ *  completa no coincida con ninguna etiqueta (p. ej. «(Official Video - Clean Version)» → `official`+`video`+
+ *  `clean`+`version` son todas ruido → se tira). Ampliación 2026-12-24. «Live», «Remix», «Acoustic» NO entran
+ *  aquí porque sí cambian la grabación. */
+export const GROUP_NOISE_WORDS = Object.freeze([
+  'official', 'oficial', 'video', 'videoclip', 'music', 'mv', 'lyric', 'lyrics', 'audio', 'letra', 'con', 'con',
+  'visualizer', 'hd', 'hq', '4k', 'clean', 'version', 'edit', 'original', 'animated',
+]);
 
 const TAGS = new Set(DUPLICATE_TAGS);
 const FEATURING = new Set(FEATURING_MARKS);
+const FEATURING_IN_GROUPS_SET = new Set(FEATURING_IN_GROUPS);
+const NOISE_WORDS = new Set(GROUP_NOISE_WORDS);
 const SIGNS = /[^\p{L}\p{N}]+/gu;
 const GROUP = /[([]([^()[\]]*)[)\]]/g;
 const fold = (text) => foldText(typeof text === 'string' ? text : '');
@@ -69,7 +84,11 @@ const words = (text) => text.replace(SIGNS, ' ').split(' ').filter(Boolean);
 export function normalizeDuplicateTitle(title) {
   const grouped = fold(title).replace(GROUP, (_, inner) => {
     const parts = words(inner);
-    return parts.length > 0 && (TAGS.has(parts.join(' ')) || FEATURING.has(parts[0])) ? ' ' : ` ${inner} `;
+    if (parts.length === 0) return ' ';
+    if (TAGS.has(parts.join(' '))) return ' ';
+    if (FEATURING_IN_GROUPS_SET.has(parts[0])) return ' ';
+    if (parts.every((w) => NOISE_WORDS.has(w))) return ' ';
+    return ` ${inner} `;
   });
   const parts = words(grouped);
   const cut = parts.findIndex((word, index) => index > 0 && FEATURING.has(word));

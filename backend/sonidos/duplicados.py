@@ -70,10 +70,22 @@ TAGS = (
     "4k",
 )
 FEATURING = ("ft", "feat", "featuring")
+# Dentro de un grupo `(...)` cuentan también «con» y «with» como featuring. NO entran en FEATURING top-level
+# porque cortarían títulos tipo «Hablando con Dios» en «Hablando». Ampliación 2026-12-24.
+FEATURING_IN_GROUPS = ("ft", "feat", "featuring", "con", "with")
+# Palabras-ruido sueltas: si TODAS las del grupo están aquí, el grupo se elimina aunque la frase completa no sea
+# una etiqueta reconocida («(Official Video - Clean Version)», «(Animated Music Video)»). «Live», «Remix»,
+# «Acoustic» NO entran: cambian la grabación.
+GROUP_NOISE_WORDS = (
+    "official", "oficial", "video", "videoclip", "music", "mv", "lyric", "lyrics", "audio", "letra",
+    "visualizer", "hd", "hq", "4k", "clean", "version", "edit", "original", "animated",
+)
 
 _FOLD = str.maketrans(FOLD_FROM, FOLD_TO)
 _TAGS = frozenset(TAGS)
 _FEATURING = frozenset(FEATURING)
+_FEATURING_IN_GROUPS = frozenset(FEATURING_IN_GROUPS)
+_GROUP_NOISE_WORDS = frozenset(GROUP_NOISE_WORDS)
 _COMBINING = re.compile("[̀-ͯ]")
 # Lo que no es letra ni número (\w de Python son las letras y los números Unicode, más el guion bajo).
 _SIGNS = re.compile(r"[\W_]+")
@@ -91,7 +103,13 @@ def _words(text: str) -> list[str]:
 
 def _drop_group(match: re.Match) -> str:
     words = _words(match.group(1))
-    if words and (" ".join(words) in _TAGS or words[0] in _FEATURING):
+    if not words:
+        return " "
+    if " ".join(words) in _TAGS:
+        return " "
+    if words[0] in _FEATURING_IN_GROUPS:
+        return " "
+    if all(w in _GROUP_NOISE_WORDS for w in words):
         return " "
     return f" {match.group(1)} "
 

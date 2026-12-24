@@ -49,6 +49,11 @@
     "4k"
   ],
   "marcas_featuring": ["ft", "feat", "featuring"],
+  "marcas_featuring_en_grupos": ["ft", "feat", "featuring", "con", "with"],
+  "palabras_ruido_en_grupos": [
+    "official", "oficial", "video", "videoclip", "music", "mv", "lyric", "lyrics", "audio", "letra",
+    "visualizer", "hd", "hq", "4k", "clean", "version", "edit", "original", "animated"
+  ],
   "normalizar_titulo": [
     {"entrada": "Corazón de Mimbre", "salida": "corazon de mimbre"},
     {"entrada": "Corazon de mimbre (Official Video)", "salida": "corazon de mimbre"},
@@ -73,7 +78,14 @@
     {"entrada": "120", "salida": "120"},
     {"entrada": "Canción (Remix)", "salida": "cancion remix"},
     {"entrada": "Canción ()", "salida": "cancion"},
-    {"entrada": "Canción [Video", "salida": "cancion video"}
+    {"entrada": "Canción [Video", "salida": "cancion video"},
+    {"entrada": "Stay (con Mikky Ekko)", "salida": "stay"},
+    {"entrada": "Blue Lights (con Dosseh)", "salida": "blue lights"},
+    {"entrada": "Song (with Friend)", "salida": "song"},
+    {"entrada": "Hablando con Dios", "salida": "hablando con dios"},
+    {"entrada": "The Real Slim Shady (Official Video - Clean Version)", "salida": "the real slim shady"},
+    {"entrada": "Song (Official Video - Clean Version)", "salida": "song"},
+    {"entrada": "Song (Animated Music Video)", "salida": "song"}
   ],
   "normalizar_artista": [
     {"entrada": "Marea", "salida": "marea"},

@@ -65,11 +65,28 @@ const List<String> kDuplicateTags = [
 /// corta el resto del título.
 const List<String> kFeaturingMarks = ['ft', 'feat', 'featuring'];
 
+/// Dentro de un grupo `(...)`, además de ft/feat/featuring cuentan como featuring los enlaces en español/inglés
+/// «con» y «with». NO se añaden a kFeaturingMarks top-level porque cortarían títulos legítimos tipo
+/// «Hablando con Dios». Ampliación 2026-12-24 tras ver «Stay (con Mikky Ekko)» o «Blue Lights (con Dosseh)»
+/// pasar como «nuevas» en Transferir música aunque la biblioteca tuviera «Stay» / «Blue Lights» ya.
+const List<String> kFeaturingInGroups = ['ft', 'feat', 'featuring', 'con', 'with'];
+
+/// Palabras-ruido sueltas: si TODAS las palabras del grupo están aquí, el grupo se elimina, aunque la frase
+/// completa no coincida con ninguna etiqueta (p. ej. «(Official Video - Clean Version)» → `official`+`video`+
+/// `clean`+`version` son todas ruido → se tira). «Live», «Remix», «Acoustic» NO entran aquí porque sí cambian
+/// la grabación.
+const List<String> kGroupNoiseWords = [
+  'official', 'oficial', 'video', 'videoclip', 'music', 'mv', 'lyric', 'lyrics', 'audio', 'letra',
+  'visualizer', 'hd', 'hq', '4k', 'clean', 'version', 'edit', 'original', 'animated',
+];
+
 final RegExp _combining = RegExp('[̀-ͯ]');
 final RegExp _signs = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
 final RegExp _group = RegExp(r'[(\[]([^()\[\]]*)[)\]]');
 final Set<String> _tags = kDuplicateTags.toSet();
 final Set<String> _featuring = kFeaturingMarks.toSet();
+final Set<String> _featuringInGroups = kFeaturingInGroups.toSet();
+final Set<String> _noiseWords = kGroupNoiseWords.toSet();
 
 /// Minúsculas, sin marcas combinantes (U+0300 a U+036F) y con las letras de [kFoldFrom] plegadas a [kFoldTo]. Lo usan
 /// también la búsqueda (lib/fuzzy_search.dart, ADR-0028) y la web (foldText de js/catalog.js).
@@ -95,10 +112,10 @@ String normalizeDuplicateTitle(String title) {
   final grouped = foldText(title).replaceAllMapped(_group, (match) {
     final inner = match.group(1)!;
     final words = _words(inner);
-    if (words.isNotEmpty &&
-        (_tags.contains(words.join(' ')) || _featuring.contains(words[0]))) {
-      return ' ';
-    }
+    if (words.isEmpty) return ' ';
+    if (_tags.contains(words.join(' '))) return ' ';
+    if (_featuringInGroups.contains(words[0])) return ' ';
+    if (words.every(_noiseWords.contains)) return ' ';
     return ' $inner ';
   });
   var words = _words(grouped);
