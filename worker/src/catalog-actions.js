@@ -460,9 +460,17 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
       if (/^(PL|OL|RD|UU|FL)/.test(folderId)) newFolder.youtube_playlist_id = folderId;
       next.folders.push(newFolder);
     }
+    const newSongId = nextId('S');
     const song = {
-      id: nextId('S'),
+      id: newSongId,
       title,
+      // 2026-12-24: por defecto `audio = "audio/<song_id>.opus"`, convención R2 pública. Antes NO se escribía
+      // este campo y el reproductor construía URLs vacías (`${audioBase}` + `null`) que fallaban en cascada
+      // mostrando «no está guardada y no hay conexión» a pesar de que el .opus SÍ estaba subido al bucket.
+      // Permite override explícito con `incoming.audio` (p. ej. subidas locales con ruta absoluta).
+      audio: typeof incoming?.audio === 'string' && incoming.audio
+        ? incoming.audio
+        : `audio/${newSongId}.opus`,
       artist: trimmed(incoming?.artist) || 'Desconocido',
       year: Number.isInteger(incoming?.year) ? incoming.year : null,
       tags: Array.isArray(incoming?.tags) ? incoming.tags.filter((t) => typeof t === 'string') : [],
