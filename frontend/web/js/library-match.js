@@ -11,6 +11,12 @@
 import { normalizeDuplicateTitle, normalizeDuplicateArtist } from './duplicates.js';
 
 export const LIBRARY_MATCH_TOLERANCE_S = 8;
+/** Tolerancia MÁS AMPLIA para cuando ya hay señal fuerte (cross ADR-0032 o fuzzy). Los vídeos de YouTube
+ *  llevan casi siempre intro/outro gráfico que añade 10-45 s al audio puro (ej. «Adele - Skyfall (Official
+ *  Lyric Video)» = 290 s vs audio 254 s). Si ya cruzó por «Artista + Título» exacto o por tokens de
+ *  contenido, la diferencia de duración por sí sola NO debe romper el match; solo rompe si la asimetría
+ *  es muy grande (p. ej. un live de 7 min vs 4 min de estudio). Ampliación 2026-12-24. */
+export const LIBRARY_MATCH_TOLERANCE_LAX_S = 45;
 
 /** Etiquetas que NO cambian la grabación: se quitan de la clave de título para que «Clocks (Remastered)» = «Clocks». */
 export const NEUTRAL_VERSION_TAGS = Object.freeze([
@@ -80,17 +86,23 @@ function contentTokens(text) {
   return out;
 }
 
-/** ¿Hay solape fuzzy? El conjunto PEQUEÑO debe estar contenido en el GRANDE en ≥ 80%, con al menos 2 tokens
- *  en común (evita falsos positivos por una sola palabra). Para pistas muy cortas (1 token real: «Yelo»,
- *  «Dákiti») basta con 1 coincidencia pero exige que los artistas solapen. */
-function fuzzySubsetOverlap(a, b, { minOverlap = 0.8, minShared = 2 } = {}) {
+/** ¿Hay solape fuzzy? El conjunto PEQUEÑO debe estar contenido en el GRANDE en ≥ minOverlap, con al menos
+ *  minShared tokens compartidos. Las pistas de 1 token real (p. ej. «Yelo») las resuelve el matcher estricto
+ *  o el cross ADR-0032, no el fuzzy — aquí exigimos siempre ≥2. */
+function fuzzySubsetOverlap(a, b, { minOverlap = 0.75, minShared = 2 } = {}) {
   const [small, big] = a.size <= b.size ? [a, b] : [b, a];
-  if (small.size === 0) return { ok: false, shared: 0, ratio: 0 };
+  if (small.size < minShared) return { ok: false, shared: 0, ratio: 0 };
+  // Igualdad exacta O subcadena de 4+ chars: «kase» ↔ «kaseo», «lllama» ↔ «llama», etc.
+  const inBig = (t) => {
+    if (big.has(t)) return true;
+    if (t.length < 4) return false;
+    for (const b of big) if (b.length >= 4 && (b.includes(t) || t.includes(b))) return true;
+    return false;
+  };
   let shared = 0;
-  for (const t of small) if (big.has(t)) shared += 1;
+  for (const t of small) if (inBig(t)) shared += 1;
   const ratio = shared / small.size;
-  const effectiveMin = small.size === 1 ? 1 : minShared;
-  return { ok: shared >= effectiveMin && ratio >= minOverlap, shared, ratio };
+  return { ok: shared >= minShared && ratio >= minOverlap, shared, ratio };
 }
 
 /**
@@ -143,9 +155,10 @@ export function isSameLibraryTrack(a, b) {
   const da = durationOf(a?.durationS);
   const db = durationOf(b?.durationS);
   const durationOk = da !== null && db !== null ? Math.abs(da - db) <= LIBRARY_MATCH_TOLERANCE_S : null;
+  const durationOkLax = da !== null && db !== null ? Math.abs(da - db) <= LIBRARY_MATCH_TOLERANCE_LAX_S : null;
 
   if (sameTitle || crossA || crossB) {
-    if (!sameTitle && (crossA || crossB)) return durationOk ?? true;
+    if (!sameTitle && (crossA || crossB)) return durationOkLax ?? true;
     const ta = artistTokens(a?.artist);
     const tb = artistTokens(b?.artist);
     if (ta.length > 0 && tb.length > 0) {
@@ -163,16 +176,51 @@ export function isSameLibraryTrack(a, b) {
   if (vtA.size !== vtB.size) return false;
   for (const t of vtA) if (!vtB.has(t)) return false;
 
-  // Segunda puerta: matching FUZZY por tokens de contenido (ampliación 2026-12-24). Los títulos de YouTube llegan
-  // con tanto ruido descriptivo que la lista cerrada de etiquetas no cubre todos los casos («Kaze- Cálmate SIN
-  // AUTOTUNE 😱», «La Raíz - Radio Clandestina [DIRECTO]», «Pavos Reales con HERMANO L y SHABU ONE SHANT»). Si los
-  // tokens de contenido del catálogo (cortos: título + artista) están casi todos en el YouTube crudo → es la misma.
-  const bagA = new Set([...contentTokens(a?.title), ...contentTokens(a?.artist)]);
-  const bagB = new Set([...contentTokens(b?.title), ...contentTokens(b?.artist)]);
-  if (bagA.size === 0 || bagB.size === 0) return false;
+  // Segunda puerta: matching FUZZY por tokens de contenido (ampliación 2026-12-24). Separamos título y artista
+  // para no confundir dos canciones distintas del MISMO artista: EXIGIMOS ≥2 tokens de TÍTULO compartidos (no
+  // basta solo el nombre del artista en el título, que es lo que pasaba con «Eminem - Fall» vs «Eminem - The
+  // Monster»: compartían «eminem» y daban match falso). Y ≥1 token de ARTISTA compartido para que no se cruce
+  // una canción con otra del mismo título pero otro artista. Casos con título de 1 token (p. ej. «Cálmate»)
+  // los resuelve el matcher estricto o el cross ADR-0032, no el fuzzy.
+  const titleARaw = contentTokens(a?.title);
+  const titleBRaw = contentTokens(b?.title);
+  const artistA = contentTokens(a?.artist);
+  const artistB = contentTokens(b?.artist);
+  // Quitamos del título los tokens que coincidan (o sean subcadena de 4+ chars) con alguno de los nombres de artista.
+  // Así «Eladio Carrión - Mbappe» y «Eladio Carrión - Si La Calle Llama» dejan de compartir {eladio, carrion} en
+  // titleShared: solo cuenta lo que es contenido PROPIO de la canción. Fix 2026-12-24 tras falsos positivos.
+  const artistTokensAll = new Set([...artistA, ...artistB]);
+  const isArtistToken = (t) => {
+    if (artistTokensAll.has(t)) return true;
+    if (t.length < 4) return false;
+    for (const a of artistTokensAll) if (a.length >= 4 && (a.includes(t) || t.includes(a))) return true;
+    return false;
+  };
+  const titleA = new Set([...titleARaw].filter((t) => !isArtistToken(t)));
+  const titleB = new Set([...titleBRaw].filter((t) => !isArtistToken(t)));
+  let titleShared = 0;
+  for (const t of titleA) if (titleB.has(t)) titleShared += 1;
+  // artistShared: igualdad exacta O subcadena de 4+ chars (para que «Kase.O» ↔ «kaseo» canal YouTube cuenten).
+  const substringMatch = (x, y) => (x === y) || (x.length >= 4 && y.length >= 4 && (x.includes(y) || y.includes(x)));
+  let artistShared = 0;
+  for (const t of artistA) for (const u of artistB) if (substringMatch(t, u)) { artistShared += 1; break; }
+  // Si el artista del canal YouTube NO coincide con el del catálogo (p. ej. canal «Boa Música Urbana»
+  // subió «SFDK con GREEN VALLEY - CANTANDO BAJO LA VIDA»), aceptamos el match si el artista del catálogo
+  // aparece mencionado como token en el título crudo. Igualdad exacta o subcadena 4+ chars.
+  if (artistShared === 0) {
+    const mentions = (titleTokens, artistTokens) => {
+      for (const t of artistTokens) for (const w of titleTokens) if (substringMatch(t, w)) return true;
+      return false;
+    };
+    if (mentions(titleARaw, artistB) || mentions(titleBRaw, artistA)) artistShared = 1;
+  }
+  if (titleShared < 2 || artistShared < 1) return false;
+  // Y el solape global tiene que ser alto.
+  const bagA = new Set([...titleA, ...artistA]);
+  const bagB = new Set([...titleB, ...artistB]);
   const fuzzy = fuzzySubsetOverlap(bagA, bagB);
   if (!fuzzy.ok) return false;
-  // Duración: si ambas están y no cuadran, NO es match (otra versión, directo, extendido…).
-  if (durationOk === false) return false;
+  // Duración: si la asimetría pasa de la tolerancia LAX (45 s), NO es match (otra versión / live / extendido).
+  if (durationOkLax === false) return false;
   return true;
 }

@@ -152,10 +152,10 @@
       "esperado": true
     },
     {
-      "nota": "fuzzy: énfasis coloquial «Kaze- Cálmate SIN AUTOTUNE 😱» subido por otro canal (no Kaze) pero contenido = «Cálmate»",
+      "nota": "LIMITACIÓN conocida (2026-12-24): «Kaze- Cálmate SIN AUTOTUNE 😱» subido por canal distinto NO matchea con «Cálmate»+Kaze. El título catálogo es de 1 token y el fuzzy exige ≥2 compartidos para evitar falsos positivos como Eminem-Fall vs Eminem-Monster. Si en el futuro se añade heurística para títulos mono-token, cambiar `esperado` a true.",
       "a": { "title": "Kaze- Cálmate SIN AUTOTUNE 😱", "artist": "Iker" },
       "b": { "title": "Cálmate", "artist": "Kaze" },
-      "esperado": true
+      "esperado": false
     },
     {
       "nota": "fuzzy: «con GREEN VALLEY» como colab en el título YouTube con sufijo (LYRIC VIDEO)",

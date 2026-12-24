@@ -9,6 +9,9 @@
 import 'duplicates.dart';
 
 const double kLibraryMatchToleranceS = 8;
+/// Tolerancia MÁS AMPLIA para cuando ya hay señal fuerte (cross ADR-0032 o fuzzy). Los vídeos de YouTube
+/// llevan casi siempre intro/outro gráfico que añade 10-45 s al audio puro. Ampliación 2026-12-24.
+const double kLibraryMatchToleranceLaxS = 45;
 
 /// Etiquetas que NO cambian la grabación: se quitan de la clave de título para que «Clocks (Remastered)» = «Clocks».
 const List<String> kNeutralVersionTags = [
@@ -77,15 +80,21 @@ Set<String> _contentTokens(String text) {
   return out;
 }
 
-bool _fuzzySubsetMatch(Set<String> a, Set<String> b, {double minOverlap = 0.8}) {
-  if (a.isEmpty || b.isEmpty) return false;
+bool _fuzzySubsetMatch(Set<String> a, Set<String> b, {double minOverlap = 0.75, int minShared = 2}) {
   final small = a.length <= b.length ? a : b;
+  if (small.length < minShared) return false;
   final big = identical(small, a) ? b : a;
-  if (small.isEmpty) return false;
+  bool inBig(String t) {
+    if (big.contains(t)) return true;
+    if (t.length < 4) return false;
+    for (final v in big) {
+      if (v.length >= 4 && (v.contains(t) || t.contains(v))) return true;
+    }
+    return false;
+  }
   var shared = 0;
-  for (final t in small) { if (big.contains(t)) shared += 1; }
+  for (final t in small) { if (inBig(t)) shared += 1; }
   final ratio = shared / small.length;
-  final minShared = small.length == 1 ? 1 : 2;
   return shared >= minShared && ratio >= minOverlap;
 }
 
@@ -137,9 +146,10 @@ bool isSameLibraryTrack(DuplicateCandidate a, DuplicateCandidate b) {
   final da = _duration(a.durationS);
   final db = _duration(b.durationS);
   final bool? durationOk = da != null && db != null ? (da - db).abs() <= kLibraryMatchToleranceS : null;
+  final bool? durationOkLax = da != null && db != null ? (da - db).abs() <= kLibraryMatchToleranceLaxS : null;
 
   if (sameTitle || crossA || crossB) {
-    if (!sameTitle && (crossA || crossB)) return durationOk ?? true;
+    if (!sameTitle && (crossA || crossB)) return durationOkLax ?? true;
     final ta = _artistTokens(a.artist);
     final tb = _artistTokens(b.artist);
     if (ta.isNotEmpty && tb.isNotEmpty) {
@@ -156,14 +166,52 @@ bool isSameLibraryTrack(DuplicateCandidate a, DuplicateCandidate b) {
   if (vtA.length != vtB.length) return false;
   for (final t in vtA) { if (!vtB.contains(t)) return false; }
 
-  // Segunda puerta: matching FUZZY por tokens de contenido (2026-12-24). Los títulos de YouTube llegan con tanto
-  // ruido descriptivo que la lista cerrada de etiquetas no cubre todos los casos («Kaze- Cálmate SIN AUTOTUNE 😱»,
-  // «La Raíz - Radio Clandestina», «Pavos Reales con HERMANO L...»). Si los tokens de contenido del
-  // catálogo (título + artista) están casi todos presentes en el YouTube crudo → es la misma.
-  final bagA = <String>{..._contentTokens(a.title), ..._contentTokens(a.artist)};
-  final bagB = <String>{..._contentTokens(b.title), ..._contentTokens(b.artist)};
-  if (bagA.isEmpty || bagB.isEmpty) return false;
+  // Segunda puerta: matching FUZZY por tokens de contenido (2026-12-24). EXIGIMOS ≥2 tokens de TÍTULO
+  // compartidos (no basta solo el nombre del artista en el título) y ≥1 token de ARTISTA compartido para
+  // no cruzar canciones distintas del mismo artista. Quitamos del título los tokens que coincidan con el
+  // artista para que «Eladio Carrión - Mbappe» y «Eladio Carrión - Si La Calle Llama» NO cuenten
+  // {eladio, carrion} en titleShared.
+  final titleARaw = _contentTokens(a.title);
+  final titleBRaw = _contentTokens(b.title);
+  final artistA = _contentTokens(a.artist);
+  final artistB = _contentTokens(b.artist);
+  final artistTokensAll = <String>{...artistA, ...artistB};
+  bool _isArtistToken(String t) {
+    if (artistTokensAll.contains(t)) return true;
+    if (t.length < 4) return false;
+    for (final a in artistTokensAll) {
+      if (a.length >= 4 && (a.contains(t) || t.contains(a))) return true;
+    }
+    return false;
+  }
+  final titleA = titleARaw.where((t) => !_isArtistToken(t)).toSet();
+  final titleB = titleBRaw.where((t) => !_isArtistToken(t)).toSet();
+  var titleShared = 0;
+  for (final t in titleA) { if (titleB.contains(t)) titleShared += 1; }
+  bool _substringMatch(String x, String y) {
+    if (x == y) return true;
+    if (x.length < 4 || y.length < 4) return false;
+    return x.contains(y) || y.contains(x);
+  }
+  var artistShared = 0;
+  for (final t in artistA) {
+    for (final u in artistB) { if (_substringMatch(t, u)) { artistShared += 1; break; } }
+    if (artistShared > 0) break;
+  }
+  // Fallback: artista del catálogo mencionado como token en el título crudo del otro lado.
+  if (artistShared == 0) {
+    bool mentions(Set<String> titleTokens, Set<String> artistTokens) {
+      for (final t in artistTokens) {
+        for (final w in titleTokens) { if (_substringMatch(t, w)) return true; }
+      }
+      return false;
+    }
+    if (mentions(titleARaw, artistB) || mentions(titleBRaw, artistA)) artistShared = 1;
+  }
+  if (titleShared < 2 || artistShared < 1) return false;
+  final bagA = <String>{...titleA, ...artistA};
+  final bagB = <String>{...titleB, ...artistB};
   if (!_fuzzySubsetMatch(bagA, bagB)) return false;
-  if (durationOk == false) return false;
+  if (durationOkLax == false) return false;
   return true;
 }
