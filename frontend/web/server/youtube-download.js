@@ -10,11 +10,13 @@ import {
 
 const MAX_WAV_BYTES = 256 * 1024 * 1024;
 
-// Mínimo razonable de un WAV convertido: ~1.5 s a 22050 Hz mono 16-bit (~66 KB). Por debajo, el upstream devolvió basura
-// (yt-dlp cortó, yttowav escupió un HTML de 403 renombrado como .wav, Render dormido envió stream vacío, etc.). 2026-12-23:
-// antes solo rechazábamos `declared <= 44` (header RIFF solo), que dejaba pasar WAVs de 3-34 s inservibles que luego el
-// frontend tiraba con "La descarga salió demasiado corta". Ahora el Worker marca 502 antes de enviarlos.
-const MIN_USABLE_WAV_BYTES = 64 * 1024;
+// Mínimo razonable de un WAV convertido (ADR-0054 ampliado 2026-12-24).
+// Un WAV de música a 44100 Hz stereo 16-bit (el default de yt-dlp con --audio-format wav --audio-quality 0) ocupa
+// 176 KB/s. Una canción más corta que ~30 s casi seguro es basura: yt-dlp a veces devuelve exit 0 con el stream
+// truncado (visto hoy con una playlist completa: la mitad salía como WAVs de 3-14 s aunque el vídeo durara 4 min).
+// Umbral: 5 MB → ~30 s a 44.1k/stereo, o ~90 s a 22k/mono. El convert-server del Mac ya valida duración con ffprobe
+// antes de marcar `completed` (fix primario); éste es la segunda red por si el upstream se la salta.
+const MIN_USABLE_WAV_BYTES = 5 * 1024 * 1024;
 
 async function readPrefix(body, length) {
   if (!body) return new Uint8Array();

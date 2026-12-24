@@ -552,8 +552,8 @@ describe('web en Cloudflare (ADR-0034) y YouTube por Netlify con fallback propio
     status: init.status ?? 200,
     headers: { 'Content-Type': 'application/json', [YOUTUBE_MARK_HEADER]: '1', ...(init.headers ?? {}) },
   });
-  /** WAV mínimo usable (≥ 64 KB; fix 2026-12-23 contra WAVs truncados del pool). Header RIFF/WAVE real. */
-  const FAKE_WAV_SIZE = 64 * 1024 + 128;
+  /** WAV mínimo usable (≥ 5 MB; fix 2026-12-24 contra WAVs truncados del pool). Header RIFF/WAVE real. */
+  const FAKE_WAV_SIZE = 5 * 1024 * 1024 + 128;
   const fakeWav = () => {
     const wav = new Uint8Array(FAKE_WAV_SIZE);
     wav.set(new TextEncoder().encode('RIFF'), 0);

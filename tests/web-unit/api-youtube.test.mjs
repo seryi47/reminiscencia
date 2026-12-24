@@ -382,8 +382,8 @@ describe('API del importador de YouTube', () => {
     });
     assert.deepEqual(await invalidQueueMetrics.json(), { status: 'queued', queueLength: 50 });
 
-    // WAV mínimo usable (≥ 64 KB; fix 2026-12-23 contra WAVs truncados del pool). Header RIFF/WAVE legítimo.
-    const wavSize = 64 * 1024 + 128;
+    // WAV mínimo usable (≥ 5 MB; fix 2026-12-24 contra WAVs truncados del pool). Header RIFF/WAVE legítimo.
+    const wavSize = 5 * 1024 * 1024 + 128;
     const wav = new Uint8Array(wavSize);
     wav.set(new TextEncoder().encode('RIFF'), 0);
     wav.set(new TextEncoder().encode('WAVE'), 8);
@@ -402,7 +402,7 @@ describe('API del importador de YouTube', () => {
     assert.ok(!urls.some((url) => String(url).includes('attacker.test')));
   });
 
-  test('rechaza WAV declarado por debajo del mínimo usable (fix 2026-12-23): 48 B → 502', async () => {
+  test('rechaza WAV declarado por debajo del mínimo usable (fix 2026-12-24): 48 B → 502', async () => {
     const wav = new Uint8Array(48);
     wav.set(new TextEncoder().encode('RIFF'), 0);
     wav.set(new TextEncoder().encode('WAVE'), 8);
@@ -410,6 +410,20 @@ describe('API del importador de YouTube', () => {
       fetchImpl: async (url) => {
         if (String(url).includes('/api/status')) return new Response(JSON.stringify({ status: 'completed' }), { status: 200 });
         return new Response(wav, { status: 200, headers: { 'content-type': 'audio/wav', 'content-length': '48' } });
+      },
+    });
+    assert.equal(download.status, 502);
+  });
+
+  test('rechaza WAV de 100 KB (fix 2026-12-24): umbral subido a 5 MB para pillar canciones truncadas', async () => {
+    const wavSize = 100 * 1024;
+    const wav = new Uint8Array(wavSize);
+    wav.set(new TextEncoder().encode('RIFF'), 0);
+    wav.set(new TextEncoder().encode('WAVE'), 8);
+    const download = await handleDownload(new Request('https://reminiscencia.test/api/youtube/download?jobId=job_y'), {
+      fetchImpl: async (url) => {
+        if (String(url).includes('/api/status')) return new Response(JSON.stringify({ status: 'completed' }), { status: 200 });
+        return new Response(wav, { status: 200, headers: { 'content-type': 'audio/wav', 'content-length': String(wavSize) } });
       },
     });
     assert.equal(download.status, 502);

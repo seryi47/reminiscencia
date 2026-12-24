@@ -87,6 +87,29 @@ def _cookie_args():
     return []
 
 
+# Duración mínima aceptable del WAV generado (ADR-0054 ampliado 2026-12-24). Hemos visto a yt-dlp devolver
+# returncode=0 con un stream TRUNCADO (3-14 s) para vídeos de 4+ min: el proceso acaba OK pero el audio no.
+# En vez de dejar que el cliente baje la basura y luego la rechace con "La descarga salió demasiado corta",
+# validamos aquí con ffprobe y marcamos el job como error. El Worker lo verá y, en el flujo de Spotify,
+# el fallback probará el siguiente candidato; en el flujo de playlist YouTube, el cliente marca la pista
+# como fallida pero sigue con las demás, en vez de entregar un fichero WAV inservible.
+MIN_WAV_DURATION_S = 30.0
+
+
+def _probe_wav_duration(path):  # -> Optional[float], Py3.9 compat
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-hide_banner", "-loglevel", "error",
+             "-show_entries", "format=duration", "-of", "default=nk=1:nw=1", str(path)],
+            capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode != 0:
+            return None
+        return float(result.stdout.strip() or 0.0)
+    except Exception:
+        return None
+
+
 def run_convert(job_id: str, url: str, title: str):
     out_dir = WORK_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -114,9 +137,17 @@ def run_convert(job_id: str, url: str, title: str):
         if not wavs:
             raise RuntimeError("no WAV generado")
         wav_path = wavs[0]
+        dur = _probe_wav_duration(wav_path)
+        if dur is None:
+            raise RuntimeError("no se pudo leer la duración del WAV con ffprobe")
+        if dur < MIN_WAV_DURATION_S:
+            # Borramos el WAV truncado para no dejar basura en /tmp.
+            try: wav_path.unlink()
+            except Exception: pass
+            raise RuntimeError(f"audio truncado ({dur:.1f}s < {MIN_WAV_DURATION_S}s); yt-dlp acabó OK pero el stream vino cortado")
         with jobs_lock:
             jobs[job_id].update(status="completed", progress=100, path=str(wav_path))
-        log("yt-dlp done", job_id, wav_path)
+        log("yt-dlp done", job_id, wav_path, f"dur={dur:.1f}s")
     except Exception as exc:  # noqa: BLE001
         log("yt-dlp failed", job_id, repr(exc))
         with jobs_lock:
