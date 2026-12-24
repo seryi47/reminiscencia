@@ -217,17 +217,19 @@ void main() {
 
   group('normalización de volumen (ADR-0046)', () {
     test('normaliza en ambos sentidos: atenúa el fuerte (volumen), SUBE el flojo (realzador), sin dato nada', () async {
-      final loud = fakeSong('loud', gainDb: -6); // fuerte → se baja con volumen: 10^(-6/20) ≈ 0.50119
-      final quiet = fakeSong('quiet', gainDb: 6); // flojo → se sube con el realzador (+6 dB), volumen pleno
+      // 2026-12-25: tras el cambio de target -16 → -14 LUFS, el handler suma +2 dB (kLoudnessCompensationDb) a cada
+      // gain_db al aplicar. Los asserts reflejan el +2.
+      final loud = fakeSong('loud', gainDb: -6); // -6+2 = -4 dB → 10^(-4/20) ≈ 0.63096
+      final quiet = fakeSong('quiet', gainDb: 6); // 6+2 = 8 dB con realzador, volumen pleno
       final plain = fakeSong('plain'); // sin gainDb
       await handler.playAt([loud, quiet, plain], 0);
       await drain();
-      expect(player.volumeValue, closeTo(0.501187, 1e-4), reason: 'el fuerte se atenúa con volumen');
+      expect(player.volumeValue, closeTo(0.630957, 1e-4), reason: 'el fuerte se atenúa con volumen (con compensación +2 dB)');
       expect(handler.currentLoudnessGainDb, 0, reason: 'el fuerte no se realza');
       await handler.playNext();
       await drain();
       expect(player.volumeValue, 1.0, reason: 'el flojo suena a volumen pleno');
-      expect(handler.currentLoudnessGainDb, 6, reason: 'el flojo se SUBE con el realzador (+6 dB)');
+      expect(handler.currentLoudnessGainDb, 8, reason: 'el flojo se SUBE con el realzador (+6+2 dB)');
       await handler.playNext();
       await drain();
       expect(player.volumeValue, 1.0);

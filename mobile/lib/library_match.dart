@@ -176,7 +176,7 @@ bool isSameLibraryTrack(DuplicateCandidate a, DuplicateCandidate b) {
   final artistA = _contentTokens(a.artist);
   final artistB = _contentTokens(b.artist);
   final artistTokensAll = <String>{...artistA, ...artistB};
-  bool _isArtistToken(String t) {
+  bool isArtistToken(String t) {
     if (artistTokensAll.contains(t)) return true;
     if (t.length < 4) return false;
     for (final a in artistTokensAll) {
@@ -184,25 +184,25 @@ bool isSameLibraryTrack(DuplicateCandidate a, DuplicateCandidate b) {
     }
     return false;
   }
-  final titleA = titleARaw.where((t) => !_isArtistToken(t)).toSet();
-  final titleB = titleBRaw.where((t) => !_isArtistToken(t)).toSet();
+  final titleA = titleARaw.where((t) => !isArtistToken(t)).toSet();
+  final titleB = titleBRaw.where((t) => !isArtistToken(t)).toSet();
   var titleShared = 0;
   for (final t in titleA) { if (titleB.contains(t)) titleShared += 1; }
-  bool _substringMatch(String x, String y) {
+  bool substringMatch(String x, String y) {
     if (x == y) return true;
     if (x.length < 4 || y.length < 4) return false;
     return x.contains(y) || y.contains(x);
   }
   var artistShared = 0;
   for (final t in artistA) {
-    for (final u in artistB) { if (_substringMatch(t, u)) { artistShared += 1; break; } }
+    for (final u in artistB) { if (substringMatch(t, u)) { artistShared += 1; break; } }
     if (artistShared > 0) break;
   }
   // Fallback: artista del catálogo mencionado como token en el título crudo del otro lado.
   if (artistShared == 0) {
     bool mentions(Set<String> titleTokens, Set<String> artistTokens) {
       for (final t in artistTokens) {
-        for (final w in titleTokens) { if (_substringMatch(t, w)) return true; }
+        for (final w in titleTokens) { if (substringMatch(t, w)) return true; }
       }
       return false;
     }

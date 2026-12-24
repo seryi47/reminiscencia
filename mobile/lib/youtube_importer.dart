@@ -318,13 +318,13 @@ class YoutubeImporter {
     Future<void> Function(Duration)? wait,
     DateTime Function()? clock,
   }) : base = base ?? Uri.parse(kLibraryBase),
-       converterBase = converterBase ?? Uri.parse('$kConverterApi/'),
-       // 2026-12-20: el fallback envía la conversión al Worker (que a su vez usa el pool
-       // Mac→Render→yttowav CON cookies de YouTube). Vídeos bloqueados por "Sign in to confirm
-       // you're not a bot" (muy comunes a finales de 2026) suelen funcionar por ahí. El fallback
-       // solo se activa cuando yttowav directo responde explícitamente con bot-check; en los
-       // casos normales se sigue usando yttowav para preservar el cupo diario por IP del móvil.
-       fallbackConverterBase = fallbackConverterBase ?? Uri.parse('${kLibraryBase}api/youtube/'),
+       // 2026-12-25: INVERTIDO. Antes la APK iba DIRECTA a yttowav.org (ADR-0045) para no gastar el cupo del pool
+       // del Worker. Pero yttowav.org lleva días bloqueado por Cloudflare WAF del operador (403/530 constantes), y
+       // en el móvil solo da «El servicio de conversión rechazó la canción (HTTP 530)». Ahora el primario es el
+       // Worker (que usa el pool Mac→Render con cookies de YouTube) y yttowav queda como fallback por si algún
+       // día vuelve. El cupo compartido es trade-off aceptable mientras yttowav.org siga caído.
+       converterBase = converterBase ?? Uri.parse('${kLibraryBase}api/youtube/'),
+       fallbackConverterBase = fallbackConverterBase ?? Uri.parse('$kConverterApi/'),
        _tempDir = tempDir ?? getTemporaryDirectory,
        _wait = wait ?? Future<void>.delayed,
        _clock = clock ?? DateTime.now;

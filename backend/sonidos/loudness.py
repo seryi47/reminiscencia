@@ -21,9 +21,13 @@ import shutil
 import subprocess
 from pathlib import Path
 
-# Referencia de sonoridad. ReplayGain clásico usa -18 LUFS; el streaming ~-14. -16 es un término medio: uniforme sin dejar
-# la biblioteca demasiado baja.
-LOUDNESS_TARGET_LUFS = -16.0
+# Referencia de sonoridad: -14 LUFS, el estándar de Spotify. Antes era -16 (ADR-0046) pero resultaba demasiado
+# conservador: música moderna (reggaetón, trap, pop) suele estar a -7/-9 LUFS, y atenuarla ~8 dB dejaba toda la
+# biblioteca sonando muy baja (queja repetida del usuario con «Te mudaste» de Bad Bunny, -8.3 dB → 38 % de volumen).
+# Subido a -14 el 2026-12-25 (ADR-0046 ampliado). Las canciones ya medidas con -16 traen un gain_db 2 dB más atenuador
+# del que les tocaría ahora; el reproductor compensa sumando `kLoudnessCompensationDb = 2.0` al gain_db al aplicar,
+# hasta que el próximo barrido de `scripts/analizar_volumen.py --force` re-mida todo.
+LOUDNESS_TARGET_LUFS = -14.0
 # Límites de cordura para el gain calculado (dB). Evita atenuar/ganar en exceso por una medición rara.
 GAIN_MIN_DB = -15.0
 GAIN_MAX_DB = 12.0

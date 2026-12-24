@@ -1055,13 +1055,24 @@ class SonidosAudioHandler extends BaseAudioHandler
     }
   }
 
+  /// Compensación por el cambio de target -16 LUFS → -14 LUFS (2026-12-25, ADR-0046 ampliado). Las canciones
+  /// medidas con el target antiguo traen un gain_db 2 dB más negativo del que tocaría ahora; al sumar +2 al aplicar,
+  /// Te Mudaste pasa de setVolume=0.385 (38 %) a 0.485 (48 %), y canciones -5 dB a -3 dB (70 %→80 %). Cuando el
+  /// próximo barrido de `scripts/analizar_volumen.py --force` re-mida todo contra -14, bajar esta constante a 0.
+  static const double kLoudnessCompensationDb = 2.0;
+
   /// Aplica la normalización de volumen (ADR-0046) de la canción que suena. Normalización COMPLETA en Android:
   ///  - tema FLOJO (gainDb > 0): se SUBE con el realzador de Android (`setTargetGain` en dB, amplifica de verdad), con el
   ///    volumen al 100 %; se acota a [kMaxBoostDb] para no distorsionar;
   ///  - tema FUERTE o neutro (gainDb ≤ 0): se BAJA con `setVolume` (10^(gainDb/20)) y sin realce.
   /// Best-effort; sin `gainDb`, volumen pleno y sin realce.
   void _applyGain(Song song) {
-    final gainDb = song.gainDb ?? 0;
+    if (song.gainDb == null) {
+      unawaited(_guardQuiet(() => _loudness.setTargetGain(0)));
+      unawaited(_guardQuiet(() => _player.setVolume(1)));
+      return;
+    }
+    final gainDb = song.gainDb! + kLoudnessCompensationDb;
     if (gainDb > 0) {
       unawaited(_guardQuiet(() => _player.setVolume(1)));
       unawaited(_guardQuiet(() => _loudness.setTargetGain(math.min(gainDb, kMaxBoostDb))));
