@@ -498,7 +498,13 @@ async function tryPlaylistCache(request, env) {
     'X-Cache': 'HIT',
     'X-Reminiscencia-Youtube': '1',
   };
-  return new Response(JSON.stringify({ items: cached.items, playlistId, cachedAt: cached.fetchedAt }), { status: 200, headers });
+  // Reconstituimos `playlist:{id,title}` para el cliente (ampliado 2026-12-24). Sin este objeto, homeostasia.js
+  // rompe la importación con «YouTube no ha devuelto el nombre de la playlist». Si la cache es vieja (sin title)
+  // el cliente seguirá fallando y toca borrar la entrada de R2 — las nuevas entradas ya lo traen.
+  const title = typeof cached.title === 'string' ? cached.title : '';
+  if (!title) return null; // caché sin title: ignoramos y dejamos que handlePlaylist lo resuelva y guarde otra con title
+  const body = { items: cached.items, playlistId, cachedAt: cached.fetchedAt, playlist: { id: playlistId, title } };
+  return new Response(JSON.stringify(body), { status: 200, headers });
 }
 
 /** Guarda el resultado de /api/youtube/playlist en R2 tras un 200 (fire-and-forget). */
@@ -511,7 +517,8 @@ async function savePlaylistCache(request, env, response) {
     const data = await response.json();
     const items = Array.isArray(data?.items) ? data.items : null;
     if (!items || items.length === 0) return;
-    await playlistCachePut(env.PUBLIC_BUCKET, playlistId, items);
+    const title = typeof data?.playlist?.title === 'string' ? data.playlist.title : '';
+    await playlistCachePut(env.PUBLIC_BUCKET, playlistId, items, { title });
   } catch { /* nada: ya avisa tryPlaylistCache en la siguiente visita */ }
 }
 

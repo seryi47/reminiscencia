@@ -180,12 +180,15 @@ export async function playlistCacheGet(bucket, playlistId, now = Date.now()) {
   }
 }
 
-/** Guarda la cache de playlist con TTL por defecto de 24 h. */
-export async function playlistCachePut(bucket, playlistId, items, { ttlMs = 86400 * 1000, now = Date.now() } = {}) {
+/** Guarda la cache de playlist con TTL por defecto de 24 h. También guarda `title` (ampliado 2026-12-24)
+ *  porque el cliente exige `playlist:{id,title}` en la respuesta y sin él rompe la importación con
+ *  «YouTube no ha devuelto el nombre de la playlist; no se iniciará una importación sin álbum». */
+export async function playlistCachePut(bucket, playlistId, items, { title = '', ttlMs = 86400 * 1000, now = Date.now() } = {}) {
   if (!bucket || !PLAYLIST_ID_RE.test(playlistId || '') || !Array.isArray(items)) return false;
   try {
     await bucket.put(playlistKey(playlistId), JSON.stringify({
       playlistId,
+      title: typeof title === 'string' ? title : '',
       items,
       fetchedAt: now,
       ttl: ttlMs,
