@@ -170,8 +170,92 @@ export async function handleBuzonPublish(request, env) {
   // Si el cliente adjunta `fingerprint: {hashes,offsets}` por canción, el buzón contrasta con la base D1 de huellas
   // antes de publicar; un match estricto se trata como duplicado. Sin binding RECOGNIZE_DB o sin fingerprint en el
   // payload, el flujo es el de siempre (ADR-0048 ampliado, 2026-12-23).
-  return withLockedWrite(request, env, (catalog, body) =>
+  //
+  // ADR-0052 ampliado 2026-12-25: la APK sube el audio al bucket PRIVADO (entrada/<uuid>/) por /api/subir y luego
+  // llama aquí para publicar al catálogo. Pero ningún proceso movía el audio del privado al PÚBLICO: el catálogo
+  // quedaba con `audio: "audio/<id>.opus"` apuntando a una key 404. Síntoma observado hoy con una «DISPARA» que
+  // la APK subió correctamente pero no se podía reproducir. Fix: tras publish exitoso, iteramos las entradas
+  // huérfanas del privado, calculamos su sha256 y las movemos al público asignándoles la key del song_id cuyo
+  // sha256 coincide. Más robusto que exigir upload_id al cliente: funciona también para publicaciones legacy
+  // sin upload_id. La escritura va FUERA de withLockedWrite (lock solo para catálogo).
+  const response = await withLockedWrite(request, env, (catalog, body) =>
     addBuzonSongs(catalog, body?.songs, { db: env?.RECOGNIZE_DB }));
+  if (response.status === 200 && env?.PRIVATE_BUCKET && env?.PUBLIC_BUCKET) {
+    let payload;
+    try { payload = await response.clone().json(); } catch { payload = null; }
+    const added = payload?.event?.added ?? [];
+    let body;
+    try { body = await request.clone().json(); } catch { body = null; }
+    const songsIn = Array.isArray(body?.songs) ? body.songs : [];
+    const bySha = {};
+    for (let i = 0; i < Math.min(added.length, songsIn.length); i += 1) {
+      const sha = songsIn[i]?.sha256;
+      if (typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha)) {
+        bySha[sha] = added[i].id;
+      }
+    }
+    if (Object.keys(bySha).length > 0) {
+      const task = matchAndMoveOrphanedUploads(env, bySha);
+      if (typeof env?.ctx?.waitUntil === 'function') env.ctx.waitUntil(task);
+      else await task;
+    }
+  }
+  return response;
+}
+
+/** Busca en `entrada/<uuid>/` del privado los ficheros cuyo sha256 coincida con un song_id recién publicado y
+ *  los mueve a `audio/<song_id>.opus` del público. Robusto: no requiere upload_id del cliente. Si el fichero ya
+ *  existe en el público (p. ej. el rescate manual lo hizo antes), no sobrescribe — solo limpia el privado. */
+async function matchAndMoveOrphanedUploads(env, bySha) {
+  const sha256Hex = async (bytes) => {
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  };
+  try {
+    let cursor; const scanned = new Map(); // uploadId → [objetos]
+    do {
+      const batch = await env.PRIVATE_BUCKET.list({ prefix: 'entrada/', cursor, limit: 1000 });
+      for (const obj of batch.objects) {
+        const parts = obj.key.split('/');
+        if (parts.length < 3) continue;
+        const uploadId = parts[1];
+        const tail = parts[2];
+        if (tail === 'manifiesto.json' || /^\d+\.part$/.test(tail) || tail === 'combined.opus') continue;
+        if (!scanned.has(uploadId)) scanned.set(uploadId, []);
+        scanned.get(uploadId).push(obj);
+      }
+      cursor = batch.truncated ? batch.cursor : undefined;
+    } while (cursor);
+    for (const [uploadId, objs] of scanned) {
+      for (const obj of objs) {
+        try {
+          const object = await env.PRIVATE_BUCKET.get(obj.key);
+          if (!object) continue;
+          const bytes = await object.arrayBuffer();
+          const sha = await sha256Hex(bytes);
+          const songId = bySha[sha];
+          if (!songId) continue;
+          // Solo PUT si no existe ya (preserva rescates manuales previos).
+          const existing = await env.PUBLIC_BUCKET.head(`audio/${songId}.opus`);
+          if (!existing) {
+            await env.PUBLIC_BUCKET.put(`audio/${songId}.opus`, bytes, {
+              httpMetadata: { contentType: 'audio/ogg' },
+            });
+          }
+          // Limpia el prefijo privado tras move/match OK.
+          const toDelete = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 20 });
+          await Promise.all(toDelete.objects.map((o) => env.PRIVATE_BUCKET.delete(o.key)));
+          delete bySha[sha];
+          break;
+        } catch (e) {
+          console.warn(`match-sha256 ${uploadId}/${obj.key}:`, e?.message ?? e);
+        }
+      }
+      if (Object.keys(bySha).length === 0) break;
+    }
+  } catch (error) {
+    console.error('matchAndMoveOrphanedUploads:', error?.message ?? error);
+  }
 }
 
 /** POST /api/catalogo/rollback */
