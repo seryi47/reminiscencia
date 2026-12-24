@@ -156,6 +156,29 @@ const ACTIONS = {
     catalog.songs = catalog.songs.filter((s) => s.id !== song.id);
     return { kind: 'delete_song', song_id: song.id };
   },
+  /** ADR-0046 ampliado 2026-12-25: guarda el true peak (dBFS) medido para la canción. El reproductor puede usarlo
+   *  para limitar la ganancia aplicada y evitar clipping intersample (TP_post = TP + gain + comp ≤ 0). `null` lo borra.
+   *  Rango de cordura: -60..+20 dBFS cubre cualquier mastering real. */
+  set_true_peak_db(catalog, params) {
+    const song = findSong(catalog, params?.song_id);
+    const raw = params?.true_peak_db;
+    if (raw === null) {
+      delete song.true_peak_db;
+      return { kind: 'set_true_peak_db', song_id: song.id, true_peak_db: null };
+    }
+    if (!Number.isFinite(raw) || raw < -60 || raw > 20) {
+      throw new ActionError(400, 'set_true_peak_db: debe ser null o un número entre -60 y +20 dBFS.');
+    }
+    song.true_peak_db = raw;
+    return { kind: 'set_true_peak_db', song_id: song.id, true_peak_db: raw };
+  },
+  /** Vuelve a marcar una canción publicada (deshace `unpublish_song`). Útil para rescatar canciones ocultadas cuyo
+   *  audio ha sido re-subido. ADR-0046 ampliado 2026-12-25. */
+  publish_song(catalog, params) {
+    const song = findSong(catalog, params?.song_id);
+    song.public = true;
+    return { kind: 'publish_song', song_id: song.id };
+  },
   unpublish_song(catalog, params) {
     const song = findSong(catalog, params?.song_id);
     song.public = false;
