@@ -419,7 +419,11 @@ async function listarPlaylist(playlistUrl, signal) {
     .map((item) => ({
       url: item.url,
       title: typeof item.title === 'string' && item.title ? item.title : 'audio',
-      artist: typeof item.artist === 'string' ? Array.from(item.artist.trim()).slice(0, 200).join('') : ''
+      artist: typeof item.artist === 'string' ? Array.from(item.artist.trim()).slice(0, 200).join('') : '',
+      // 2026-12-25: el proxy devuelve `channel` (nombre del canal de YouTube) como fallback de artista cuando
+      // yt-dlp no expone uno estructurado. Se propaga al buzón para que el Worker aplique clean_song y rellene
+      // artista / parta el título correctamente (fix «Los del Espacio», ADR-0032 ampliado).
+      channel: typeof item.channel === 'string' ? Array.from(item.channel.trim()).slice(0, 200).join('') : ''
     }))
     .filter((item) => {
       const videoId = getVideoId(item.url);

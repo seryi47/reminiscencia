@@ -1508,6 +1508,9 @@ function createUploads({ authFetch = null } = {}) {
             // public:false y no aparecían en la biblioteca hasta editarlas a mano (2026-11-27).
             public: true,
             ...(item.artist ? { artist: item.artist } : {}),
+            // 2026-12-25 (fix «Los del Espacio»): propagamos `channel` cuando el proxy YT lo trae, para que el
+            // Worker aplique clean_song con la pista correcta y no acabe el título con el artista pegado.
+            ...(item.channel ? { channel: item.channel } : {}),
             ...(item.album?.id ? { folder_id: item.album.id } : {}),
             // 2026-12-14: si la carpeta no existe aún en el catálogo (import de playlist YouTube/Spotify donde el
             // cliente no la crea antes), el Worker la auto-crea a partir del folder_id en el payload. Mandar

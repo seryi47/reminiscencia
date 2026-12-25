@@ -673,6 +673,9 @@ export function createUploadTracker(deps = {}) {
         serverName: result?.nombre ?? entry.item.name,
         album: entry.item.album,
         artist: entry.item.artist,
+        // 2026-12-25: `channel` fluye desde el proxy YT hasta el buzón para que el Worker aplique clean_song
+        // (fix «Los del Espacio»).
+        channel: entry.item.channel ?? '',
       },
       converted: entry.converted,
     } : null;

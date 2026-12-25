@@ -41,16 +41,23 @@ export function extractPlaylist({ url, stdout, code, timedOut }) {
   const items = [];
   const seen = new Set();
   for (const line of String(stdout ?? '').split(/\r?\n/)) {
-    const tab = line.indexOf('\t');
-    if (tab < 0) continue;
-    const id = line.slice(0, tab).trim();
+    // Formato nuevo (2026-12-25): id\ttitle\tchannel. Mantenemos compatibilidad con el formato antiguo
+    // (id\ttitle) para no romper si algún runner tiene un yt-dlp que no imprime channel.
+    const fields = line.split('\t');
+    if (fields.length < 2) continue;
+    const id = fields[0].trim();
     if (!VIDEO_ID.test(id) || seen.has(id)) continue;
-    const title = line.slice(tab + 1).trim().slice(0, 200);
+    const title = String(fields[1] ?? '').trim().slice(0, 200);
     if (!title) {
       throw new YoutubeApiError(502, 'YouTube no devolvió el título original de un vídeo de la playlist.');
     }
+    // `NA` es el placeholder de yt-dlp cuando el campo no existe (p. ej. artist en vídeos no YouTube Music).
+    const channelRaw = String(fields[2] ?? '').trim();
+    const channel = channelRaw && channelRaw !== 'NA' ? channelRaw.slice(0, 200) : '';
     seen.add(id);
-    items.push({ url: canonicalVideoUrl(id), title });
+    const item = { url: canonicalVideoUrl(id), title };
+    if (channel) item.channel = channel;
+    items.push(item);
     if (items.length >= MAX_PLAYLIST_ITEMS) break;
   }
   if (items.length === 0) throw new YoutubeApiError(404, 'No se han encontrado canciones accesibles en la playlist.');
@@ -63,7 +70,9 @@ function runYtdlp(url, { spawnImpl = nodeSpawn, env = process.env } = {}) {
       '--no-warnings',
       '--flat-playlist',
       '--playlist-end', String(MAX_PLAYLIST_ITEMS),
-      '--print', '%(id)s\t%(title)s',
+      // 2026-12-25: añadimos channel para que el proxy pueda rellenar el artista cuando yt-dlp no exponga uno
+      // estructurado (fix «Los del Espacio»). El consumidor (extractPlaylist) ignora el campo si viene vacío.
+      '--print', '%(id)s\t%(title)s\t%(channel)s',
       url.href,
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let stdout = '';
@@ -385,7 +394,12 @@ async function readPlaylistHtml(url, fetchImpl) {
   return { items: extractPlaylistHtml(html), title: playlistTitleFromHtml(html) };
 }
 
-async function readVideoTitle(url, { fetchImpl, spawnImpl, env }) {
+/**
+ * Devuelve `{title, channel}` para un vídeo suelto. El `channel` es el fallback de artista cuando yt-dlp no expone
+ * uno estructurado (fix «Los del Espacio», 2026-12-25). oembed da `author_name`, el HTML tiene `ownerChannelName` y
+ * yt-dlp da `channel`; cualquiera de los tres sirve.
+ */
+async function readVideoMeta(url, { fetchImpl, spawnImpl, env }) {
   const id = videoId(url.href);
   const canonicalUrl = canonicalVideoUrl(id);
   const oembedUrl = new URL('https://www.youtube.com/oembed');
@@ -404,7 +418,9 @@ async function readVideoTitle(url, { fetchImpl, spawnImpl, env }) {
         if (!(error instanceof SyntaxError)) throw error;
       }
       if (typeof data?.title === 'string' && data.title.trim()) {
-        return data.title.trim().slice(0, 200);
+        const title = data.title.trim().slice(0, 200);
+        const channel = typeof data?.author_name === 'string' ? data.author_name.trim().slice(0, 200) : '';
+        return { title, channel };
       }
     }
   } catch (error) {
@@ -420,8 +436,13 @@ async function readVideoTitle(url, { fetchImpl, spawnImpl, env }) {
       },
     }, HTML_TIMEOUT_MS);
     if (response.ok) {
-      const title = extractVideoTitleHtml(await response.text());
-      if (title) return title;
+      const html = await response.text();
+      const title = extractVideoTitleHtml(html);
+      if (title) {
+        const channelMatch = html.match(/"ownerChannelName"\s*:\s*"((?:[^"\\]|\\.){1,200})"/);
+        const channel = channelMatch ? JSON.parse(`"${channelMatch[1]}"`) : '';
+        return { title, channel };
+      }
     }
   } catch (error) {
     if (!(error instanceof YoutubeApiError)) throw error;
@@ -430,7 +451,7 @@ async function readVideoTitle(url, { fetchImpl, spawnImpl, env }) {
   try {
     const result = await runYtdlp(new URL(canonicalUrl), { spawnImpl, env });
     const [item] = extractPlaylist({ url: new URL(canonicalUrl), ...result });
-    if (item?.title) return item.title;
+    if (item?.title) return { title: item.title, channel: item.channel || '' };
   } catch (error) {
     if (!(error instanceof YoutubeApiError)) throw error;
   }
@@ -449,9 +470,10 @@ export async function handlePlaylist(request, { spawnImpl = nodeSpawn, env = pro
     // OEmbed es la fuente primaria del título; la página y yt-dlp son alternativas
     // para los vídeos que no devuelven metadatos por esa vía.
     if (!playlistUrl) {
-      return json(200, {
-        items: [{ url: url.href, title: await readVideoTitle(url, { fetchImpl, spawnImpl, env }) }],
-      });
+      const meta = await readVideoMeta(url, { fetchImpl, spawnImpl, env });
+      const item = { url: url.href, title: meta.title };
+      if (meta.channel) item.channel = meta.channel;
+      return json(200, { items: [item] });
     }
 
     let title = '';

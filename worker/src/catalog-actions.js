@@ -11,6 +11,8 @@
 // flujo síncrono histórico es idéntico al de antes.
 
 import { findSongByFingerprint } from './recognize-lookup.js';
+import { cleanIncomingSong } from '../../frontend/web/server/clean-incoming-song.js';
+import { isPossibleDuplicate } from '../../frontend/web/js/duplicates.js';
 
 const HEX = '0123456789abcdef';
 
@@ -423,7 +425,17 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
   // Ver nota en el JSDoc: el filtro acústico sólo corre con batches de 1 canción, para acotar subrequests a D1.
   const fingerprintFilterEnabled = songs.length === 1;
   for (const incoming of songs) {
-    const title = trimmed(incoming?.title);
+    // Fix 2026-12-25 (import YT «Los del Espacio»): aplicamos clean_song mínimo para no publicar títulos del tipo
+    // «Los Del Espacio - LIT killah, Duki, Emilia, …» con artist="Desconocido". Antes lo hacía buzon.yml retirado
+    // (ADR-0032), ahora lo hace el Worker. La limpieza solo rellena artist cuando viene vacío/"Desconocido" y
+    // nunca pisa valores reales. Admite `channel` opcional (del proxy YouTube) para desambiguar el split.
+    const cleaned = cleanIncomingSong({
+      title: incoming?.title,
+      artist: incoming?.artist,
+      channel: incoming?.channel,
+    });
+    const title = trimmed(cleaned.title);
+    const cleanedArtist = trimmed(cleaned.artist);
     if (!title) throw new ActionError(400, 'buzon: una canción no tiene título.');
     if (incoming?.sha256 && bySha.has(incoming.sha256)) {
       const existing = bySha.get(incoming.sha256);
@@ -467,6 +479,41 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
         // bloqueamos: dejamos que el flujo normal lo publique y el próximo `regenerar-huellas` la indexe.
       }
     }
+    // Guardia anti-duplicados por título+artista (ADR-0032 ampliado 2026-12-25): si una canción con el mismo
+    // título y artista normalizados (regla común frontend/web/js/duplicates.js, ADR-0026) ya está en la biblioteca
+    // pública, no creamos una nueva. Si la coincidencia estaba despublicada la republicamos (como con sha256).
+    // La dedup por sha256 ya pilla re-subidas idénticas; esto cubre el caso de la misma canción con artista/título
+    // normalizados equivalentes pero re-encoded (otro sha) sin huella acústica. Nunca bloquea versiones legítimas
+    // (remix/live/acústico) porque la regla común las diferencia.
+    const candidateForDup = {
+      title,
+      artist: cleanedArtist,
+      durationS: Number.isFinite(incoming?.duration_s) ? incoming.duration_s : null,
+    };
+    if (candidateForDup.title && candidateForDup.artist) {
+      const dup = next.songs.find((existing) => existing.public !== false
+        && isPossibleDuplicate(candidateForDup, {
+          title: existing.title,
+          artist: existing.artist,
+          durationS: existing.duration_s,
+        }));
+      if (dup) {
+        throw new ActionError(409,
+          `buzon: la canción «${title}» (${cleanedArtist}) ya estaba en la biblioteca como «${dup.title}» `
+          + `— ${dup.artist} (id ${dup.id}).`);
+      }
+      const dupUnpublished = next.songs.find((existing) => existing.public === false
+        && isPossibleDuplicate(candidateForDup, {
+          title: existing.title,
+          artist: existing.artist,
+          durationS: existing.duration_s,
+        }));
+      if (dupUnpublished) {
+        dupUnpublished.public = true;
+        republished.push(dupUnpublished.id);
+        continue;
+      }
+    }
     const folderId = incoming?.folder_id ?? null;
     if (folderId !== null && !next.folders.some((f) => f.id === folderId)) {
       // 2026-12-14: antes se rechazaba con 404. El flujo de import de playlists de YouTube envía
@@ -494,7 +541,7 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
       audio: typeof incoming?.audio === 'string' && incoming.audio
         ? incoming.audio
         : `audio/${newSongId}.opus`,
-      artist: trimmed(incoming?.artist) || 'Desconocido',
+      artist: cleanedArtist || 'Desconocido',
       year: Number.isInteger(incoming?.year) ? incoming.year : null,
       tags: Array.isArray(incoming?.tags) ? incoming.tags.filter((t) => typeof t === 'string') : [],
       folder_id: folderId,

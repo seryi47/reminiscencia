@@ -43,7 +43,7 @@ describe('API del importador de YouTube', () => {
     });
     assert.equal(invocation.command, '/opt/yt-dlp');
     assert.ok(invocation.args.includes('--flat-playlist'));
-    assert.equal(invocation.args[invocation.args.indexOf('--print') + 1], '%(id)s\t%(title)s');
+    assert.equal(invocation.args[invocation.args.indexOf('--print') + 1], '%(id)s\t%(title)s\t%(channel)s');
     assert.equal(invocation.args.at(-1), 'https://www.youtube.com/playlist?list=PL123');
     assert.equal(invocation.options.shell, undefined);
   });
