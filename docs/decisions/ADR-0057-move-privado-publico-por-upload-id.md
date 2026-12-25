@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-12-25 (tarde)
 **Estado:** Aceptado
-**Commits:** `189c5ab` (filtro por size) + `625c569` (uploadId explícito end-to-end)
+**Commits:** `189c5ab` (filtro por size) + `625c569` (uploadId explícito end-to-end) + `d81b47f` (fix body-clone + r2_key GET directo — el fix REAL)
 **Relacionados:** [[ADR-0052]] (catálogo en R2), [[ADR-0017]] (buzón)
 
 ## Contexto
@@ -22,9 +22,16 @@ escaneaba todo el bucket privado, calculaba sha256 de cada huérfana y la movía
 alguna canción recién publicada. Funcionaba cuando había 1-5 huérfanas.
 
 El 2026-12-25 por la mañana, con **40 huérfanas acumuladas (~100 MB)**, las 8 canciones subidas desde
-la APK quedaron publicadas pero con `/audio/<id>.opus` → 404. Causa: el loop leía todas las huérfanas
-y calculaba 40 sha256 (~100 MB de lectura + hashes de 1-4 MB cada uno), agotando el budget de CPU del
-Worker. El move nunca terminaba y el audio nunca llegaba al público.
+la APK quedaron publicadas pero con `/audio/<id>.opus` → 404. Al investigar con `wrangler tail`
+observamos `cpuTime=40ms` y **cero logs** del bloque de move: el código estaba desplegado pero NO SE
+EJECUTABA.
+
+**Causa raíz real** (descubierta tarde con `wrangler tail`): el bloque post-publish hacía
+`request.clone().json()` **DESPUÉS** de que `withLockedWrite` había consumido el stream con
+`parseJsonBody`. En `fetch` de Workers, `.clone()` posterior a consumir el body devuelve `null`;
+el `catch` silencioso lo convertía en `songsIn = []`, y por tanto `explicit=[]` y `bySha={}` — nada
+que mover. Los fixes anteriores (`d6a1587`, `189c5ab`) operaban correctamente sobre el array vacío
+y no hacían nada.
 
 ## Decisión
 

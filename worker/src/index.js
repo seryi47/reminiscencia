@@ -55,6 +55,8 @@ import {
 } from './convert-pool-health.js';
 import { handlePushRoute, isPushRoute } from './push-api.js';
 import { handleRescateRoute, isRescateRoute } from './rescate.js';
+import { reconcileOrphanedUploads, readReconcilerMetrics } from './reconciler.js';
+import { isAuthorized as isAuthorizedForHealth } from './auth.js';
 import { handleStorageReport } from './storage-report.js';
 import { handleAuditoria, isAuditoriaRoute } from './auditoria.js';
 import { traceFor, traceLog } from './trace.js';
@@ -592,6 +594,16 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   if (isRescateRoute(path)) {
     return finish(await handleRescateRoute(path, request, env), origin, [], trace);
   }
+  // Salud de subidas (ADR-0058, 2026-12-25): snapshot del último run del reconciliador + inventario
+  // actual de `entrada/*`. Público? NO: admin con X-Auth, expone cuántos huérfanos hay y cuánto llevan.
+  if (path === '/api/admin/salud-subidas') {
+    return finish(await handleHealthUploads(request, env), origin, [], trace);
+  }
+  // Disparo manual del reconciliador (ADR-0058): /api/admin/reconciliar?dryRun=0&max=10 con X-Auth.
+  // El cron `*/5 * * * *` lo ejecuta solo; esto es para forzarlo tras un deploy o incidente.
+  if (path === '/api/admin/reconciliar') {
+    return finish(await handleReconcileRun(request, env), origin, [], trace);
+  }
   // Salud del pool de conversores (ADR-0054): admin con X-Auth, snapshot por upstream.
   if (isConvertPoolHealthRoute(path)) {
     return finish(await handleConvertPoolHealth(request, env), origin, [], trace);
@@ -680,6 +692,86 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
 
 import { pruneOldVersionSnapshots } from './snapshots-gc.js';
 
+/** GET /api/admin/salud-subidas — inventario + último run del reconciliador. Admin con X-Auth. */
+async function handleHealthUploads(request, env) {
+  if (request.method !== 'GET') {
+    return new Response(JSON.stringify({ ok: false, error: 'Solo GET.' }), {
+      status: 405, headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  if (!isAuthorizedForHealth(request, env)) {
+    return new Response(JSON.stringify({ ok: false, error: 'Falta o no coincide X-Auth.' }), {
+      status: 401, headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  if (!env?.PRIVATE_BUCKET || !env?.PUBLIC_BUCKET) {
+    return new Response(JSON.stringify({ ok: false, error: 'Faltan bindings R2.' }), {
+      status: 500, headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  // Cuenta rápida de huérfanos ahora mismo (sin leer sus bytes).
+  const now = Date.now();
+  const byUpload = new Map();
+  let cursor;
+  do {
+    const batch = await env.PRIVATE_BUCKET.list({ prefix: 'entrada/', cursor, limit: 1000 });
+    for (const obj of batch.objects) {
+      const parts = obj.key.split('/');
+      if (parts.length < 3) continue;
+      const uploadId = parts[1];
+      const prev = byUpload.get(uploadId) ?? { uploadId, bytes: 0, oldest: obj.uploaded };
+      prev.bytes += obj.size ?? 0;
+      if (obj.uploaded && (!prev.oldest || new Date(obj.uploaded) < new Date(prev.oldest))) {
+        prev.oldest = obj.uploaded;
+      }
+      byUpload.set(uploadId, prev);
+    }
+    cursor = batch.truncated ? batch.cursor : undefined;
+  } while (cursor);
+  const entries = [...byUpload.values()].map((e) => ({
+    uploadId: e.uploadId,
+    bytes: e.bytes,
+    ageSec: e.oldest ? Math.round((now - new Date(e.oldest).getTime()) / 1000) : null,
+  }));
+  entries.sort((a, b) => (b.ageSec ?? 0) - (a.ageSec ?? 0));
+  const oldest = entries[0]?.ageSec ?? 0;
+  const lastRun = await readReconcilerMetrics(env.PUBLIC_BUCKET);
+  const body = {
+    ok: true,
+    at: new Date(now).toISOString(),
+    entries_pending: entries.length,
+    oldest_age_sec: oldest,
+    entries: entries.slice(0, 50),
+    last_reconcile: lastRun,
+  };
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
+}
+
+/** POST /api/admin/reconciliar — ejecuta el reconciliador ahora. Admin con X-Auth. */
+async function handleReconcileRun(request, env) {
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ ok: false, error: 'Solo POST.' }), {
+      status: 405, headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  if (!isAuthorizedForHealth(request, env)) {
+    return new Response(JSON.stringify({ ok: false, error: 'Falta o no coincide X-Auth.' }), {
+      status: 401, headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  const url = new URL(request.url);
+  const maxRaw = Number(url.searchParams.get('max') ?? NaN);
+  const max = Number.isFinite(maxRaw) && maxRaw > 0 ? Math.min(Math.floor(maxRaw), 25) : undefined;
+  const summary = await reconcileOrphanedUploads(env, max ? { maxUploads: max } : {});
+  return new Response(JSON.stringify(summary), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
+}
+
 /** Handler del cron `[triggers] crons`.
  *  - `0 3 * * SUN` (ADR-0052): poda snapshots viejas semanalmente.
  *  - `0 * * * *`  (ADR-0054, 2026-12-19): check horario de salud del pool de conversores; alerta
@@ -706,6 +798,22 @@ export async function handleScheduled(event, env, ctx) {
       runConvertPoolHealthCheck(env).catch((error) => {
         console.error('convert-pool-health: fallo', error?.message ?? error);
       }),
+    );
+  }
+  // Cron cada 5 min (ADR-0058, 2026-12-25): reconciliador de subidas huérfanas.
+  // Cierra el bucle entrada/ ↔ catálogo sin depender del cliente. Idempotente, con budget duro de
+  // MAX_UPLOADS_PER_RUN por ejecución.
+  if (cron === '*/5 * * * *' || cron === '') {
+    tasks.push(
+      reconcileOrphanedUploads(env)
+        .then((s) => {
+          if (s?.eligible > 0 || s?.errors > 0) {
+            console.log(`reconciler: scanned=${s.scanned} eligible=${s.eligible} moved=${s.moved} published=${s.published} stale=${s.stale} errors=${s.errors}`);
+          }
+        })
+        .catch((error) => {
+          console.error('reconciler: fallo', error?.message ?? error);
+        }),
     );
   }
   const work = Promise.allSettled(tasks);

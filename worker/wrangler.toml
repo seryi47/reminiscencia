@@ -111,8 +111,12 @@ NTFY_TOPIC = "reminiscencia-pool-760ed6f11a4dca012c49"
 # ADR-0052: Cron del Worker para poda de snapshots viejas (domingos 3 AM UTC).
 # El handler scheduled() de src/index.js llama a pruneOldVersionSnapshots(bucket) con los defaults.
 [triggers]
-# - "0 3 * * SUN" (ADR-0052): poda semanal de snapshots viejas.
-# - "0 * * * *"  (ADR-0054, 2026-12-19): check horario de salud de cada upstream del pool de
-#   conversores. Si convert.cometia.es (o cualquier otro upstream) falla 3× seguidas (≈3 h),
-#   ALERTA en logs del Worker (visible con `wrangler tail`).
-crons = ["0 3 * * SUN", "0 * * * *"]
+# - "0 3 * * SUN"   (ADR-0052): poda semanal de snapshots viejas.
+# - "0 * * * *"     (ADR-0054, 2026-12-19): check horario de salud de cada upstream del pool de
+#                   conversores. Si convert.cometia.es (o cualquier otro upstream) falla 3× seguidas
+#                   (≈3 h), ALERTA en logs del Worker (visible con `wrangler tail`).
+# - "*/5 * * * *"   (ADR-0058, 2026-12-25): reconciliador de subidas huérfanas en `entrada/*`.
+#                   Mueve audio sin fila + publica fila sin audio, idempotente, budget de 10 uploads
+#                   por tick. Snapshot del último run en `metrics/reconciler_last.json` y visible en
+#                   `/api/admin/salud-subidas`. Dispara manualmente con `/api/admin/reconciliar`.
+crons = ["0 3 * * SUN", "0 * * * *", "*/5 * * * *"]

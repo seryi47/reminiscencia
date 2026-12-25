@@ -221,13 +221,22 @@ export async function handleBuzonPublish(request, env) {
       if (Number.isInteger(size) && size > 0) sizesWanted.add(size);
     }
 
-    const tasks = [];
-    if (explicit.length > 0) tasks.push(moveExplicitUploads(env, explicit));
-    if (Object.keys(bySha).length > 0) tasks.push(matchAndMoveOrphanedUploads(env, bySha, sizesWanted));
-    if (tasks.length > 0) {
-      const combined = Promise.all(tasks);
-      if (typeof env?.ctx?.waitUntil === 'function') env.ctx.waitUntil(combined);
-      else await combined;
+    // ADR-0058 (2026-12-25): el move EXPLÍCITO (con upload_id) es O(1) y rápido (<2 s), así que va
+    // SÍNCRONO antes de devolver la respuesta: el cliente ve 200 solo cuando el audio ya está en
+    // /audio/<id>.opus. Si el isolate se reciclara en waitUntil (causa raíz #2 del ADR-0058), el
+    // reconciliador periódico lo rescataría en &lt;5 min, pero preferimos no llegar ahí: el flujo
+    // moderno no debería dejar huérfanos NUNCA.
+    // El fallback por sha256 masivo (bySha) sigue en waitUntil porque puede escanear decenas de
+    // objetos y agotar el CPU del isolate si lo bloquea la respuesta. Si falla, el reconciliador
+    // también lo recoge.
+    if (explicit.length > 0) {
+      try { await moveExplicitUploads(env, explicit); }
+      catch (error) { console.error('move-explicit (sync):', error?.message ?? error); }
+    }
+    if (Object.keys(bySha).length > 0) {
+      const fallback = matchAndMoveOrphanedUploads(env, bySha, sizesWanted);
+      if (typeof env?.ctx?.waitUntil === 'function') env.ctx.waitUntil(fallback);
+      else await fallback;
     }
   }
   return response;
