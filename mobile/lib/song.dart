@@ -70,7 +70,7 @@ class Song {
           .map((e) => e.toString())
           .toList(),
       folderId: json['folder_id'] as String?,
-      durationS: (json['duration_s'] as num).toDouble(),
+      durationS: (json['duration_s'] as num?)?.toDouble() ?? 0,
       license: (json['license'] as String?) ?? '',
       audio: json['audio'] as String,
       cover: cleanCoverPath(json['cover']),

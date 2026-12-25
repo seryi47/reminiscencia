@@ -37,6 +37,21 @@ void main() {
     expect(song.durationS, 180.0);
   });
 
+  test('Song acepta duration_s=null sin romper el parse (uploads huérfanos)', () {
+    final song = Song.fromJson({
+      'id': 'S6fe2da0d1fe73160',
+      'title': 'upload',
+      'artist': '',
+      'tags': <String>[],
+      'folder_id': null,
+      'duration_s': null,
+      'license': '',
+      'audio': 'audio/S6fe2da0d1fe73160.opus',
+    });
+    expect(song.durationS, 0.0);
+    expect(song.title, 'upload');
+  });
+
   test('Folder lee el árbol de carpetas', () {
     final folder = Folder.fromJson({
       'id': 'f2',
