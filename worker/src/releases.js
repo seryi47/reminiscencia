@@ -10,7 +10,12 @@
 // del usuario con arm64-v8a ve la actualización en cuanto ese job completa, sin esperar al resto de
 // arquitecturas. Progressive publish por arch, sin race conditions (cada arch escribe su propio fichero).
 
-const APK_PATH = /^\/releases\/android\/(\d+\.\d+\.\d+)\/(universal|arm64-v8a|armeabi-v7a|x86_64)\.apk$/;
+// 2026-12-25: aceptamos tanto `/releases/android/...` como `/api/releases/android/...`. El primero intenta la
+// ruta "limpia" pero Cloudflare Workers Assets `run_worker_first=["/releases/*"]` NO captura rutas multinivel
+// como `/releases/android/<v>/<target>.apk`, así que el asset handler las intercepta antes del Worker. Fallback:
+// publicar bajo `/api/releases/...` que SÍ cuadra con el patrón `/api/*` ya existente. Dejamos ambos regex por
+// retrocompatibilidad; el manifest nuevo publica la ruta /api/... para que la 1.4.81 pueda descargarla.
+const APK_PATH = /^\/(?:api\/)?releases\/android\/(\d+\.\d+\.\d+)\/(universal|arm64-v8a|armeabi-v7a|x86_64)\.apk$/;
 const MANIFEST_PATH = /^\/api\/releases\/android\/latest-(universal|arm64-v8a|armeabi-v7a|x86_64)$/;
 const CONSOLIDATED_PATH = '/api/releases/android/latest';
 

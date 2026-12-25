@@ -348,7 +348,9 @@ jobs:
           fi
           APK="dist/${TARGET}/reminiscencia-${NOMBRE}-${TARGET}.apk"
           SHA="$(sha256sum "$APK" | awk '{print $1}')"
-          URL="https://reminiscencia.cometia.es/releases/android/${NOMBRE}/${TARGET}.apk"
+          # 2026-12-25: URL bajo /api/ para que Cloudflare Workers Assets la pase al Worker (si no, el asset handler
+          # intercepta /releases/... multinivel y responde 404 antes de llegar al handler handleApkDownload).
+          URL="https://reminiscencia.cometia.es/api/releases/android/${NOMBRE}/${TARGET}.apk"
           AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
           export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
