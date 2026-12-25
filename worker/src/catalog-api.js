@@ -188,14 +188,21 @@ export async function handleBuzonPublish(request, env) {
     try { body = await request.clone().json(); } catch { body = null; }
     const songsIn = Array.isArray(body?.songs) ? body.songs : [];
     const bySha = {};
+    // Fix 2026-12-25: además de sha→songId, llevamos el conjunto de size_bytes del batch para filtrar
+    // huérfanas sin tener que hacer sha256 de TODAS. La versión anterior reventaba por CPU timeout cuando
+    // el bucket privado acumulaba 30+ huérfanas (síntoma: 8 subidas APK de hoy publicadas pero 404 en
+    // /audio/ aunque el fix d6a1587 teóricamente las movía). Ver `matchAndMoveOrphanedUploads`.
+    const sizesWanted = new Set();
     for (let i = 0; i < Math.min(added.length, songsIn.length); i += 1) {
       const sha = songsIn[i]?.sha256;
       if (typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha)) {
         bySha[sha] = added[i].id;
       }
+      const size = songsIn[i]?.size_bytes;
+      if (Number.isInteger(size) && size > 0) sizesWanted.add(size);
     }
     if (Object.keys(bySha).length > 0) {
-      const task = matchAndMoveOrphanedUploads(env, bySha);
+      const task = matchAndMoveOrphanedUploads(env, bySha, sizesWanted);
       if (typeof env?.ctx?.waitUntil === 'function') env.ctx.waitUntil(task);
       else await task;
     }
@@ -205,8 +212,14 @@ export async function handleBuzonPublish(request, env) {
 
 /** Busca en `entrada/<uuid>/` del privado los ficheros cuyo sha256 coincida con un song_id recién publicado y
  *  los mueve a `audio/<song_id>.opus` del público. Robusto: no requiere upload_id del cliente. Si el fichero ya
- *  existe en el público (p. ej. el rescate manual lo hizo antes), no sobrescribe — solo limpia el privado. */
-async function matchAndMoveOrphanedUploads(env, bySha) {
+ *  existe en el público (p. ej. el rescate manual lo hizo antes), no sobrescribe — solo limpia el privado.
+ *
+ *  Fix 2026-12-25: filtramos por `obj.size ∈ sizesWanted` antes de leer el objeto. Sin el filtro, con 30+
+ *  huérfanas acumuladas el loop leía ~100 MB y calculaba sha256 de cada uno, reventando el budget de CPU del
+ *  Worker; resultado: las 8 subidas APK del 25-dic por la mañana quedaron con catálogo OK pero audio 404.
+ *  Con el filtro solo se procesan huérfanas cuyo tamaño es idéntico al del batch recién publicado (normalmente
+ *  1-2 candidatas en vez de 30+). */
+async function matchAndMoveOrphanedUploads(env, bySha, sizesWanted) {
   const sha256Hex = async (bytes) => {
     const digest = await crypto.subtle.digest('SHA-256', bytes);
     return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -221,6 +234,9 @@ async function matchAndMoveOrphanedUploads(env, bySha) {
         const uploadId = parts[1];
         const tail = parts[2];
         if (tail === 'manifiesto.json' || /^\d+\.part$/.test(tail) || tail === 'combined.opus') continue;
+        // Filtro por tamaño: solo candidatas cuya `size` coincida con alguna del batch recién publicado.
+        // Si el tamaño no coincide, es matemáticamente imposible que su sha256 matchee. Ahorra lectura+hash.
+        if (sizesWanted && sizesWanted.size > 0 && Number.isInteger(obj.size) && !sizesWanted.has(obj.size)) continue;
         if (!scanned.has(uploadId)) scanned.set(uploadId, []);
         scanned.get(uploadId).push(obj);
       }
