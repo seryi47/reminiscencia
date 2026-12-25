@@ -134,12 +134,37 @@ jobs:
           if-no-files-found: error
 
   produccion:
-    name: Producción
+    # Matrix 2026-12-25: 4 variantes en paralelo (antes: 1 job secuencial, ~5 min).
+    # Cada matrix job compila su APK propio y lo sube con artefact-name `apk-produccion-<target>`.
+    # El job `publicar` ya descarga los 5 artefactos por separado, así que el contrato de salida
+    # se conserva. Wall-clock aproximado: antes ~5 min · ahora ~3 min (lo que tarda el más lento).
+    name: Producción (${{ matrix.target }})
     needs: depurar
     # Solo a mano o con etiqueta: en cada push o pull request basta con el APK de depuración.
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/android-v')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      # Si un ABI falla, los otros terminan igual: así vemos todos los errores de la release en una sola pasada.
+      fail-fast: false
+      matrix:
+        include:
+          - target: arm64-v8a
+            platform: android-arm64
+            split: true
+          - target: armeabi-v7a
+            platform: android-arm
+            split: true
+          - target: x86_64
+            platform: android-x64
+            split: true
+          # Universal con los 3 ABIs. CRÍTICO para el updater de la app (ADR-0047, update_check.dart:29): si el usuario
+          # tiene instalado el universal y la nueva release solo publica splits, Android rechaza la instalación como
+          # «no compatible» porque perdería librerías nativas. Por eso siempre publicamos universal PRIMERO en las
+          # preferencias del updater, y por eso el workflow lo construye también en cada release.
+          - target: universal
+            platform: ""
+            split: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,6 +212,25 @@ jobs:
           java-version: "17"
           cache: gradle
 
+      # 2026-12-25: caché compartido del build-cache de Android/Gradle entre las 4 variantes de la matriz
+      # (transforms, jars, build-cache, kotlin). `setup-java@v4 cache: gradle` ya cubre `~/.gradle/caches`
+      # y `~/.gradle/wrapper` con clave por hash de build.gradle, pero lo reforzamos con restore-keys más
+      # laxas para compartir entre jobs que corren a la vez y entre runs sucesivos. El primer run tras
+      # editar gradle será miss; los siguientes restauran ~800 MB y ahorran ~1-2 min de "Download …"
+      # al arrancar Gradle.
+      - name: Caché extra de Gradle build-cache
+        if: steps.secretos.outputs.listo == 'true'
+        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf # v4.2.2
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+            ~/.gradle/caches/transforms-3
+            ~/.gradle/caches/transforms-4
+            ~/.gradle/caches/jars-9
+          key: android-gradle-${{ hashFiles('mobile/android/**/*.gradle*', 'mobile/android/gradle/wrapper/gradle-wrapper.properties', 'mobile/pubspec.lock') }}
+          restore-keys: |
+            android-gradle-
+
       - name: Instalar la clave de firma
         if: steps.secretos.outputs.listo == 'true'
         env:
@@ -213,80 +257,57 @@ jobs:
         working-directory: mobile
         run: flutter pub get
 
-      - name: Compilar APK de producción (uno por arquitectura)
+      - name: Compilar APK ${{ matrix.target }}
         if: steps.secretos.outputs.listo == 'true'
         working-directory: mobile
         env:
           AUTH_PASSWORD: ${{ secrets.AUTH_PASSWORD }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          SPLIT: ${{ matrix.split }}
         # ADR-0052: inyectamos AUTH_PASSWORD como constante de compilación (`--dart-define`). Así la APK firmada
         # sale ya autenticada contra el Worker y el usuario nunca ve la pantalla de contraseña. Si el secret no
         # está configurado, Flutter compila con la constante vacía y la APK cae al flujo antiguo de SharedPreferences.
-        run: flutter build apk --release --split-per-abi --dart-define=AUTH_PASSWORD="$AUTH_PASSWORD"
-
-      # Universal con los 3 ABIs. CRÍTICO para el updater de la app (ADR-0047, update_check.dart:29): si el usuario tiene
-      # instalado el universal y la nueva release solo publica splits, Android rechaza la instalación como «no compatible»
-      # porque perdería librerías nativas. Por eso siempre publicamos universal PRIMERO en las preferencias del updater,
-      # y por eso el workflow lo construye también en cada release.
-      - name: Compilar APK universal de producción (los 3 ABIs en un solo APK)
-        if: steps.secretos.outputs.listo == 'true'
-        working-directory: mobile
-        env:
-          AUTH_PASSWORD: ${{ secrets.AUTH_PASSWORD }}
-        run: flutter build apk --release --dart-define=AUTH_PASSWORD="$AUTH_PASSWORD"
-
-      - name: Verificar firma de cada APK de producción
-        if: steps.secretos.outputs.listo == 'true'
         run: |
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            scripts/android/verify_apk.sh "mobile/build/app/outputs/flutter-apk/app-${abi}-release.apk" "$HUELLA_CERTIFICADO_PRODUCCION"
-          done
-          scripts/android/verify_apk.sh "mobile/build/app/outputs/flutter-apk/app-release.apk" "$HUELLA_CERTIFICADO_PRODUCCION"
+          if [ "$SPLIT" = "true" ]; then
+            flutter build apk --release --split-per-abi --target-platform "$PLATFORM" --dart-define=AUTH_PASSWORD="$AUTH_PASSWORD"
+          else
+            flutter build apk --release --dart-define=AUTH_PASSWORD="$AUTH_PASSWORD"
+          fi
 
-      - name: Preparar artefactos de producción
+      - name: Verificar firma del APK ${{ matrix.target }}
+        if: steps.secretos.outputs.listo == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+          SPLIT: ${{ matrix.split }}
+        run: |
+          if [ "$SPLIT" = "true" ]; then
+            scripts/android/verify_apk.sh "mobile/build/app/outputs/flutter-apk/app-${TARGET}-release.apk" "$HUELLA_CERTIFICADO_PRODUCCION"
+          else
+            scripts/android/verify_apk.sh "mobile/build/app/outputs/flutter-apk/app-release.apk" "$HUELLA_CERTIFICADO_PRODUCCION"
+          fi
+
+      - name: Preparar artefacto ${{ matrix.target }}
         if: steps.secretos.outputs.listo == 'true'
         env:
           NOMBRE: ${{ needs.depurar.outputs.nombre }}
+          TARGET: ${{ matrix.target }}
+          SPLIT: ${{ matrix.split }}
         run: |
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            mkdir -p "dist/${abi}"
-            cp "mobile/build/app/outputs/flutter-apk/app-${abi}-release.apk" "dist/${abi}/reminiscencia-${NOMBRE}-${abi}.apk"
-            (cd "dist/${abi}" && sha256sum "reminiscencia-${NOMBRE}-${abi}.apk" > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          done
-          mkdir -p dist/universal
-          cp "mobile/build/app/outputs/flutter-apk/app-release.apk" "dist/universal/reminiscencia-${NOMBRE}-universal.apk"
-          (cd dist/universal && sha256sum "reminiscencia-${NOMBRE}-universal.apk" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          mkdir -p "dist/${TARGET}"
+          if [ "$SPLIT" = "true" ]; then
+            cp "mobile/build/app/outputs/flutter-apk/app-${TARGET}-release.apk" "dist/${TARGET}/reminiscencia-${NOMBRE}-${TARGET}.apk"
+          else
+            cp "mobile/build/app/outputs/flutter-apk/app-release.apk" "dist/${TARGET}/reminiscencia-${NOMBRE}-${TARGET}.apk"
+          fi
+          (cd "dist/${TARGET}" && sha256sum "reminiscencia-${NOMBRE}-${TARGET}.apk" > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
-      # Un artefacto por arquitectura: nombres distintos y sin choques al descargarlos en la publicación.
-      - name: Subir artefacto apk-produccion-arm64-v8a
+      - name: Subir artefacto apk-produccion-${{ matrix.target }}
         if: steps.secretos.outputs.listo == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: apk-produccion-arm64-v8a
-          path: dist/arm64-v8a/
-          if-no-files-found: error
-
-      - name: Subir artefacto apk-produccion-armeabi-v7a
-        if: steps.secretos.outputs.listo == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: apk-produccion-armeabi-v7a
-          path: dist/armeabi-v7a/
-          if-no-files-found: error
-
-      - name: Subir artefacto apk-produccion-x86_64
-        if: steps.secretos.outputs.listo == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: apk-produccion-x86_64
-          path: dist/x86_64/
-          if-no-files-found: error
-
-      - name: Subir artefacto apk-produccion-universal
-        if: steps.secretos.outputs.listo == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: apk-produccion-universal
-          path: dist/universal/
+          name: apk-produccion-${{ matrix.target }}
+          path: dist/${{ matrix.target }}/
           if-no-files-found: error
 
       - name: Borrar material de firma
