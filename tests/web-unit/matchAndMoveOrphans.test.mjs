@@ -194,6 +194,31 @@ describe('move privado→público del buzón (ADR-0052 fix 2026-12-25)', () => {
     assert.equal(await pub.get('audio/Sfake.opus'), null);
   });
 
+  test('EXPLÍCITO con r2_key: usa GET directo y evita LIST (eventually consistent)', async () => {
+    // Simula el caso real de producción: PUT presigned recién hecho, list() aún no ve el objeto (eventually
+    // consistent). El fix pasa r2_key explícito del cliente y usa get() directo (strongly consistent).
+    const priv = fakeR2();
+    const pub = fakeR2();
+    const bytes = fillBytes(300_000, 11);
+    const sha = sha256(bytes);
+    await priv.put('entrada/uuid-live/live-verify.opus', bytes, { httpMetadata: { contentType: 'audio/ogg' } });
+
+    const privInst = instrument(priv);
+    const pubInst = instrument(pub);
+    await moveExplicitUploads(
+      { PRIVATE_BUCKET: privInst.wrapped, PUBLIC_BUCKET: pubInst.wrapped },
+      [{ songId: 'Slive', uploadId: 'uuid-live', expectedSha: sha, r2Key: 'entrada/uuid-live/live-verify.opus' }],
+    );
+    const moved = await pub.get('audio/Slive.opus');
+    assert.ok(moved, 'debe mover el audio al público');
+    // CRÍTICO: con r2Key, NO hay list() previa al get. Antes del fix, el list() podía devolver vacío por
+    // consistencia eventual, y el move fallaba silenciosamente (síntoma observado en live_verify.py 25-dic).
+    // Hay solo 1 list de LIMPIEZA al final (después del put al público).
+    assert.equal(privInst.counts.list, 1, '1 LIST (solo la de limpieza final)');
+    assert.equal(privInst.counts.get, 1, '1 GET directo');
+    assert.equal(pubInst.counts.put, 1, '1 PUT al público');
+  });
+
   test('EXPLÍCITO no sobrescribe si el audio ya existe en el público (idempotente)', async () => {
     const priv = fakeR2();
     const pub = fakeR2();

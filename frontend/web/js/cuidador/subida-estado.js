@@ -667,15 +667,20 @@ export function createUploadTracker(deps = {}) {
     // Worker (`entrada/<storageUploadId>/`). En presigned, es la 2ª parte del r2Key devuelto; en chunked clásico,
     // es el `uploadId` del cliente (viaja en X-Subida-Id). Lo adjuntamos al payload de /api/buzon/publish como
     // `upload_id` para que el Worker mueva el audio del privado al público en O(1), sin escanear el bucket entero.
-    const storageUploadId = result?.via === 'presigned' && typeof result?.r2Key === 'string'
+    // r2Key = key completa en el bucket (entrada/<uploadId>/<filename>). Cuando lo tenemos (flujo presigned), el
+    // Worker lo usa con `get` directo (strongly-consistent), evitando `list` que es eventually consistent.
+    const isPresigned = result?.via === 'presigned' && typeof result?.r2Key === 'string';
+    const storageUploadId = isPresigned
       ? (result.r2Key.split('/')[1] || null)
       : entry.uploadId;
+    const r2Key = isPresigned ? result.r2Key : null;
     // Snapshot de lo necesario para publicar al catálogo antes de soltar bytes.
     const publishPayload = publishToCatalog ? {
       bytes: entry.bytes,
       sha256: result?.sha256 ?? null,
       sizeBytes: result?.tamanio ?? (entry.bytes?.length ?? null),
       storageUploadId,
+      r2Key,
       item: {
         title: entry.item.title,
         serverName: result?.nombre ?? entry.item.name,

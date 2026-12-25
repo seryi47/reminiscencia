@@ -1489,7 +1489,7 @@ function createUploads({ authFetch = null } = {}) {
     // ADR-0052 cierre de causa raíz (2026-11-27): tras subir el Opus al bucket, publicamos al catálogo con
     // POST /api/buzon/publish. Antes lo hacía buzon.yml (retirado). Si falla, el polling actual cubre.
     publishToCatalog: FEATURE_CATALOGO_R2 && typeof authFetch === 'function'
-      ? async ({ bytes, sha256, sizeBytes, storageUploadId, item, converted }) => {
+      ? async ({ bytes, sha256, sizeBytes, storageUploadId, r2Key, item, converted }) => {
           const hash = sha256 ?? (bytes ? await sha256HexWeb(bytes) : null);
           if (!hash) return;
           // ADR-0048 Fase B (2026-12-23): calculamos la huella acústica del Opus que acabamos de subir y la mandamos
@@ -1520,7 +1520,10 @@ function createUploads({ authFetch = null } = {}) {
             // ADR-0052 fix 2026-12-25 p.m.: `upload_id` = id REAL del audio en el bucket privado del Worker
             // (`entrada/<upload_id>/`). Con él, el Worker hace el move privado→público en O(1) sin escanear el
             // bucket (antes agotaba el CPU con 30+ huérfanas y dejaba canciones con /audio/<id>.opus en 404).
+            // r2_key = key completa; Worker lo usa con `get` directo (R2 strongly-consistent), evitando `list`
+            // que es eventually consistent y puede fallar justo tras el PUT presigned.
             ...(storageUploadId ? { upload_id: storageUploadId } : {}),
+            ...(r2Key ? { r2_key: r2Key } : {}),
             ...(fingerprint ? { fingerprint } : {}),
           };
           try {

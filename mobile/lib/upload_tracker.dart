@@ -1092,7 +1092,11 @@ class UploadTracker extends ChangeNotifier {
         // (`entrada/<upload_id>/`). Con él, el Worker hace el move privado→público en O(1) sin escanear el
         // bucket entero (el barrido por sha256 reventaba por CPU timeout cuando había 30+ huérfanas y hacía
         // que las canciones subidas desde la APK quedaran publicadas pero con /audio/<id>.opus en 404).
+        // r2_key = key completa (entrada/<uploadId>/<filename>). El Worker la usa con `get` directo
+        // (R2 strongly-consistent), evitando `list` que es eventually consistent y puede fallar
+        // justo tras el PUT presigned.
         if (item.uploadId != null && item.uploadId!.isNotEmpty) 'upload_id': item.uploadId,
+        if (item.r2Key != null && item.r2Key!.isNotEmpty) 'r2_key': item.r2Key,
         'fingerprint': ?fp,
       };
       await catalog.buzonPublish(songs: [song], ifMatch: version);

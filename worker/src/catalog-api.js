@@ -182,6 +182,11 @@ export async function handleCatalogEdit(request, env) {
  *  El move va FUERA de withLockedWrite (el lock es solo para el catálogo). */
 export async function handleBuzonPublish(request, env) {
   if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Solo se admite POST.' });
+  // CRÍTICO: clonamos el request ANTES de que withLockedWrite consuma su stream (parseJsonBody lo lee entero).
+  // Si clonamos después, request.clone().json() devuelve null y el move privado→público queda inerte — ese era
+  // el bug real por el que ni d6a1587 (24-dic) ni 189c5ab (25-dic) funcionaban en producción pese a estar
+  // "desplegados". Observado el 25-dic p.m. con wrangler tail: cpuTime=40ms (se saltaba todo el bloque).
+  const requestBodyClone = request.clone();
   const response = await withLockedWrite(request, env, (catalog, body) =>
     addBuzonSongs(catalog, body?.songs, { db: env?.RECOGNIZE_DB }));
   if (response.status === 200 && env?.PRIVATE_BUCKET && env?.PUBLIC_BUCKET) {
@@ -189,11 +194,11 @@ export async function handleBuzonPublish(request, env) {
     try { payload = await response.clone().json(); } catch { payload = null; }
     const added = payload?.event?.added ?? [];
     let body;
-    try { body = await request.clone().json(); } catch { body = null; }
+    try { body = await requestBodyClone.json(); } catch { body = null; }
     const songsIn = Array.isArray(body?.songs) ? body.songs : [];
 
-    // 1) Explícito: canciones que traen `upload_id`. Mapeo songId → {uploadId, expectedSha}.
-    //    Camino preferido para clientes modernos: no escanea nada.
+    // 1) Explícito: canciones que traen `upload_id` (y opcionalmente `r2_key`). Mapeo directo al fichero.
+    //    Camino preferido para clientes modernos: no escanea nada, usa `get` strongly-consistent.
     const explicit = [];
     // 2) Fallback: resto de canciones, sin uploadId. Barrido size+sha contra el bucket privado.
     const bySha = {};
@@ -204,8 +209,11 @@ export async function handleBuzonPublish(request, env) {
       const songId = added[i].id;
       const sha = typeof song?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(song.sha256) ? song.sha256 : null;
       const upId = typeof song?.upload_id === 'string' && song.upload_id ? song.upload_id : null;
+      // r2_key es la key completa (entrada/<uuid>/<filename>). Si viene, va al GET directo (R2 strongly-consistent).
+      // Si no, moveExplicitUploads cae a list(), que en R2 es eventually consistent y puede fallar justo tras un PUT.
+      const r2Key = typeof song?.r2_key === 'string' && song.r2_key.startsWith('entrada/') ? song.r2_key : null;
       if (upId && sha) {
-        explicit.push({ songId, uploadId: upId, expectedSha: sha });
+        explicit.push({ songId, uploadId: upId, expectedSha: sha, r2Key });
         continue;  // explícito gana: no entra al fallback
       }
       if (sha) bySha[sha] = songId;
@@ -236,17 +244,26 @@ async function moveExplicitUploads(env, items) {
     return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   };
   let ok = 0, mismatch = 0, missing = 0;
-  for (const { songId, uploadId, expectedSha } of items) {
+  for (const { songId, uploadId, expectedSha, r2Key } of items) {
     try {
-      const listing = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 20 });
-      // El fichero real: no manifest, no combined, no part. En presigned-directo suele ser un solo objeto.
-      const target = listing.objects.find((o) => {
-        const tail = o.key.split('/').pop() ?? '';
-        return tail && tail !== 'manifiesto.json' && tail !== 'combined.opus' && !/^\d+\.part$/.test(tail);
-      });
-      if (!target) { missing += 1; console.warn(`move-explicit ${uploadId}: no hay fichero de audio.`); continue; }
-      const object = await env.PRIVATE_BUCKET.get(target.key);
-      if (!object) { missing += 1; continue; }
+      // Preferencia 1: r2_key explícito del cliente → `get` directo (R2 es strongly-consistent para
+      //   get/head del mismo objeto tras un put).
+      // Preferencia 2: `list({prefix: entrada/<uploadId>/})` → eventually consistent, puede devolver
+      //   lista vacía si el PUT fue hace segundos. Lo usamos solo si el cliente no mandó r2_key.
+      let targetKey = r2Key;
+      let listingObjects = null;
+      if (!targetKey) {
+        const listing = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 20 });
+        listingObjects = listing.objects;
+        const target = listingObjects.find((o) => {
+          const tail = o.key.split('/').pop() ?? '';
+          return tail && tail !== 'manifiesto.json' && tail !== 'combined.opus' && !/^\d+\.part$/.test(tail);
+        });
+        if (!target) { missing += 1; console.warn(`move-explicit ${uploadId}: no hay fichero de audio.`); continue; }
+        targetKey = target.key;
+      }
+      const object = await env.PRIVATE_BUCKET.get(targetKey);
+      if (!object) { missing += 1; console.warn(`move-explicit ${uploadId}: get ${targetKey} vacío.`); continue; }
       const bytes = await object.arrayBuffer();
       const sha = await sha256Hex(bytes);
       if (sha !== expectedSha) {
@@ -261,8 +278,13 @@ async function moveExplicitUploads(env, items) {
           httpMetadata: { contentType: 'audio/ogg' },
         });
       }
-      // Limpia el prefijo privado.
-      await Promise.all(listing.objects.map((o) => env.PRIVATE_BUCKET.delete(o.key)));
+      // Limpia el prefijo privado. Si venía r2Key del cliente, list ahora puede estar al día y nos trae
+      // también manifiestos/partes residuales; si no, usamos lo que listamos antes.
+      if (!listingObjects) {
+        const cleanup = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 20 });
+        listingObjects = cleanup.objects;
+      }
+      await Promise.all(listingObjects.map((o) => env.PRIVATE_BUCKET.delete(o.key)));
       ok += 1;
     } catch (e) {
       console.warn(`move-explicit ${uploadId}:`, e?.message ?? e);
