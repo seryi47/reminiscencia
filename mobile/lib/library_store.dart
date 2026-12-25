@@ -564,12 +564,23 @@ class LibraryStore implements LibrarySource {
     if (await file.exists()) await file.delete();
   }
 
-  /// Cooldown de descargas fallidas (ADR 2026-12-22): una canción que [_downloadOne] no consigue bajar tras sus 3
-  /// intentos entra aquí con la hora del fallo. [downloadAll] la salta mientras el cooldown esté vigente para no
-  /// re-intentarla en cada refresco del catálogo (bug «Guardando 596 de 603 cada vez que abro la app»). El cooldown
-  /// expira pasadas 6 horas: bastante para no repetir el ciclo en una misma sesión y suficiente para reintentar
-  /// cuando el usuario vuelve al día siguiente.
-  static const Duration _failedDownloadCooldown = Duration(hours: 6);
+  /// Cooldowns exponenciales de descargas fallidas (2026-12-25, antes: 6 h fijos). El caso típico es un lag entre
+  /// publicación de canción en el catálogo y disponibilidad del audio en R2 (bug recurrente de `moveExplicitUploads`
+  /// silencioso): la primera vez que una descarga da 404 suele ser transitorio y se cura en <5 min (reconciler del
+  /// Worker). Antes, 6 h fijos dejaban la canción aparcada hasta el día siguiente. Ahora progresa 1 min → 5 min →
+  /// 30 min → 2 h → 6 h según el número de fallos consecutivos: si es lag transitorio se rescata rápido; si es un
+  /// problema estructural (audio nunca llega), acaba en el mismo backoff largo que antes.
+  static const List<Duration> _failedDownloadCooldowns = [
+    Duration(minutes: 1),
+    Duration(minutes: 5),
+    Duration(minutes: 30),
+    Duration(hours: 2),
+    Duration(hours: 6),
+  ];
+  static Duration _cooldownFor(int attempts) {
+    final i = attempts.clamp(1, _failedDownloadCooldowns.length);
+    return _failedDownloadCooldowns[i - 1];
+  }
 
   Future<File> _failedDownloadsFile() async {
     final dir = await _dir();
@@ -650,7 +661,6 @@ class LibraryStore implements LibrarySource {
     // re-intentarlos en cada refresco del catálogo. El resto de ids (expirados o nunca vistos) siguen el camino normal.
     final failedMap = await _readFailedDownloads();
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final cooldownMs = _failedDownloadCooldown.inMilliseconds;
     final skippedByCooldown = <String>[];
     var failedDirty = false;
     final missing = <Song>[];
@@ -663,6 +673,8 @@ class LibraryStore implements LibrarySource {
       final entry = failedMap[song.id];
       if (entry != null) {
         final lastAt = (entry['at'] as num?)?.toInt() ?? 0;
+        final attempts = (entry['attempts'] as num?)?.toInt() ?? 1;
+        final cooldownMs = _cooldownFor(attempts).inMilliseconds;
         if (nowMs - lastAt < cooldownMs) {
           skippedByCooldown.add(song.id);
           continue;
@@ -726,12 +738,15 @@ class LibraryStore implements LibrarySource {
       } else {
         failed += 1;
         final reason = lastErrors[song.id] ?? 'desconocido';
+        final prev = failedMap[song.id];
+        final prevAttempts = (prev?['attempts'] as num?)?.toInt() ?? 0;
         failedMap[song.id] = {
           'at': DateTime.now().millisecondsSinceEpoch,
           'reason': reason,
+          'attempts': prevAttempts + 1,
         };
         failedDirty = true;
-        debugPrint('biblioteca: descarga fallida persistida id=${song.id} título="${song.title}" razón=$reason');
+        debugPrint('biblioteca: descarga fallida persistida id=${song.id} título="${song.title}" intento=${prevAttempts + 1} razón=$reason');
       }
       onProgress(done + failed, missing.length);
       report(force: true);

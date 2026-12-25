@@ -386,7 +386,7 @@ class _FailedDownloadsTileState extends State<_FailedDownloadsTile> {
           leading: const Icon(Icons.error_outline_rounded),
           title: Text('${failures.length} canciones no se bajaron'),
           subtitle: const Text(
-            'Las saltamos durante 6 h para no reintentarlas cada vez. Pulsa para ver cuáles y reintentar.',
+            'Las volvemos a intentar solas con backoff (1 min → 5 min → 30 min → 2 h → 6 h). Pulsa para ver cuáles y reintentar ya.',
           ),
           onTap: () => _open(context, failures),
         );

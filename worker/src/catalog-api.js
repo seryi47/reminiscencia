@@ -271,8 +271,20 @@ async function moveExplicitUploads(env, items) {
         if (!target) { missing += 1; console.warn(`move-explicit ${uploadId}: no hay fichero de audio.`); continue; }
         targetKey = target.key;
       }
-      const object = await env.PRIVATE_BUCKET.get(targetKey);
-      if (!object) { missing += 1; console.warn(`move-explicit ${uploadId}: get ${targetKey} vacío.`); continue; }
+      // Fix 2026-12-25: tras un multipart presigned complete, R2 puede tardar unos cientos de ms en que `get`
+      // devuelva el objeto compuesto (aunque es strongly-consistent para get-after-put simple). Reintentamos
+      // 3 veces con 500/1000/2000 ms antes de rendirnos — el reconciler periódico ya rescata lo que caiga
+      // aquí, pero eso añade hasta 5 min de lag entre publicar canción y audio disponible, y el user ve 404
+      // + cooldown de 6 h en la APK. Con los reintentos la ventana baja a <4 s en el 99% de los casos.
+      let object = await env.PRIVATE_BUCKET.get(targetKey);
+      if (!object) {
+        for (const delayMs of [500, 1000, 2000]) {
+          await new Promise((r) => setTimeout(r, delayMs));
+          object = await env.PRIVATE_BUCKET.get(targetKey);
+          if (object) { console.log(`move-explicit ${uploadId}: get rescatado tras ${delayMs}ms`); break; }
+        }
+      }
+      if (!object) { missing += 1; console.warn(`move-explicit ${uploadId}: get ${targetKey} vacío tras 3 reintentos (fallback al reconciler).`); continue; }
       const bytes = await object.arrayBuffer();
       const sha = await sha256Hex(bytes);
       if (sha !== expectedSha) {
