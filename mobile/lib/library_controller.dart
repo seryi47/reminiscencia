@@ -360,7 +360,7 @@ class LibraryController extends ChangeNotifier {
     _loadError = null;
     notifyListeners();
     // Reconciliación ligera de subidas pendientes (como hace _sync).
-    uploads.reconcile(data.songs);
+    unawaited(uploads.reconcile(data.songs));
     // Purga de favoritos y listas (hardening 2026-11-27): el long-poll puede traernos una versión sin X porque
     // otra sesión la eliminó. Idempotente y silencioso; el tracker de subidas no se purga aquí (su clearPublished
     // ya lo gestiona manualmente y evitamos colisionar con flujos que publican justo antes de este callback).
@@ -448,7 +448,7 @@ class LibraryController extends ChangeNotifier {
     // cola se carga cuando el usuario toca una canción, así que una sincronización tampoco corta lo que suena.
     if (data.fromNetwork) {
       // Lo subido que ya está en el catálogo sustituye a su canción provisional.
-      uploads.reconcile(data.songs);
+      unawaited(uploads.reconcile(data.songs));
       await _releasePublishedUploads();
       await _pruneAudio();
       await _pruneCovers();

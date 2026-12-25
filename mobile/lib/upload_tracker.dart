@@ -1211,9 +1211,16 @@ class UploadTracker extends ChangeNotifier {
   }
 
   /// Con la biblioteca recién sincronizada (sin peticiones nuevas): reconoce lo que ya se publicó.
-  void reconcile(List<Song> catalog) {
+  //
+  // 2026-12-25: tras ADR-0056 (cleanIncomingSong separa "Artist - Title" → title+artist),
+  // el match por título ya no basta — p.ej. una subida con fichero "Metallica - One.mp3"
+  // se publica como title="One"/artist="Metallica" y `_match` nunca cuadra. `_matchByContent`
+  // compara por sha256 ("S" + primeros 16 hex), que es insensible a la limpieza del título.
+  // Sin este await aquí, el long-poll `/api/catalogo/wait` dejaba la fila "Publicándose…"
+  // eterna aunque la canción ya estuviera en el catálogo.
+  Future<void> reconcile(List<Song> catalog) async {
     if (!_entries.any((e) => e.matchable)) return;
-    _match([
+    final remote = [
       for (final song in catalog)
         PublishedSong(
           song.id,
@@ -1221,7 +1228,9 @@ class UploadTracker extends ChangeNotifier {
           artist: song.artist,
           folderId: song.folderId,
         ),
-    ]);
+    ];
+    await _matchByContent(remote);
+    _match(remote);
     _changed();
     _ensurePolling();
     _inBackground(_persist());
