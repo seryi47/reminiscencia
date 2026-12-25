@@ -52,6 +52,53 @@ void main() {
     expect(song.title, 'upload');
   });
 
+  test('Song lee sha256 cuando el catálogo lo expone (1.4.84)', () {
+    // ADR-0052: el Worker guarda sha256 en cada canción subida por buzón y lo publica. La APK
+    // lo necesita para `UploadTracker._matchByContent` (bug fantasma «Publicándose…»).
+    final song = Song.fromJson({
+      'id': 'S6d3bb30638007b4c',
+      'title': 'Acho PR',
+      'artist': 'Bad Bunny',
+      'tags': <String>[],
+      'folder_id': null,
+      'duration_s': 359.6,
+      'license': '',
+      'audio': 'audio/S6d3bb30638007b4c.opus',
+      'sha256': '361a0cd3e76e5566321190063609f058567ecf7fc41d8662297fda50bb9e3256',
+    });
+    expect(
+      song.sha256,
+      '361a0cd3e76e5566321190063609f058567ecf7fc41d8662297fda50bb9e3256',
+    );
+  });
+
+  test('Song.sha256 es cadena vacía si el catálogo no lo trae o es inválido', () {
+    final sin = Song.fromJson({
+      'id': 'S1',
+      'title': 'Vieja de Internet Archive',
+      'artist': '',
+      'tags': <String>[],
+      'folder_id': null,
+      'duration_s': 100,
+      'license': '',
+      'audio': 'audio/S1.opus',
+    });
+    expect(sin.sha256, '');
+
+    final malo = Song.fromJson({
+      'id': 'S2',
+      'title': 'x',
+      'artist': '',
+      'tags': <String>[],
+      'folder_id': null,
+      'duration_s': 100,
+      'license': '',
+      'audio': 'audio/S2.opus',
+      'sha256': 'no-es-hex',
+    });
+    expect(malo.sha256, '');
+  });
+
   test('Folder lee el árbol de carpetas', () {
     final folder = Folder.fromJson({
       'id': 'f2',

@@ -586,8 +586,29 @@ void main() {
         ]),
       );
       expect(songs.map((s) => s.id), ['S1']);
+      // 1.4.84: sha256 opcional.
+      expect(songs.single.sha256, '');
       expect(foldTitle('Canción  de  CUNA'), foldTitle('cancion de cuna'));
       expect(foldTitle('Canción'), foldTitle('Canción'));
+    });
+
+    test('parsePublishedSongs lee sha256 cuando el catálogo lo trae (1.4.84)', () {
+      final songs = parsePublishedSongs(
+        jsonEncode([
+          {
+            'id': 'S6d3bb30638007b4c',
+            'title': 'Acho PR',
+            'sha256':
+                '361a0cd3e76e5566321190063609f058567ecf7fc41d8662297fda50bb9e3256',
+          },
+          {'id': 'S2', 'title': 'Antigua sin sha'},
+          {'id': 'S3', 'title': 'sha malo', 'sha256': 'abc'},
+        ]),
+      );
+      expect(songs[0].sha256,
+          '361a0cd3e76e5566321190063609f058567ecf7fc41d8662297fda50bb9e3256');
+      expect(songs[1].sha256, '');
+      expect(songs[2].sha256, '');
     });
 
     test('HttpPublishedSongs pide data/songs.json sin caché', () async {
@@ -799,8 +820,12 @@ void main() {
     });
 
     test(
-      'un Opus que el buzón ya tenía se reconoce por su id de contenido',
+      'un Opus que el buzón ya tenía se reconoce por su sha256 (1.4.84)',
       () async {
+        // 1.4.84 (2026-12-25): el match por contenido se hace comparando el sha256 completo
+        // del Opus local con el campo `sha256` que el catálogo expone por canción. Antes se
+        // derivaba un id (`S` + sha[:16]) que nunca coincidía con el id aleatorio que el
+        // Worker genera en `nextId('S')` — esa era la causa del fantasma «Publicándose…».
         final t = tracker();
         await t.start([picked('Otro nombre.mp3')]);
         await settle();
@@ -808,16 +833,21 @@ void main() {
         final digest = sha256
             .convert(await File(path).readAsBytes())
             .toString();
+        // El id del catálogo es ALEATORIO (no derivado del sha). Solo el campo sha256 vincula.
         published.songs = [
           const PublishedSong('S1', 'Charleston'),
-          PublishedSong('S${digest.substring(0, 16)}', 'Título distinto'),
+          PublishedSong(
+            'S6d3bb30638007b4c',
+            'Título distinto',
+            sha256: digest,
+          ),
         ];
         timers.fire();
         await settle();
 
         final entry = t.entries.single;
         expect(entry.stage, UploadStage.published);
-        expect(entry.publishedId, 'S${digest.substring(0, 16)}');
+        expect(entry.publishedId, 'S6d3bb30638007b4c');
         t.dispose();
       },
     );

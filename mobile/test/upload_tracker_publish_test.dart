@@ -153,6 +153,60 @@ void main() {
     expect(workerRequests.any((r) => r.url.path == '/api/buzon/publish'), isTrue);
   });
 
+  test('1.4.84: publishedId se captura de event.added[0].id del Worker', () async {
+    // Antes de 1.4.84 el publishedId quedaba null porque se ignoraba la respuesta del publish,
+    // y `provisionalSongs` no podía filtrar la fila «Publicándose…» del catálogo local
+    // (`catalogIds.contains(null) == false`). La fila se quedaba hasta reabrir la app.
+    final catalog = workerClient((req, n) {
+      if (req.url.path == '/api/catalogo/latest') {
+        return http.Response(
+          jsonEncode({'version': workerVersion, 'folders': [], 'songs': [], 'updated_at': ''}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      if (req.url.path == '/api/buzon/publish') {
+        workerVersion += 1;
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'version': workerVersion,
+            'event': {
+              'kind': 'buzon_publish',
+              'added': [
+                {'id': 'S6d3bb30638007b4c', 'title': 'Nueva'},
+              ],
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      return http.Response('nope', 500);
+    });
+
+    final tracker = UploadTracker(
+      uploader: buildUploader(),
+      published: FakePublishedSongs(const [PublishedSong('S0', 'Dummy')]),
+      store: UploadsStore(root: () async => work),
+      clock: () => DateTime(2026, 12, 25),
+      random: Random(42),
+      workerCatalog: catalog,
+    );
+    await tracker.start([PickedAudioFile(name: 'Nueva.mp3', path: '/x/Nueva.mp3')]);
+    for (var i = 0; i < 40; i++) {
+      await _pump();
+      if (tracker.entries.any((e) => e.stage == UploadStage.published)) break;
+    }
+    final entry = tracker.entries.single;
+    expect(entry.stage, UploadStage.published);
+    expect(
+      entry.publishedId,
+      'S6d3bb30638007b4c',
+      reason: 'publishedId debe venir del event.added[0].id del Worker (bug fantasma 1.4.84)',
+    );
+  });
+
   test('409 duplicado: entry marcada como published (sha256 ya existía = canción en catálogo)', () async {
     // 2026-12-14 (commit 3ea06b2): un 409 sha256 duplicado significa que la canción YA ESTÁ publicada,
     // no es un error. Alineado con el web (app.js:1486). Antes marcábamos failed y el user se asustaba;

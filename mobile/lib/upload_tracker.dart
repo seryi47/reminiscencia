@@ -86,12 +86,24 @@ Timer _periodic(Duration period, void Function() onTick) =>
 /// Canción publicada (solo lo que hace falta para reconocerla).
 @immutable
 class PublishedSong {
-  const PublishedSong(this.id, this.title, {this.artist = '', this.folderId});
+  const PublishedSong(
+    this.id,
+    this.title, {
+    this.artist = '',
+    this.folderId,
+    this.sha256 = '',
+  });
 
   final String id;
   final String title;
   final String artist;
   final String? folderId;
+
+  /// SHA-256 hex del audio publicado, o vacío si el catálogo no lo expone (canciones antiguas de
+  /// Internet Archive). Lo usa `_matchByContent` para reconocer una subida local como ya publicada
+  /// comparando sha256 directo. Antes se derivaba un id (`S` + sha[:16]) que NUNCA coincidía con el
+  /// id aleatorio que `nextId('S')` genera en el Worker (bug del fantasma «Publicándose…», 2026-12-25).
+  final String sha256;
 }
 
 /// Id estable del álbum de una playlist de YouTube (el mismo que calcula `sonidos.catalog`).
@@ -139,8 +151,34 @@ List<PublishedSong> parsePublishedSongs(String body) {
           folderId: entry['folder_id'] is String
               ? entry['folder_id'] as String
               : null,
+          sha256: _normalizeSha256(entry['sha256']),
         ),
   ];
+}
+
+/// Primer `id` de `event.added` tal como lo devuelve `/api/buzon/publish` (ADR-0052). Null si el
+/// payload no lo trae con la forma esperada. 1.4.84 (2026-12-25).
+String? _extractAddedId(Map<String, Object?>? event) {
+  if (event == null) return null;
+  final added = event['added'];
+  if (added is! List || added.isEmpty) return null;
+  final first = added.first;
+  if (first is! Map) return null;
+  final id = first['id'];
+  return id is String && id.isNotEmpty ? id : null;
+}
+
+/// SHA-256 válido (64 hex en minúsculas) o cadena vacía. Defensivo: canciones antiguas del catálogo
+/// (importadas de Internet Archive antes de ADR-0052) no traen `sha256`.
+String _normalizeSha256(Object? value) {
+  if (value is! String) return '';
+  final trimmed = value.trim().toLowerCase();
+  if (trimmed.length != 64) return '';
+  for (final rune in trimmed.runes) {
+    final ok = (rune >= 0x30 && rune <= 0x39) || (rune >= 0x61 && rune <= 0x66);
+    if (!ok) return '';
+  }
+  return trimmed;
 }
 
 /// Títulos comparables: minúsculas, sin tildes (compuestas o descompuestas) y sin espacios repetidos.
@@ -210,8 +248,12 @@ class UploadEntry {
   /// La canción ya estaba publicada (el buzón la deduplicó) y se reconoció por álbum, título y artista.
   bool alreadyPresent = false;
 
-  /// Id que el buzón da a este Opus: `S` + 16 hexadecimales de su SHA-256. Se calcula al comprobar.
-  String? expectedId;
+  /// SHA-256 hex (64 caracteres, minúsculas) del fichero Opus de esta subida. Se calcula la primera
+  /// vez que haga falta reconocer la canción por contenido y se cachea. 1.4.84 (2026-12-25): antes
+  /// se guardaba un id derivado (`S` + sha[:16]) para intentar matchearlo con el id del catálogo,
+  /// pero `nextId('S')` del Worker es aleatorio; el nuevo matcher compara el sha256 crudo con el
+  /// campo `sha256` que el catálogo expone por canción.
+  String? contentSha256;
 
   /// Grupo del ZIP del que salió (clave `Z…` y nombre del ZIP). Null si se eligió suelta.
   final String? groupKey;
@@ -1099,8 +1141,15 @@ class UploadTracker extends ChangeNotifier {
         if (item.r2Key != null && item.r2Key!.isNotEmpty) 'r2_key': item.r2Key,
         'fingerprint': ?fp,
       };
-      await catalog.buzonPublish(songs: [song], ifMatch: version);
+      final result = await catalog.buzonPublish(songs: [song], ifMatch: version);
       entry.stage = UploadStage.published;
+      // 1.4.84 (2026-12-25): capturamos el id real que el Worker devuelve en `event.added[0].id`.
+      // Sin esto, `entry.publishedId` quedaba null y `provisionalSongs` (upload_tracker.dart:717)
+      // no podía filtrar la entrada contra el catálogo (`catalogIds.contains(null) == false`),
+      // así que la fila «Publicada» o «Publicándose…» se quedaba hasta reabrir la app. Ahora
+      // desaparece al instante tras el long-poll que trae la canción al catálogo local.
+      final addedId = _extractAddedId(result.event);
+      if (addedId != null) entry.publishedId = addedId;
       _changed();
       onPublished?.call(entry);
       await _persist();
@@ -1108,6 +1157,7 @@ class UploadTracker extends ChangeNotifier {
       // 2026-12-14: antes se marcaba como failed, pero un sha256 duplicado significa que la canción YA está en
       // el catálogo (no es un fallo). Alinear con el web (app.js:1486) y marcar como published. El audio local
       // se limpia igual porque la canción pública ya existe.
+      // 1.4.84: el publishedId se resolverá en el siguiente tick de `_matchByContent` por sha256.
       entry.stage = UploadStage.published;
       _changed();
       onPublished?.call(entry);
@@ -1212,12 +1262,11 @@ class UploadTracker extends ChangeNotifier {
 
   /// Con la biblioteca recién sincronizada (sin peticiones nuevas): reconoce lo que ya se publicó.
   //
-  // 2026-12-25: tras ADR-0056 (cleanIncomingSong separa "Artist - Title" → title+artist),
-  // el match por título ya no basta — p.ej. una subida con fichero "Metallica - One.mp3"
-  // se publica como title="One"/artist="Metallica" y `_match` nunca cuadra. `_matchByContent`
-  // compara por sha256 ("S" + primeros 16 hex), que es insensible a la limpieza del título.
-  // Sin este await aquí, el long-poll `/api/catalogo/wait` dejaba la fila "Publicándose…"
-  // eterna aunque la canción ya estuviera en el catálogo.
+  // 2026-12-25 (1.4.84): `_matchByContent` compara el sha256 del fichero Opus local con el campo
+  // `sha256` que cada canción del catálogo expone. Antes derivaba un id (`S` + sha[:16]) y buscaba
+  // por él, pero `nextId('S')` del Worker es aleatorio — jamás coincidía — y la fila «Publicándose…»
+  // se quedaba eterna hasta que el usuario cerraba y volvía a abrir la app. Ahora se resuelve en el
+  // siguiente tick del long-poll.
   Future<void> reconcile(List<Song> catalog) async {
     if (!_entries.any((e) => e.matchable)) return;
     final remote = [
@@ -1227,6 +1276,7 @@ class UploadTracker extends ChangeNotifier {
           song.title,
           artist: song.artist,
           folderId: song.folderId,
+          sha256: song.sha256,
         ),
     ];
     await _matchByContent(remote);
@@ -1236,17 +1286,18 @@ class UploadTracker extends ChangeNotifier {
     _inBackground(_persist());
   }
 
-  /// Id de contenido de la copia Opus (el buzón nombra la canción `S` + SHA-256[:16]).
-  Future<String?> _contentId(UploadEntry entry) async {
-    final cached = entry.expectedId;
+  /// SHA-256 hex (64 caracteres, minúsculas) del fichero Opus de esta subida. Null si no hay Opus
+  /// o falla la lectura. Cachea el resultado en la entry para no releer el fichero cada tick.
+  Future<String?> _contentSha256(UploadEntry entry) async {
+    final cached = entry.contentSha256;
     if (cached != null) return cached;
     final path = entry.opusPath;
     if (path == null) return null;
     try {
       final digest = await sha256.bind(File(path).openRead()).first;
-      return entry.expectedId = 'S${digest.toString().substring(0, 16)}';
+      return entry.contentSha256 = digest.toString().toLowerCase();
     } catch (error) {
-      debugPrint('subida: no se pudo calcular el id de contenido: $error');
+      debugPrint('subida: no se pudo calcular el sha256 del Opus: $error');
       return null;
     }
   }
@@ -1254,11 +1305,16 @@ class UploadTracker extends ChangeNotifier {
   /// Reconoce por contenido lo que el buzón ya tenía (duplicadas) y lo que llegó aunque la respuesta se perdiera
   /// (con error). Es una correspondencia exacta, a diferencia del título.
   Future<void> _matchByContent(List<PublishedSong> remote) async {
-    final byId = {for (final song in remote) song.id: song};
+    // Indexamos por sha256 crudo (64 hex). Las canciones antiguas de Internet Archive no traen sha256
+    // y se saltan en el match por contenido — para esas vale `_match` por título.
+    final bySha = <String, PublishedSong>{
+      for (final song in remote)
+        if (song.sha256.isNotEmpty) song.sha256: song,
+    };
     for (final entry in List.of(_entries)) {
       if (!entry.matchable && entry.stage != UploadStage.failed) continue;
-      final id = await _contentId(entry);
-      final song = id == null ? null : byId[id];
+      final sha = await _contentSha256(entry);
+      final song = sha == null ? null : bySha[sha];
       if (song == null) continue;
       entry
         ..stage = UploadStage.published

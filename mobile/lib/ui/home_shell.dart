@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -8,7 +7,6 @@ import '../layout.dart';
 import '../pending_edits.dart';
 import '../services.dart';
 import '../theme.dart';
-import '../playback.dart';
 import '../update_check.dart';
 import '../upload_tracker.dart';
 import 'youtube_results.dart';
@@ -17,7 +15,6 @@ import 'home_page.dart';
 import 'library_page.dart';
 import 'pending_edits_panel.dart';
 import 'player.dart';
-import 'recognize_sheet.dart';
 import 'search_page.dart';
 import 'update_flow.dart';
 
@@ -44,7 +41,6 @@ class _HomeShellState extends State<HomeShell> {
   late final AppLifecycleListener _lifecycle;
   StreamSubscription<UploadNotice>? _notices;
   StreamSubscription<PendingEditNotice>? _editNotices;
-  late final ValueListenable<NowPlaying> _nowPlaying;
 
 
   static const _dismissedUpdateKey = 'dismissed_update_version';
@@ -130,7 +126,6 @@ class _HomeShellState extends State<HomeShell> {
         // WakeLock + Foreground Service del AudioService.
       },
     );
-    _nowPlaying = widget.services.playback.nowPlaying;
     // Aviso en cualquier pestaña cuando se publica una subida.
     _notices = library.uploads.notices.listen(_showNotice);
     // Aviso cuando un cambio enviado llega a todos o no se ha podido guardar (ADR-0027).
@@ -288,23 +283,10 @@ class _HomeShellState extends State<HomeShell> {
         return Scaffold(
           backgroundColor: palette.background,
           body: tabs,
-          floatingActionButton: ValueListenableBuilder<NowPlaying>(
-            valueListenable: _nowPlaying,
-            builder: (_, now, _) {
-              // Cuando hay algo sonando el MiniPlayer sube +72 px; subimos el FAB para que no lo tape.
-              final playing = now.songId != null;
-              return Padding(
-                padding: EdgeInsets.only(bottom: playing ? 72 : 0),
-                child: FloatingActionButton(
-                  heroTag: 'reconocer-fab',
-                  tooltip: 'Reconocer canción',
-                  onPressed: () => openRecognizeSheet(context, widget.services),
-                  child: const Icon(Icons.mic_rounded),
-                ),
-              );
-            },
-          ),
-          floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
+          // 2026-12-25: retirado el FAB de «Reconocer canción» del shell a petición del usuario.
+          // La lógica de reconocimiento (`openRecognizeSheet`, `MusicRecognizer`, mic_capture, D1, Workers AI)
+          // sigue intacta en el repo — basta volver a añadir el FloatingActionButton o re-exponerlo desde otro
+          // sitio (p. ej. un item de menú en Ajustes) para recuperarlo sin tocar nada del backend.
           bottomNavigationBar: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(

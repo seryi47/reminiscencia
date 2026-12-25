@@ -19,6 +19,7 @@ class Song {
     this.gainDb,
     this.pendingEdit = false,
     this.youtubeId = '',
+    this.sha256 = '',
   });
 
   final String id;
@@ -57,6 +58,12 @@ class Song {
   /// Se publica en el catálogo como `youtube_video_id` (top-level; el campo `source` del catálogo es una URL).
   final String youtubeId;
 
+  /// SHA-256 hex del fichero Opus publicado (64 chars minúsculas), o vacío si el catálogo no lo trae.
+  /// Añadido 2026-12-25 (1.4.84) para que `UploadTracker._matchByContent` pueda resolver el fantasma
+  /// «Publicándose…» por contenido real, en vez de derivar un id (`S` + sha[:16]) que no coincidía
+  /// con el id aleatorio que `nextId('S')` genera en el Worker.
+  final String sha256;
+
   /// True si es una subida que todavía no se ha publicado.
   bool get provisional => uploadStatus != null;
 
@@ -77,8 +84,21 @@ class Song {
       track: cleanTrack(json['track']),
       gainDb: cleanGain(json['gain_db']),
       youtubeId: _extractYoutubeId(json['youtube_video_id']),
+      sha256: _extractSha256(json['sha256']),
     );
   }
+}
+
+/// SHA-256 hex válido (64 caracteres, 0-9a-f) o cadena vacía.
+String _extractSha256(Object? value) {
+  if (value is! String) return '';
+  final trimmed = value.trim().toLowerCase();
+  if (trimmed.length != 64) return '';
+  for (final rune in trimmed.runes) {
+    final ok = (rune >= 0x30 && rune <= 0x39) || (rune >= 0x61 && rune <= 0x66);
+    if (!ok) return '';
+  }
+  return trimmed;
 }
 
 /// Extrae el id del vídeo YT del campo top-level `youtube_video_id` del catálogo (ADR-0026 ampliado, 2026-12-23).
