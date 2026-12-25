@@ -34,11 +34,14 @@ bucket_name = "reminiscencia-audio"
 
 # La web estática (ADR-0034): los ficheros de frontend/web, menos lo que no es web (frontend/web/.assetsignore: las
 # funciones de Vercel, server/, package.json, vercel.json…). Las cabeceras (CSP) van en frontend/web/_headers. Solo
-# /api/* y /audio/* pasan primero por el Worker; lo demás lo sirve Cloudflare directamente desde los ficheros.
+# /api/*, /audio/* y /releases/* pasan primero por el Worker; lo demás lo sirve Cloudflare directamente desde los ficheros.
+# (/releases/* añadido 2026-12-25: el handler `handleApkDownload` sirve el APK firmado desde el bucket público;
+# sin este patrón, Workers Assets intenta `frontend/web/releases/...`, no existe y devuelve 404 antes de llegar al Worker.
+# Esto bloqueaba toda la actualización desde R2 progressive publish — el user veía "Comprueba la conexión y vuelve a intentarlo".)
 [assets]
 directory = "../frontend/web"
 binding = "ASSETS"
-run_worker_first = ["/api/*", "/audio/*"]
+run_worker_first = ["/api/*", "/audio/*", "/releases/*"]
 
 # Rate limit antiinundación por IP para /api/* (ADR-0046): 900 peticiones por minuto en un centro de datos. Es un tope
 # MUY generoso —una subida normal es ~1 petición por canción por el Worker (trozos de 32 MB)—, así que el uso real no lo
