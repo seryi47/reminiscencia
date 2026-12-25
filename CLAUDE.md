@@ -71,7 +71,8 @@ Buzón (ADR-0014 y ADR-0017): desde la web y la APK, cualquiera sube por `/api/s
 ## Estado al cierre de 2026-12-25
 
 - **APK en producción**: 1.4.75+101 (en `~/Desktop/reminiscencia-1.4.75-arm64-v8a.apk`): fix UX teclado Homeostasia + fix ANR del dedup de playlist (compute en isolate), encima de todo lo anterior.
-- **Catálogo R2**: v2522 · 765 canciones visibles · 0 clipping post-compensación · solo 2 huérfanas sin audio (GATA y "SI ME HICIERA EL DE LA LENGUA REMIX"). 237 canciones medidas en esta sesión (target -14 LUFS + compensación +2 dB en cliente).
+- **Catálogo R2**: v2563 · 727 públicas · 31 despublicadas (22 copias duplicadas retiradas por el dedup del 25-dic + 9 anteriores) · 2 públicas sin `gain_db` (tras backfill). Dedup ADR-0056 ejecutado: 10 pares «truncada vs completa» y 10 metadata-dups colapsados en su keeper; keeper siempre preserva la duración mayor, sin clipping y con `gain_db`.
+- **Fix import YouTube** (ADR-0056): `cleanIncomingSong` en el Worker reemplaza al `clean_song` de `buzon.yml` retirado. Todo vídeo YouTube con título `Artist - Song` ya entra con título/artista separados aunque yt-dlp no exponga `artist` y Netlify no actualice el proxy (auditado con `https://youtu.be/eBSQug_xtwc`). Guardia anti-duplicados por título+artista normalizados activa en `addBuzonSongs` (regla ADR-0026): republica si la coincidencia estaba despublicada; 409 si está publicada.
 - **Worker versión producción**: desplegado con todo el stack ADR-0052 + aceleraciones (long-poll + presigned upload + push FCM + cache YouTube + storage report + snapshot/feed Atom + cron poda).
 - **Workflows activos**: `android.yml`, `backend.yml`, `web.yml`, `web-e2e.yml`, `migrar-audio-48k.yml`, `migrar-portadas.yml`, `regenerar-huellas.yml`.
 - **Suites**: Worker 107+/+, web-unit 1295/1295, backend 867/867, Flutter 757/757. `flutter analyze` No issues found!
