@@ -147,7 +147,20 @@ class LibraryStore implements LibrarySource {
       final fromWorker = await _loadFromWorker(dir);
       if (fromWorker != null) return fromWorker;
     } catch (error) {
-      debugPrint('catalogo: Worker falló, pruebo el flujo antiguo: $error');
+      debugPrint('catalogo: Worker falló, pruebo copia local antes del flujo antiguo: $error');
+    }
+    // Fix 2026-12-25: si existe un catalog.json local del último Worker exitoso, úsalo ANTES de ir al fallback
+    // `data/*.json`. Antes, un fallo transitorio del Worker (timeout, 5xx, SSL hiccup) hacía que la APK bajara
+    // los JSON estáticos de la web (que dependen del bot sync-data y pueden ir detrás) y los persistiera como
+    // "últimos buenos", sustituyendo datos frescos por stale. Ahora el catálogo bueno más reciente del Worker
+    // tiene prioridad; `data/*.json` queda como respaldo solo para primera instalación sin catalog.json local.
+    final catalogFile = File('${dir.path}/catalog.json');
+    if (await catalogFile.exists()) {
+      try {
+        return _parseCatalog(await catalogFile.readAsString(), fromNetwork: false);
+      } catch (error) {
+        debugPrint('catalogo: copia local corrupta, voy al flujo antiguo: $error');
+      }
     }
     // Fallback: el flujo antiguo con songs.json + folders.json + portadas.
     final songsFile = File('${dir.path}/songs.json');
@@ -197,15 +210,32 @@ class LibraryStore implements LibrarySource {
   /// Lee el catálogo del Worker (ADR-0052): manda `If-None-Match` con el ETag persistido y, si el servidor
   /// devuelve 304, reusa la copia local sin bajar nada; si devuelve 200 guarda la copia y el ETag nuevos. Null
   /// cuando no hay copia local y el servidor dice 304 (no debería pasar; el caller cae al flujo antiguo).
+  ///
+  /// Fix 2026-12-25: cuando el 304 llega con un ETag persistido cuya versión NO coincide con la versión del
+  /// catalog.json local (p. ej. tras una escritura parcial, un crash entre `writeAsString` y `setString`, o un
+  /// catálogo editado desde otro origen que dejó el local obsoleto), limpiamos el ETag y repetimos sin
+  /// `If-None-Match` para forzar un 200 real. Sin este fix, el loop quedaba encallado en 304 → local stale →
+  /// próxima lectura 304 → stale otra vez.
   Future<LibraryData?> _loadFromWorker(Directory dir) async {
     final catalogFile = File('${dir.path}/catalog.json');
     final prefs = await _prefsLoader();
     final storedEtag = prefs.getString(kCatalogEtagPreferenceKey) ?? '';
-    final latest = await _catalog.getLatest(ifNoneMatch: storedEtag);
+    var latest = await _catalog.getLatest(ifNoneMatch: storedEtag);
     if (latest == null) {
-      // 304: la copia local sigue siendo válida.
-      if (!await catalogFile.exists()) return null;
-      return _parseCatalog(await catalogFile.readAsString(), fromNetwork: true);
+      // 304: validar coherencia ETag ↔ versión del catalog.json local antes de confiar.
+      if (await catalogFile.exists()) {
+        final jsonText = await catalogFile.readAsString();
+        if (_etagMatchesLocal(storedEtag, jsonText)) {
+          return _parseCatalog(jsonText, fromNetwork: true);
+        }
+        debugPrint(
+          'catalogo: ETag $storedEtag no coincide con versión del catalog.json local, reintento sin If-None-Match',
+        );
+      }
+      // Local inexistente o incoherente: borramos ETag y pedimos sin cabecera condicional.
+      await prefs.remove(kCatalogEtagPreferenceKey);
+      latest = await _catalog.getLatest(ifNoneMatch: '');
+      if (latest == null) return null;
     }
     final jsonText = jsonEncode(latest.body);
     await _invalidateStaleAudio(dir, jsonText);
@@ -214,6 +244,24 @@ class LibraryStore implements LibrarySource {
       await prefs.setString(kCatalogEtagPreferenceKey, latest.etag);
     }
     return _parseCatalog(jsonText, fromNetwork: true);
+  }
+
+  /// Extrae la versión numérica del ETag `W/"vN"` o `"vN"` y la compara con la del JSON local.
+  /// Devuelve false si cualquiera de las dos no se puede leer — "mejor forzar refetch que quedar atrapado".
+  static bool _etagMatchesLocal(String etag, String jsonText) {
+    final etagMatch = RegExp(r'v(\d+)').firstMatch(etag);
+    if (etagMatch == null) return false;
+    final etagVersion = int.tryParse(etagMatch.group(1)!);
+    if (etagVersion == null) return false;
+    try {
+      final body = jsonDecode(jsonText);
+      if (body is! Map) return false;
+      final localVersion = body['version'];
+      if (localVersion is! int) return false;
+      return localVersion == etagVersion;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Aplica un catálogo recibido del Worker (p.ej. del watcher long-poll, ADR-0052): guarda el JSON como

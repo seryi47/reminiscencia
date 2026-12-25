@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:reminiscencia/api_config.dart';
+import 'package:reminiscencia/app_error.dart';
 import 'package:reminiscencia/auth_store.dart';
 import 'package:reminiscencia/library_requests.dart';
 import 'package:reminiscencia/worker_catalog_client.dart';
@@ -280,6 +281,78 @@ void main() {
         artist: 'y',
       )),
       throwsA(isA<AuthRequiredException>()),
+    );
+  });
+
+  // Fix 2026-12-25: cuando el Worker responde "No existe" a una operación destructiva, la UI
+  // mostraba un snackbar de error y el folder/song fantasma seguía visible porque el catalog
+  // local estaba stale. Ahora el adapter devuelve éxito silencioso y la pending edit se registra
+  // (removal optimista), de modo que la UI lo quita y la próxima lectura sincroniza.
+  test('delete_folder 404 "No existe" se trata como éxito idempotente', () async {
+    final posts = <Map<String, Object?>>[];
+    final client = MockClient((request) async {
+      if (request.method == 'GET' && request.url.path == '/api/catalogo/latest') {
+        return http.Response(
+          jsonEncode({'version': 7, 'folders': [], 'songs': []}),
+          200,
+          headers: {'etag': 'W/"v7"'},
+        );
+      }
+      posts.add(jsonDecode(request.body) as Map<String, Object?>);
+      return http.Response(
+        jsonEncode({'ok': false, 'error': 'No existe el álbum F99.'}),
+        404,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    final worker = WorkerCatalogClient(
+      auth: _authStoreWith('secreto'),
+      client: client,
+      routes: _fakeRoutes,
+    );
+    final adapter = WorkerBackedEditSubmitter(
+      worker: worker,
+      fallback: (_) async => fail('no debía caer en legacy'),
+    );
+    final receipt = await adapter.submit(
+      LibraryRequest.deleteAlbum(folderId: 'F99'),
+    );
+    expect(receipt.message, contains('actualizada'));
+    expect(posts, hasLength(1));
+    expect(posts.single['action'], 'delete_folder');
+  });
+
+  test('set_song_fields 404 NO es idempotente: sí lanza AppException', () async {
+    final client = MockClient((request) async {
+      if (request.method == 'GET' && request.url.path == '/api/catalogo/latest') {
+        return http.Response(
+          jsonEncode({'version': 7, 'folders': [], 'songs': []}),
+          200,
+          headers: {'etag': 'W/"v7"'},
+        );
+      }
+      return http.Response(
+        jsonEncode({'ok': false, 'error': 'No existe la canción S99.'}),
+        404,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    final worker = WorkerCatalogClient(
+      auth: _authStoreWith('secreto'),
+      client: client,
+      routes: _fakeRoutes,
+    );
+    final adapter = WorkerBackedEditSubmitter(
+      worker: worker,
+      fallback: (_) async => fail('no debía caer en legacy'),
+    );
+    await expectLater(
+      adapter.submit(LibraryRequest.editSong(
+        songId: 'S99',
+        title: 'x',
+        artist: 'y',
+      )),
+      throwsA(isA<AppException>()),
     );
   });
 }

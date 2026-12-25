@@ -1,3 +1,4 @@
+import 'app_error.dart';
 import 'edit_remote.dart';
 import 'library_requests.dart';
 import 'worker_catalog_client.dart';
@@ -43,11 +44,33 @@ class WorkerBackedEditSubmitter {
         ifMatch = result.version;
       }
       return const EditReceipt(message: kEditSavedText);
+    } on AppException catch (error) {
+      // Idempotencia 2026-12-25: cuando el Worker responde "No existe el álbum/canción X" a
+      // una acción destructiva (delete_*/unpublish_song), el recurso YA está borrado en el
+      // servidor pero la UI local lo sigue viendo porque su catalog.json local está stale
+      // (observado tras fusionar álbumes dup por curl desde fuera — la APK quedaba en bucle:
+      // cada clic en "Eliminar" devolvía 404 y el folder fantasma persistía). Tratamos el 404
+      // como éxito silencioso: la pending edit se registra igual y aplica removal optimista,
+      // y la próxima lectura del catálogo resincroniza. Mensaje claro para el usuario.
+      if (_isIdempotentNotFound(plan, error)) {
+        return const EditReceipt(message: 'Ya no estaba. Lista actualizada.');
+      }
+      rethrow;
     } catch (error) {
-      // Cualquier fallo contra el Worker (incluido AuthRequiredException) sube.
+      // Cualquier otro fallo (AuthRequiredException, red, etc.) sube.
       // La UI lo captura y, si es auth, abre AuthPromptScreen y reintenta.
       rethrow;
     }
+  }
+
+  /// `true` si todos los pasos son acciones destructivas y el error es "No existe".
+  /// Estrictamente conservador: una operación mixta (p.ej. `set_song_fields` + `move_song`)
+  /// NO se considera idempotente ni aunque el mensaje sea "No existe".
+  static bool _isIdempotentNotFound(List<_WorkerStep> plan, AppException error) {
+    const idempotent = {'delete_folder', 'delete_song', 'unpublish_song'};
+    if (!plan.every((s) => idempotent.contains(s.action))) return false;
+    final msg = error.message.toLowerCase();
+    return msg.contains('no existe');
   }
 
   Future<int> _currentVersion() async {
