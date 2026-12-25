@@ -539,7 +539,7 @@ void main() {
         final fetches = published.fetches;
 
         // Más tarde, una sincronización normal de la biblioteca (sin peticiones extra) la encuentra.
-        t.reconcile([
+        await t.reconcile([
           Song(
             id: 'S30',
             title: 'Lenta',
@@ -552,6 +552,7 @@ void main() {
             audio: 'audio/S30.opus',
           ),
         ]);
+        await settle();
         expect(entry.stage, UploadStage.published);
         expect(entry.publishedId, 'S30');
         expect(published.fetches, fetches);
