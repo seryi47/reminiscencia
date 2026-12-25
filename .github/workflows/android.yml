@@ -47,18 +47,21 @@ env:
   HUELLA_CERTIFICADO_PRODUCCION: "8f305105155f87056d858948614bfc4e114d9dc67a6e3e57dbb4679de46b657c"
 
 jobs:
-  depurar:
-    name: Depuración
+  # Job ligero (~15s) que valida la versión y se la pasa al resto. Antes vivía dentro de `depurar`, lo que
+  # obligaba a `producción` a esperar los 5-6 min de depurar aunque no compartan nada. 2026-12-25: extraído
+  # para que depurar y producción corran en paralelo en tags (antes 12 min → ahora ~7 min desde tag a release).
+  version:
+    name: Versión
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     outputs:
       nombre: ${{ steps.version.outputs.nombre }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Versión de la app
+      - name: Validar versión y constante
         id: version
         env:
           REF_TIPO: ${{ github.ref_type }}
@@ -84,6 +87,19 @@ jobs:
             echo "version=$version"
             echo "nombre=$nombre"
           } >> "$GITHUB_OUTPUT"
+
+  depurar:
+    name: Depuración
+    needs: version
+    # En tags no hacemos depurar: el código ya se validó en el push a main que precedió al tag (web-unit + backend + android.yml);
+    # así `producción` arranca YA y el release sale en ~7 min en vez de ~12. En main/PR seguimos corriendo depurar como gate.
+    if: github.event_name != 'push' || github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Flutter 3.44.9
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
@@ -139,7 +155,7 @@ jobs:
     # El job `publicar` ya descarga los 5 artefactos por separado, así que el contrato de salida
     # se conserva. Wall-clock aproximado: antes ~5 min · ahora ~3 min (lo que tarda el más lento).
     name: Producción (${{ matrix.target }})
-    needs: depurar
+    needs: version
     # Solo a mano o con etiqueta: en cada push o pull request basta con el APK de depuración.
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/android-v')
     runs-on: ubuntu-latest
@@ -290,7 +306,7 @@ jobs:
       - name: Preparar artefacto ${{ matrix.target }}
         if: steps.secretos.outputs.listo == 'true'
         env:
-          NOMBRE: ${{ needs.depurar.outputs.nombre }}
+          NOMBRE: ${{ needs.version.outputs.nombre }}
           TARGET: ${{ matrix.target }}
           SPLIT: ${{ matrix.split }}
         run: |
@@ -322,7 +338,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          NOMBRE: ${{ needs.depurar.outputs.nombre }}
+          NOMBRE: ${{ needs.version.outputs.nombre }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
@@ -357,7 +373,7 @@ jobs:
 
   publicar:
     name: Publicar release
-    needs: [depurar, produccion]
+    needs: [version, produccion]
     if: startsWith(github.ref, 'refs/tags/android-v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
