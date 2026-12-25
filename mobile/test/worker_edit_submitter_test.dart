@@ -348,7 +348,7 @@ void main() {
     );
     await expectLater(
       adapter.submit(LibraryRequest.editSong(
-        songId: 'S99',
+        songId: _songId,
         title: 'x',
         artist: 'y',
       )),

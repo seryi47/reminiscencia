@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
 
@@ -10,18 +11,43 @@ import 'app_version.dart';
 import 'shared_http.dart';
 import 'versos_romanticos.dart';
 
-/// Chequeo de actualización de la APK (ADR-0047). Como la app no está en Google Play, al abrir mira la última release de
-/// GitHub (`android-vX.Y.Z`) y, si es más nueva que la instalada, ofrece descargarla (el usuario decide: actualizar o
-/// seguir con la actual). No fuerza nada y nunca bloquea el arranque: ante cualquier fallo de red, no muestra aviso.
+/// Chequeo de actualización de la APK (ADR-0047). Como la app no está en Google Play, al abrir mira la última release
+/// disponible y, si es más nueva que la instalada, ofrece descargarla (el usuario decide: actualizar o seguir con la
+/// actual). No fuerza nada y nunca bloquea el arranque: ante cualquier fallo de red, no muestra aviso.
+///
+/// Camino nuevo (25-dic-2026): endpoint arch-específico del Worker servido desde R2 público
+/// (`https://reminiscencia.cometia.es/api/releases/android/latest-<arch>`). Es mucho más rápido que la API de GitHub
+/// (TTFB ~200 ms vs ~450 ms, sin rate-limit de 60/h por IP) y, con `progressive publish` en `android.yml`, el usuario
+/// ve la actualización en cuanto el matrix-job de SU arch termina, sin esperar al resto. Fallback silencioso a GitHub
+/// Releases API si el endpoint del Worker falla (red, 5xx, R2 no configurado).
 
 /// Interruptor global del chequeo al arrancar. Las pruebas lo apagan (flutter_test_config.dart) para no tocar la red ni
 /// dejar temporizadores pendientes; `checkForUpdate` en sí se puede probar directamente con un cliente simulado.
 bool updateCheckEnabled = true;
 
 /// Última release publicada del repositorio (pública; no necesita token). 60 peticiones/hora por IP sin autenticar, de
-/// sobra para un arranque ocasional.
+/// sobra para un arranque ocasional. Es el fallback: el camino principal es el Worker.
 final Uri kReleasesLatestUrl =
     Uri.parse('https://api.github.com/repos/seryi47/reminiscencia/releases/latest');
+
+/// Base del endpoint del Worker. La APK pide `latest-<arch>` y, si 404, `latest-universal`.
+const String kWorkerReleasesBase = 'https://reminiscencia.cometia.es/api/releases/android';
+
+/// Nombre del APK (campo `url` del manifest) que coincide con la arquitectura actual del teléfono. `universal` como
+/// último recurso si no podemos detectar la arch o si solo hay universal publicado.
+String androidTargetForCurrentAbi() {
+  if (!Platform.isAndroid) return 'universal';
+  switch (Abi.current()) {
+    case Abi.androidArm64:
+      return 'arm64-v8a';
+    case Abi.androidArm:
+      return 'armeabi-v7a';
+    case Abi.androidX64:
+      return 'x86_64';
+    default:
+      return 'universal';
+  }
+}
 
 /// Variantes de APK aceptables para la auto-actualización, ORDEN DE PREFERENCIA (ADR-0047).
 ///
@@ -106,15 +132,59 @@ Future<UpdateInfo?> checkForUpdate({
 
 /// Igual que [checkForUpdate] pero distingue «al día» de «ha fallado la consulta» (ADR-0047). Lo usa el botón manual
 /// de Ajustes para poder mostrar «estás al día» o «sin conexión» por separado. Nunca lanza.
+///
+/// Camino principal (25-dic-2026): endpoint arch-específico del Worker (`latest-<arch>` → fallback `latest-universal`).
+/// Fallback: la API de GitHub Releases (la que usábamos hasta ahora). Si pasas [endpoint], se usa ese directamente y
+/// se asume formato GitHub (compat con los tests existentes).
 Future<CheckUpdateResult> checkForUpdateWithStatus({
   http.Client? client,
   String currentVersion = kAppVersionName,
   Uri? endpoint,
 }) async {
   final own = client ?? sharedHttpClient;
+  // Si el caller NO fuerza un endpoint concreto, probar el Worker primero (más rápido, sin rate-limit).
+  if (endpoint == null) {
+    final fromWorker = await _checkWorker(own, currentVersion);
+    if (fromWorker != null) return fromWorker;
+  }
+  return _checkGithub(own, currentVersion, endpoint ?? kReleasesLatestUrl);
+}
+
+/// Prueba `latest-<arch>` y, si 404, `latest-universal`. Devuelve `null` si el Worker no responde (red, 5xx) para
+/// que el caller caiga al fallback de GitHub. Devuelve `upToDate`/`available` si la respuesta es válida.
+Future<CheckUpdateResult?> _checkWorker(http.Client client, String currentVersion) async {
+  final targets = <String>{
+    androidTargetForCurrentAbi(),
+    'universal',
+  };
+  for (final target in targets) {
+    final uri = Uri.parse('$kWorkerReleasesBase/latest-$target');
+    try {
+      final response = await client
+          .get(uri, headers: {'Accept': 'application/json', 'User-Agent': 'reminiscencia-app'})
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 404) continue; // esta arch aún no se publicó, probar universal
+      if (response.statusCode != 200) return null; // 5xx u otro: fallback a GitHub
+      final data = jsonDecode(response.body);
+      if (data is! Map<String, dynamic>) return null;
+      final version = data['version'];
+      final url = data['url'];
+      if (version is! String || version.isEmpty) return null;
+      if (url is! String || !url.endsWith('.apk')) return null;
+      if (!isNewerVersion(version, currentVersion)) return const CheckUpdateResult.upToDate();
+      final notes = versosRomanticos[Random().nextInt(versosRomanticos.length)];
+      return CheckUpdateResult.available(UpdateInfo(version: version, url: url, notes: notes));
+    } catch (_) {
+      return null; // red o timeout: fallback a GitHub
+    }
+  }
+  return null;
+}
+
+Future<CheckUpdateResult> _checkGithub(http.Client client, String currentVersion, Uri endpoint) async {
   try {
-    final response = await own
-        .get(endpoint ?? kReleasesLatestUrl, headers: {
+    final response = await client
+        .get(endpoint, headers: {
           'Accept': 'application/vnd.github+json',
           'User-Agent': 'reminiscencia-app',
         })

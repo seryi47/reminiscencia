@@ -42,6 +42,14 @@ import {
 import { handleRecognizeRequest } from '../../frontend/web/server/recognize-endpoint.js';
 import { handleRecognizeLyricsRequest } from '../../frontend/web/server/recognize-lyrics.js';
 import { AUDIO_EXPOSE_HEADERS, handleAudioRequest } from './audio.js';
+import {
+  apkKeyOf,
+  handleApkDownload,
+  handleConsolidatedManifest,
+  handleManifestByTarget,
+  isConsolidatedManifest,
+  manifestTargetOf,
+} from './releases.js';
 import { readCoverIndex, saveCoverToBucket } from './portadas.js';
 import { bindingStorage } from './r2-storage.js';
 import { serializeCoverIndex } from '../../frontend/web/js/cover-index.js';
@@ -581,6 +589,19 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   }
   const audio = await handleAudioRequest(request, env.PUBLIC_BUCKET);
   if (audio) return finish(audio, origin, AUDIO_EXPOSE_HEADERS, trace);
+  // Distribución de APKs por R2 (25-dic-2026). Para acelerar el ciclo "tag → APK publicada":
+  //   /releases/android/<version>/<target>.apk   — binario firmado, cache inmutable
+  //   /api/releases/android/latest-<target>      — manifest arch-específico (progressive publish)
+  //   /api/releases/android/latest               — consolidado de los 4 manifests
+  if (apkKeyOf(path)) {
+    return finish(await handleApkDownload(request, env, path), origin, [], trace);
+  }
+  if (manifestTargetOf(path)) {
+    return finish(await handleManifestByTarget(request, env, path), origin, [], trace);
+  }
+  if (isConsolidatedManifest(path)) {
+    return finish(await handleConsolidatedManifest(request, env), origin, [], trace);
+  }
   // Recortador de audio (ADR-0053): POST /api/song/<id>/replace_audio. Multipart o cuerpo crudo con un .opus
   // nuevo; el Worker valida, sube a R2 (misma key) y dispara `replace_song_audio` sobre el catálogo.
   if (isReplaceAudioRoute(path)) {

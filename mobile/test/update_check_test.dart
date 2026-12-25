@@ -163,4 +163,51 @@ void main() {
       expect(result.failed, isFalse);
     });
   });
+
+  // Fix 2026-12-25: endpoint Worker (R2) como camino principal, GitHub como fallback. Progressive publish.
+  group('checkForUpdateWithStatus (Worker arch-específico)', () {
+    test('Worker responde latest-<arch> con versión nueva → UpdateInfo sin ir a GitHub', () async {
+      final seen = <String>[];
+      final client = MockClient((request) async {
+        seen.add(request.url.toString());
+        if (request.url.path.endsWith('/api/releases/android/latest-arm64-v8a') ||
+            request.url.path.endsWith('/api/releases/android/latest-universal') ||
+            request.url.path.endsWith('/api/releases/android/latest-armeabi-v7a') ||
+            request.url.path.endsWith('/api/releases/android/latest-x86_64')) {
+          return http.Response(
+            jsonEncode({
+              'version': '1.5.0',
+              'arch': 'arm64-v8a',
+              'url': 'https://reminiscencia.cometia.es/releases/android/1.5.0/arm64-v8a.apk',
+              'sha256': 'deadbeef',
+              'published_at': '2026-12-25T20:00:00Z',
+            }),
+            200,
+          );
+        }
+        return http.Response('no debería llegar a github', 500);
+      });
+      final result = await checkForUpdateWithStatus(client: client, currentVersion: '1.4.80');
+      expect(result.hasUpdate, isTrue);
+      expect(result.info!.version, '1.5.0');
+      expect(result.info!.url, endsWith('.apk'));
+      expect(seen.any((u) => u.contains('/api/releases/android/latest-')), isTrue);
+      expect(seen.any((u) => u.contains('api.github.com')), isFalse);
+    });
+
+    test('Worker 404 en cualquier arch → fallback a GitHub Releases', () async {
+      var githubRequested = false;
+      final client = MockClient((request) async {
+        if (request.url.host == 'reminiscencia.cometia.es') {
+          return http.Response('{}', 404);
+        }
+        githubRequested = true;
+        return http.Response(jsonEncode(_release()), 200);
+      });
+      final result = await checkForUpdateWithStatus(client: client, currentVersion: '1.3.4');
+      expect(githubRequested, isTrue);
+      expect(result.hasUpdate, isTrue);
+      expect(result.info!.version, '1.3.5');
+    });
+  });
 }

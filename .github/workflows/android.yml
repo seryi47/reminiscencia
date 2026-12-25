@@ -310,6 +310,47 @@ jobs:
           path: dist/${{ matrix.target }}/
           if-no-files-found: error
 
+      # Progressive publish por R2 (25-dic-2026). Solo en tag android-v* (en workflow_dispatch sin tag no publicamos):
+      # cada matrix-job sube su APK + actualiza su manifest arch-específico (`latest-<target>.json`) en cuanto termina.
+      # La APK del usuario con ese arch ve la actualización INMEDIATAMENTE, sin esperar al resto de matrix-jobs ni al
+      # job `publicar`. Resultado: ~3-4 min desde el tag hasta "hay actualización" para el usuario, vs ~9 min esperando
+      # a GitHub Releases. La release de GitHub se mantiene como mirror histórico (lo hace el job `publicar`).
+      - name: Publicar APK ${{ matrix.target }} en R2
+        if: steps.secretos.outputs.listo == 'true' && startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          NOMBRE: ${{ needs.depurar.outputs.nombre }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_BUCKET" ]; then
+            echo "::warning title=R2 no configurado::Saltando publicación a R2. Define R2_ACCOUNT_ID y R2_BUCKET como secretos."
+            exit 0
+          fi
+          APK="dist/${TARGET}/reminiscencia-${NOMBRE}-${TARGET}.apk"
+          SHA="$(sha256sum "$APK" | awk '{print $1}')"
+          URL="https://reminiscencia.cometia.es/releases/android/${NOMBRE}/${TARGET}.apk"
+          AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+          export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          export AWS_DEFAULT_REGION=auto
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          # 1) Sube el APK (inmutable, cache de 1 año en el Worker).
+          aws s3 cp --endpoint-url "$ENDPOINT" --no-progress \
+            --content-type application/vnd.android.package-archive \
+            "$APK" "s3://${R2_BUCKET}/releases/android/${NOMBRE}/${TARGET}.apk"
+          # 2) Actualiza el manifest arch-específico (lectura directa por `/api/releases/android/latest-<target>`).
+          MANIFEST="dist/${TARGET}/latest-${TARGET}.json"
+          printf '{"version":"%s","arch":"%s","url":"%s","sha256":"%s","published_at":"%s"}\n' \
+            "$NOMBRE" "$TARGET" "$URL" "$SHA" "$AT" > "$MANIFEST"
+          aws s3 cp --endpoint-url "$ENDPOINT" --no-progress \
+            --content-type application/json \
+            "$MANIFEST" "s3://${R2_BUCKET}/releases/android/latest-${TARGET}.json"
+          echo "✅ R2 publicado: ${URL} (sha256=${SHA})"
+
       - name: Borrar material de firma
         if: always() && steps.secretos.outputs.listo == 'true'
         run: rm -f mobile/android/app/upload.jks mobile/android/key.properties
