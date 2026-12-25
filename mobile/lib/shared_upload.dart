@@ -622,6 +622,11 @@ class SharedUploader {
         artist: artist,
         uploadId: uploadId,
       );
+      // `uploadId` final = id REAL en el bucket privado del Worker (ADR-0052 fix 2026-12-25 p.m.):
+      //   - flujo clásico (/api/subir): coincide con el `uploadId` del cliente (viaja en X-Subida-Id).
+      //   - flujo presigned: el Worker generó su propio id en `/api/upload/presign`.
+      // El UploadTracker lo añade como `upload_id` al payload de `/api/buzon/publish` para que el Worker
+      // mueva el audio del privado al público en O(1) sin escanear el bucket.
       return _item(
         name,
         title,
@@ -630,7 +635,7 @@ class SharedUploader {
         sha256: digest,
         durationS: durationS,
         sizeBytes: sizeBytes,
-        uploadId: uploadId,
+        uploadId: sent.storageUploadId ?? uploadId,
         convertedPath: opus.path,
         artist: artist,
         albumId: albumId,
@@ -655,7 +660,9 @@ class SharedUploader {
   }
 
   /// Envía un Opus y traduce los fallos de red o de la web a un resultado. Los demás errores se lanzan.
-  Future<({UploadItemResult item, bool connectionLost})> _sendItem(
+  /// `storageUploadId` es el id real bajo el que el audio quedó en el bucket privado del Worker
+  /// (`entrada/<storageUploadId>/`) — usado luego por `/api/buzon/publish` para el move privado→público O(1).
+  Future<({UploadItemResult item, bool connectionLost, String? storageUploadId})> _sendItem(
     File opus,
     String name,
     void Function(int part, int parts) onPart, {
@@ -667,7 +674,7 @@ class SharedUploader {
   }) async {
     final title = titleFromFileName(name);
     try {
-      await _sendFile(
+      final storageUploadId = await _sendFile(
         opus,
         name,
         onPart,
@@ -680,11 +687,13 @@ class SharedUploader {
       return (
         item: _item(name, title, UploadOutcome.uploaded, kUploadedMessage),
         connectionLost: false,
+        storageUploadId: storageUploadId,
       );
     } on _RetryableUploadError catch (error) {
       return (
         item: _item(name, title, UploadOutcome.failed, error.message),
         connectionLost: error.connection,
+        storageUploadId: null,
       );
     }
   }
@@ -735,7 +744,13 @@ class SharedUploader {
 
   /// Envía el Opus en trozos, en orden y con el mismo X-Subida-Id ([uploadId], un UUID v7 en el orden de la cola).
   /// Lee un trozo cada vez: no carga el archivo entero.
-  Future<void> _sendFile(
+  ///
+  /// Devuelve el `storageUploadId` — el id bajo el que el audio queda en el bucket privado del Worker
+  /// (`entrada/<storageUploadId>/`). Es `uploadId` (el del cliente) cuando se usa el flujo clásico, o el id
+  /// generado por el Worker en el presign cuando la rama presigned triunfa. El `UploadTracker` lo adjunta en el
+  /// payload de `/api/buzon/publish` como `upload_id` para que el Worker mueva el audio en O(1) sin escanear
+  /// el bucket (ADR-0052 fix 2026-12-25 p.m.).
+  Future<String> _sendFile(
     File opus,
     String name,
     void Function(int part, int parts) onPart, {
@@ -753,7 +768,8 @@ class SharedUploader {
     // ahorra trozos + bandwidth del Worker. Si cae con 503/auth/net/put, seguimos con el flujo clásico sin
     // molestar al usuario. La publicación en el catálogo (`/api/buzon/publish`) la hace el UploadTracker
     // después con los metadatos ya expuestos en `UploadItemResult`.
-    if (await _trySendPresigned(opus, name, onPart)) return;
+    final presignedId = await _trySendPresigned(opus, name, onPart);
+    if (presignedId != null) return presignedId;
     final parts = (length + chunkBytes - 1) ~/ chunkBytes;
     final id = uploadId;
     // 2026-12-22 (observabilidad, sección 11): un único trace para TODA la subida chunk-por-chunk,
@@ -789,20 +805,22 @@ class SharedUploader {
     } finally {
       await reader.close();
     }
+    return id;
   }
 
-  /// Intenta subir el Opus directo a R2 con URL firmada. Devuelve `true` si todo fue bien; `false` si hay que
-  /// caer al flujo chunked clásico. Nunca lanza: los errores se tragan aquí para que la subida siga adelante.
-  Future<bool> _trySendPresigned(
+  /// Intenta subir el Opus directo a R2 con URL firmada. Devuelve el `uploadId` que el Worker generó en el
+  /// presign si todo fue bien; `null` si hay que caer al flujo chunked clásico. Nunca lanza: los errores se
+  /// tragan aquí para que la subida siga adelante.
+  Future<String?> _trySendPresigned(
     File opus,
     String name,
     void Function(int part, int parts) onPart,
   ) async {
-    if (!kFeaturePresignedUpload) return false;
+    if (!kFeaturePresignedUpload) return null;
     final store = authStore;
-    if (store == null) return false;
+    if (store == null) return null;
     final auth = await store.read();
-    if (auth.isEmpty) return false;
+    if (auth.isEmpty) return null;
     final uploader = _presignedUploader ??= PresignedUploader(
       baseUrl: Uri.parse(kLibraryBase),
       authStore: store,
@@ -812,9 +830,9 @@ class SharedUploader {
       // Progreso: no sabemos cuándo R2 recibió cada byte sin TransferProgress. Marcamos "una parte" al terminar
       // para que la barra se complete; el UploadTracker ya pinta "Publicándose…" al pasar al siguiente estado.
       onPart(0, 1);
-      await uploader.upload(opus, fileName: name);
+      final result = await uploader.upload(opus, fileName: name);
       onPart(0, 1);
-      return true;
+      return result.uploadId;
     } on PresignedUploadException catch (error) {
       final phase = error.phase;
       // Fallback silencioso al flujo clásico para errores transitorios o de configuración.
@@ -826,14 +844,14 @@ class SharedUploader {
           || phase == 'presign-shape';
       if (retryable) {
         debugPrint('subida: presigned falló en $phase; caigo al flujo clásico.');
-        return false;
+        return null;
       }
       // Errores no transitorios (p.ej. HTTP 400): también caemos al clásico, pero lo marcamos.
       debugPrint('subida: presigned falló en $phase (${error.statusCode}); caigo al flujo clásico.');
-      return false;
+      return null;
     } catch (error) {
       debugPrint('subida: presigned lanzó inesperadamente ($error); caigo al flujo clásico.');
-      return false;
+      return null;
     }
   }
 

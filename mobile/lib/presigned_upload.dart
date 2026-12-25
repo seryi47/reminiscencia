@@ -26,10 +26,13 @@ class PresignedUploadException implements Exception {
 }
 
 class PresignedUploadResult {
-  PresignedUploadResult({required this.r2Key, required this.sha256, required this.sizeBytes});
+  PresignedUploadResult({required this.r2Key, required this.sha256, required this.sizeBytes, required this.uploadId});
   final String r2Key;
   final String sha256;
   final int sizeBytes;
+  // uploadId del presign (entrada/<uploadId>/<filename>). Se envía al Worker en el payload de buzonPublish
+  // para que haga el move privado→público en O(1) en vez de escanear el bucket (ADR-0052 fix 2026-12-25 p.m.).
+  final String uploadId;
 }
 
 class PresignedUploader {
@@ -99,7 +102,10 @@ class PresignedUploader {
       completeBody['parts'] = partsOut;
     }
     await _postJson(path: '/api/upload/complete', headers: headers, body: completeBody, phase: 'complete');
-    return PresignedUploadResult(r2Key: r2Key, sha256: shaHex, sizeBytes: sizeBytes);
+    // uploadId es la segunda parte de r2Key = entrada/<uploadId>/<filename>. El Worker lo garantiza en presign.
+    final parts = r2Key.split('/');
+    final uploadId = parts.length >= 2 ? parts[1] : (presign['uploadId'] as String? ?? '');
+    return PresignedUploadResult(r2Key: r2Key, sha256: shaHex, sizeBytes: sizeBytes, uploadId: uploadId);
   }
 
   Future<Map<String, dynamic>> _postJson({

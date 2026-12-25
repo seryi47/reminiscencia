@@ -1088,6 +1088,11 @@ class UploadTracker extends ChangeNotifier {
         // folder_id del payload (import de playlist YouTube/Spotify sin create_folder previo), usará
         // este campo como nombre; sin él la carpeta queda con el id crudo (PL... o similar).
         if (item.albumName != null && item.albumName!.isNotEmpty) 'folder_name': item.albumName,
+        // ADR-0052 fix 2026-12-25 p.m.: el id bajo el que el audio quedó en el bucket privado
+        // (`entrada/<upload_id>/`). Con él, el Worker hace el move privado→público en O(1) sin escanear el
+        // bucket entero (el barrido por sha256 reventaba por CPU timeout cuando había 30+ huérfanas y hacía
+        // que las canciones subidas desde la APK quedaran publicadas pero con /audio/<id>.opus en 404).
+        if (item.uploadId != null && item.uploadId!.isNotEmpty) 'upload_id': item.uploadId,
         'fingerprint': ?fp,
       };
       await catalog.buzonPublish(songs: [song], ifMatch: version);

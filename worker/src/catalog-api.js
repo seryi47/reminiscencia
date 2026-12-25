@@ -164,20 +164,24 @@ export async function handleCatalogEdit(request, env) {
   });
 }
 
-/** POST /api/buzon/publish */
+/** POST /api/buzon/publish
+ *
+ *  Historia del move privado→público (ADR-0052 ampliado 2026-12-25):
+ *  - Original: la APK subía al PRIVADO (entrada/<uuid>/) por /api/subir o presigned, llamaba aquí para publicar al
+ *    catálogo, y NADIE movía el audio al público. El catálogo apuntaba a `audio/<id>.opus` → 404 al reproducir.
+ *  - Fix d6a1587 (24-dic): tras publish, iterar TODO el bucket privado, sha256 de cada fichero, matchear y mover.
+ *    Problema: con 30+ huérfanas acumuladas (~100 MB) agotaba el CPU del Worker y las 8 subidas APK del 25-dic
+ *    por la mañana quedaron con /audio/ 404 aunque el "fix" estaba presente.
+ *  - Fix 189c5ab (25-dic): filtro por size antes del sha256. Mitigó pero sigue escaneando la lista completa.
+ *  - Fix ACTUAL (25-dic p.m.): dos caminos, elegidos por canción:
+ *      1) EXPLÍCITO: si la canción trae `upload_id`, `moveExplicitUploads` va DIRECTO a `entrada/<upload_id>/`,
+ *         verifica sha256 y mueve. 1 LIST pequeña + 1 GET + 1 hash + 1 PUT + 1 DELETE por canción. O(1).
+ *      2) FALLBACK: para canciones sin `upload_id` (clientes viejos o importación backend), se usa el barrido
+ *         size-filter de `matchAndMoveOrphanedUploads`. También recoge huérfanas antiguas si coinciden.
+ *
+ *  El move va FUERA de withLockedWrite (el lock es solo para el catálogo). */
 export async function handleBuzonPublish(request, env) {
   if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Solo se admite POST.' });
-  // Si el cliente adjunta `fingerprint: {hashes,offsets}` por canción, el buzón contrasta con la base D1 de huellas
-  // antes de publicar; un match estricto se trata como duplicado. Sin binding RECOGNIZE_DB o sin fingerprint en el
-  // payload, el flujo es el de siempre (ADR-0048 ampliado, 2026-12-23).
-  //
-  // ADR-0052 ampliado 2026-12-25: la APK sube el audio al bucket PRIVADO (entrada/<uuid>/) por /api/subir y luego
-  // llama aquí para publicar al catálogo. Pero ningún proceso movía el audio del privado al PÚBLICO: el catálogo
-  // quedaba con `audio: "audio/<id>.opus"` apuntando a una key 404. Síntoma observado hoy con una «DISPARA» que
-  // la APK subió correctamente pero no se podía reproducir. Fix: tras publish exitoso, iteramos las entradas
-  // huérfanas del privado, calculamos su sha256 y las movemos al público asignándoles la key del song_id cuyo
-  // sha256 coincide. Más robusto que exigir upload_id al cliente: funciona también para publicaciones legacy
-  // sin upload_id. La escritura va FUERA de withLockedWrite (lock solo para catálogo).
   const response = await withLockedWrite(request, env, (catalog, body) =>
     addBuzonSongs(catalog, body?.songs, { db: env?.RECOGNIZE_DB }));
   if (response.status === 200 && env?.PRIVATE_BUCKET && env?.PUBLIC_BUCKET) {
@@ -187,27 +191,84 @@ export async function handleBuzonPublish(request, env) {
     let body;
     try { body = await request.clone().json(); } catch { body = null; }
     const songsIn = Array.isArray(body?.songs) ? body.songs : [];
+
+    // 1) Explícito: canciones que traen `upload_id`. Mapeo songId → {uploadId, expectedSha}.
+    //    Camino preferido para clientes modernos: no escanea nada.
+    const explicit = [];
+    // 2) Fallback: resto de canciones, sin uploadId. Barrido size+sha contra el bucket privado.
     const bySha = {};
-    // Fix 2026-12-25: además de sha→songId, llevamos el conjunto de size_bytes del batch para filtrar
-    // huérfanas sin tener que hacer sha256 de TODAS. La versión anterior reventaba por CPU timeout cuando
-    // el bucket privado acumulaba 30+ huérfanas (síntoma: 8 subidas APK de hoy publicadas pero 404 en
-    // /audio/ aunque el fix d6a1587 teóricamente las movía). Ver `matchAndMoveOrphanedUploads`.
     const sizesWanted = new Set();
+
     for (let i = 0; i < Math.min(added.length, songsIn.length); i += 1) {
-      const sha = songsIn[i]?.sha256;
-      if (typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha)) {
-        bySha[sha] = added[i].id;
+      const song = songsIn[i];
+      const songId = added[i].id;
+      const sha = typeof song?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(song.sha256) ? song.sha256 : null;
+      const upId = typeof song?.upload_id === 'string' && song.upload_id ? song.upload_id : null;
+      if (upId && sha) {
+        explicit.push({ songId, uploadId: upId, expectedSha: sha });
+        continue;  // explícito gana: no entra al fallback
       }
-      const size = songsIn[i]?.size_bytes;
+      if (sha) bySha[sha] = songId;
+      const size = song?.size_bytes;
       if (Number.isInteger(size) && size > 0) sizesWanted.add(size);
     }
-    if (Object.keys(bySha).length > 0) {
-      const task = matchAndMoveOrphanedUploads(env, bySha, sizesWanted);
-      if (typeof env?.ctx?.waitUntil === 'function') env.ctx.waitUntil(task);
-      else await task;
+
+    const tasks = [];
+    if (explicit.length > 0) tasks.push(moveExplicitUploads(env, explicit));
+    if (Object.keys(bySha).length > 0) tasks.push(matchAndMoveOrphanedUploads(env, bySha, sizesWanted));
+    if (tasks.length > 0) {
+      const combined = Promise.all(tasks);
+      if (typeof env?.ctx?.waitUntil === 'function') env.ctx.waitUntil(combined);
+      else await combined;
     }
   }
   return response;
+}
+
+/** Camino explícito (clientes modernos): para cada {songId, uploadId, expectedSha}, lista entrada/<uploadId>/
+ *  (típicamente 1-2 objetos), encuentra el fichero de audio, verifica sha256==expectedSha y mueve a
+ *  audio/<songId>.opus. Coste por canción: 1 LIST pequeña + 1 GET + 1 hash + 1 PUT + 1 DELETE.
+ *  No escanea el bucket entero. Si el sha256 no coincide, NO mueve (protección: nunca asociamos fichero
+ *  incorrecto a un songId por accidente, aunque el cliente mienta sobre uploadId). */
+async function moveExplicitUploads(env, items) {
+  const sha256Hex = async (bytes) => {
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  };
+  let ok = 0, mismatch = 0, missing = 0;
+  for (const { songId, uploadId, expectedSha } of items) {
+    try {
+      const listing = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 20 });
+      // El fichero real: no manifest, no combined, no part. En presigned-directo suele ser un solo objeto.
+      const target = listing.objects.find((o) => {
+        const tail = o.key.split('/').pop() ?? '';
+        return tail && tail !== 'manifiesto.json' && tail !== 'combined.opus' && !/^\d+\.part$/.test(tail);
+      });
+      if (!target) { missing += 1; console.warn(`move-explicit ${uploadId}: no hay fichero de audio.`); continue; }
+      const object = await env.PRIVATE_BUCKET.get(target.key);
+      if (!object) { missing += 1; continue; }
+      const bytes = await object.arrayBuffer();
+      const sha = await sha256Hex(bytes);
+      if (sha !== expectedSha) {
+        mismatch += 1;
+        console.warn(`move-explicit ${uploadId}→${songId}: sha mismatch (${sha.slice(0, 12)}… vs ${expectedSha.slice(0, 12)}…); NO se mueve.`);
+        continue;
+      }
+      // Solo PUT si no existe (preserva rescates manuales previos).
+      const existing = await env.PUBLIC_BUCKET.head(`audio/${songId}.opus`);
+      if (!existing) {
+        await env.PUBLIC_BUCKET.put(`audio/${songId}.opus`, bytes, {
+          httpMetadata: { contentType: 'audio/ogg' },
+        });
+      }
+      // Limpia el prefijo privado.
+      await Promise.all(listing.objects.map((o) => env.PRIVATE_BUCKET.delete(o.key)));
+      ok += 1;
+    } catch (e) {
+      console.warn(`move-explicit ${uploadId}:`, e?.message ?? e);
+    }
+  }
+  if (items.length > 0) console.log(`move-explicit: ${ok}/${items.length} ok, ${mismatch} mismatch, ${missing} missing`);
 }
 
 /** Busca en `entrada/<uuid>/` del privado los ficheros cuyo sha256 coincida con un song_id recién publicado y
@@ -623,3 +684,6 @@ export async function handleCatalogRoute(path, request, env) {
 }
 
 export { CATALOG_KEY, VERSION_SNAPSHOT_PREFIX };
+
+// Exportados solo para pruebas (no se usan desde el Worker en producción).
+export const _testing = { moveExplicitUploads, matchAndMoveOrphanedUploads };

@@ -663,11 +663,19 @@ export function createUploadTracker(deps = {}) {
       },
     });
     if (!current(entry, run)) return;
+    // ADR-0052 fix 2026-12-25 p.m.: `storageUploadId` = id bajo el que el audio quedó en el bucket privado del
+    // Worker (`entrada/<storageUploadId>/`). En presigned, es la 2ª parte del r2Key devuelto; en chunked clásico,
+    // es el `uploadId` del cliente (viaja en X-Subida-Id). Lo adjuntamos al payload de /api/buzon/publish como
+    // `upload_id` para que el Worker mueva el audio del privado al público en O(1), sin escanear el bucket entero.
+    const storageUploadId = result?.via === 'presigned' && typeof result?.r2Key === 'string'
+      ? (result.r2Key.split('/')[1] || null)
+      : entry.uploadId;
     // Snapshot de lo necesario para publicar al catálogo antes de soltar bytes.
     const publishPayload = publishToCatalog ? {
       bytes: entry.bytes,
       sha256: result?.sha256 ?? null,
       sizeBytes: result?.tamanio ?? (entry.bytes?.length ?? null),
+      storageUploadId,
       item: {
         title: entry.item.title,
         serverName: result?.nombre ?? entry.item.name,
