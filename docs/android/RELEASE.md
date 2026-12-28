@@ -60,7 +60,7 @@ git push origin android-v1.4.85
 4. Sube cada APK a R2 (`releases/android/<versión>/<arquitectura>.apk`) y actualiza `latest-<arquitectura>.json`. Desde ese momento los teléfonos ven la actualización.
 5. Crea la release `android-vX.Y.Z` en GitHub con los cuatro APK y `SHA256SUMS.txt`. Es la copia de respaldo: la app solo la mira si el Worker no contesta.
 
-En total, unos 7 minutos. A mano (pestaña Actions, Run workflow) compila y verifica los de producción sin publicar nada.
+En total, unos 10 minutos si la etiqueta se sube justo después de `main`: compilar los APK son unos 7 y el resto es esperar a las pruebas. A mano (pestaña Actions, Run workflow) compila y verifica los de producción sin publicar nada.
 
 El APK de depuración es el artefacto `apk-depuracion` de la ejecución de `main`. No va en la release: es la versión de pruebas y se instala aparte de la app de verdad.
 
