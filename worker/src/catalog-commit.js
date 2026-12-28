@@ -7,7 +7,7 @@
 
 import { ActionError } from './catalog-actions.js';
 import { acquireLock, LOCK_TTL_MS, releaseLock } from './catalog-lock.js';
-import { CATALOG_KEY, emptyCatalog, readCatalog, writeCatalog } from './catalog.js';
+import { CATALOG_KEY, emptyCatalog, isPublic, readCatalog, writeCatalog } from './catalog.js';
 import { appendEvent } from './history.js';
 import { ensureDailySnapshot, ensureVersionSnapshot } from './snapshots.js';
 import { audioKey } from './upload-audio.js';
@@ -15,8 +15,6 @@ import { audioKey } from './upload-audio.js';
 const LOCK_POLL_MS = 250;
 /** Hasta tantas canciones se pregunta por cada fichero; a partir de ahí sale a cuenta listar la carpeta entera. */
 const MAX_HEADS = 12;
-
-const isPublic = (song) => song?.public !== false;
 
 export const audioMissing = (songs) => new ActionError(
   424,

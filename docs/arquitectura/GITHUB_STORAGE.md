@@ -31,10 +31,10 @@ Un solo flujo: subida desde la web o la APK con la contraseña del Worker.
 1. **Conversión en el dispositivo.** La web (`js/cuidador/subida-publica.js`) o la APK (`shared_upload.dart`) convierten el archivo a Opus (ADR-0042/0045/0051) y, mientras convierten, calculan `sha256` y `duration_s` del fichero convertido.
 2. **Identificador.** `S` seguido de los 16 primeros caracteres hexadecimales del `sha256` (`song_id_for` en `catalog.py` y en `worker/src/catalog-actions.js`). Subir dos veces el mismo contenido da el mismo id; el Worker devuelve 409 y no lo duplica.
 3. **Trozos a R2.** El cliente envía los trozos (hasta 4 MiB cada uno) a `POST /api/subir` del Worker, que los guarda en `entrada/<id>/` del bucket privado con `If-None-Match: *` (no sobrescribe). Con el último trozo, el Worker responde `{ok, song_ready, upload_id, nombre, next_step}`.
-4. **Publicación.** El cliente llama `POST /api/buzon/publish` con `X-Auth` y `{songs: [{sha256, title, artist?, year?, tags?, license, duration_s, size_bytes, codec:'opus', folder_id?, source?}], if_match}`. El Worker toma el candado `catalog/LOCK.json`, aplica `addBuzonSongs`, sube el `catalog/catalog.json` nuevo (version +=1), graba el evento en `history/` y, si es el primer cambio del día, la snapshot diaria. Responde 200 `{ok, version, event}`; 409 si `sha256` duplicado; 412 si `if_match` desfasado (el cliente refetchea y reintenta).
-5. **Audio público.** Cuando la canción es pública, el Worker además copia el Opus al bucket público. La UI del usuario ve la canción publicada en segundos, sin polling.
+4. **Publicación.** El cliente llama `POST /api/buzon/publish` con `X-Auth` y `{songs: [{sha256, title, artist?, year?, tags?, license, duration_s, size_bytes, codec:'opus', folder_id?, source?}], if_match}`. El Worker copia primero el Opus a `audio/<id>.opus` del bucket público, con la suma comprobada por R2, y solo entonces toma el candado `catalog/LOCK.json`, sube el `catalog/catalog.json` nuevo (version +=1), graba el evento en `history/` y, si es el primer cambio del día, la snapshot diaria (ADR-0059). Responde 200 `{ok, version, event, songs}`; 409 si ya estaba; 412 si `if_match` desfasado (el cliente refetchea y reintenta); 424 si el fichero no ha llegado.
+5. **A la vista.** Cuando la canción aparece en el catálogo, su audio ya está puesto. La UI la reconoce por el id que devuelve el servidor, sin polling.
 
-Despublicar: `POST /api/catalogo/edit` con `action: 'unpublish_song'` y `{song_id}` pone `public: false`; el audio sigue en el bucket privado. Eliminar: `delete_song` lo quita del catálogo (no borra el bucket). Las operaciones batch (migrar a 48k, regenerar huellas, migrar portadas) siguen siendo workflows aparte (`migrar-audio-48k.yml`, `migrar-portadas.yml`, `regenerar-huellas.yml`).
+Despublicar: `POST /api/catalogo/edit` con `action: 'unpublish_song'` y `{song_id}` pone `public: false`: la canción deja de salir en el catálogo y se puede recuperar con `publish_song` (ADR-0061). Su audio no se borra. Eliminar: `delete_song` lo quita del catálogo (no borra el bucket). Las operaciones batch (migrar a 48k, regenerar huellas, migrar portadas) siguen siendo workflows aparte (`migrar-audio-48k.yml`, `migrar-portadas.yml`, `regenerar-huellas.yml`).
 
 ## 3. Qué sale a la web
 
@@ -43,7 +43,7 @@ Lo que sirve el Worker en `GET /api/catalogo/latest` (ADR-0052):
 - Cuerpo: `{ version:int, updated_at:ISO, folders:[…], songs:[…] }`.
 - Canciones públicas: `id`, `title`, `artist`, `year`, `tags`, `folder_id`, `duration_s`, `license`, `source`, `public:true`, `track_index?`, `cover?`, `audio:'audio/<id>.opus'`. No incluye `sha256` ni metadatos sensibles.
 - Carpetas: todas, con `id`, `name`, `parent_id`, `artist?`, `cover?`.
-- Las canciones no publicadas **no** aparecen en la respuesta del Worker (el filtro se aplica al subir el catálogo o al servirlo; `backend/tests/test_publish.py` sigue cubriendo esa invariante en el modelo).
+- Las canciones ocultas (`public: false`) **no** aparecen: las quita el Worker al servir el catálogo (`visibleCatalog`, ADR-0061).
 - Cabeceras: `ETag: W/"v<version>"`, `Cache-Control: no-store`, `Content-Type: application/json; charset=utf-8`. `If-None-Match` del cliente → 304 sin cuerpo.
 
 ## 4. Límites de GitHub

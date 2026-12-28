@@ -202,6 +202,24 @@ describe('publicar sobre el motor real', () => {
     for (const bytes of files) assert.ok(now.songs.some((song) => song.id === songId(bytes)));
   });
 
+  test('ocultar una canción se la quita a los móviles; vuelve al mostrarla o al subirla otra vez, y suena (ADR-0061)', async () => {
+    const edit = async (action) => assert.equal((await api('/api/catalogo/edit', { body: { action, params: { song_id: SEEDED_ROW.id } } })).status, 200);
+    await edit('unpublish_song');
+    assert.equal(await rowOf(SEEDED_ROW.id), undefined);
+    const backup = await (await api('/api/catalogo/snapshot/latest', { method: 'GET' })).json();
+    assert.equal(backup.songs.find((song) => song.id === SEEDED_ROW.id)?.public, false, 'sigue en la copia de seguridad');
+    await edit('publish_song');
+    assert.equal((await rowOf(SEEDED_ROW.id))?.title, 'La de siempre');
+
+    await edit('unpublish_song');
+    const { uploadId, r2Key } = await upload(SEEDED);
+    const { status, body } = await publish(songOf(SEEDED, 'La de siempre', { artist: 'Grupo Antiguo', upload_id: uploadId, r2_key: r2Key }));
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(body.songs.map((song) => [song.id, song.status]), [[SEEDED_ROW.id, 'republished']]);
+    assert.ok(await rowOf(SEEDED_ROW.id));
+    assert.ok((await audioBytes(SEEDED_ROW.id)).bytes.equals(SEEDED));
+  });
+
   test('el 404 no se queda en caché y los rangos funcionan', async () => {
     const missing = await fetch(`${local.url}/audio/S0123456789abcdef.opus`);
     assert.equal(missing.status, 404);

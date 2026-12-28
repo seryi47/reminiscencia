@@ -2,7 +2,8 @@
 // candado optimista (if_match contra la versión actual + lock de 15 s) + snapshot pre-versión + append al historial.
 //
 // Rutas:
-//   GET  /api/catalogo/latest           → el catálogo actual con ETag W/"v<version>" y Cache-Control: no-store.
+//   GET  /api/catalogo/latest           → el catálogo actual con ETag W/"v<version>" y Cache-Control: no-store. Como en
+//                                         public.json y wait, sin las canciones ocultas (ADR-0061).
 //   POST /api/catalogo/edit             → aplica una acción declarativa (rename, move, delete, set_*, create_folder).
 //   POST /api/buzon/publish             → deja el audio en su sitio y añade las canciones al catálogo (ADR-0059).
 //   POST /api/catalogo/rollback         → vuelve a una versión anterior (lee snapshots/by-version/v<N>.json).
@@ -12,7 +13,7 @@
 //   GET  /api/catalogo/feed.atom        → feed Atom 1.0 con las últimas 50 ediciones (consumible desde Feedly, etc.).
 
 import { isAuthorized } from './auth.js';
-import { CATALOG_KEY, emptyCatalog, readCatalog, readVersion, writeCatalog } from './catalog.js';
+import { CATALOG_KEY, emptyCatalog, readCatalog, readVersion, visibleCatalog, writeCatalog } from './catalog.js';
 import { ActionError, addBuzonSongs, applyAction } from './catalog-actions.js';
 import { audioMissing, checkIfMatch, commitCatalog, currentCatalog, newlyPublicWithoutAudio } from './catalog-commit.js';
 import { acquireLock, releaseLock } from './catalog-lock.js';
@@ -59,7 +60,7 @@ export async function handleCatalogLatest(request, env) {
   if (request.headers.get('if-none-match') === etag) {
     return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'no-store' } });
   }
-  const body = request.method === 'HEAD' ? null : JSON.stringify(catalog);
+  const body = request.method === 'HEAD' ? null : JSON.stringify(visibleCatalog(catalog));
   return new Response(body, {
     status: 200,
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ETag: etag },
@@ -77,7 +78,7 @@ export async function handleCatalogPublic(request, env) {
   if (!env?.PUBLIC_BUCKET) return catalogBucketMissing();
   const catalog = await readCatalog(env.PUBLIC_BUCKET);
   if (!catalog) return catalogNotMigrated();
-  const body = request.method === 'HEAD' ? null : JSON.stringify(catalog);
+  const body = request.method === 'HEAD' ? null : JSON.stringify(visibleCatalog(catalog));
   return new Response(body, {
     status: 200,
     headers: {
@@ -512,7 +513,7 @@ export async function handleCatalogWait(request, env) {
     const catalog = await readCatalog(env.PUBLIC_BUCKET);
     if (!catalog) return catalogNotMigrated();
     const etag = `W/"v${catalog.version}"`;
-    return new Response(JSON.stringify(catalog), {
+    return new Response(JSON.stringify(visibleCatalog(catalog)), {
       status: 200,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -531,7 +532,7 @@ export async function handleCatalogWait(request, env) {
       const catalog = await readCatalog(env.PUBLIC_BUCKET);
       if (!catalog) return catalogNotMigrated();
       const etag = `W/"v${catalog.version}"`;
-      return new Response(JSON.stringify(catalog), {
+      return new Response(JSON.stringify(visibleCatalog(catalog)), {
         status: 200,
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
@@ -566,7 +567,7 @@ export async function handleCatalogPlaylistInfo(request, env) {
   const catalog = await readCatalog(env.PUBLIC_BUCKET);
   if (!catalog) return catalogNotMigrated();
   const knownVideoIds = [];
-  for (const song of catalog.songs) {
+  for (const song of visibleCatalog(catalog).songs) {
     if (song?.folder_id !== playlistId) continue;
     const vid = song.youtube_video_id;
     if (typeof vid === 'string' && vid) knownVideoIds.push(vid);

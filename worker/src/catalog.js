@@ -26,6 +26,13 @@ export async function readCatalog(bucket) {
   }
 }
 
+/** Una canción es pública mientras no se oculte a propósito; sin el campo (las antiguas), también lo es. */
+export const isPublic = (song) => song?.public !== false;
+
+/** Lo que ven la web y la app: el catálogo sin las canciones ocultas (ADR-0061). Los clientes no miran `public`. Entero solo
+ *  sale en las copias de seguridad (`/api/catalogo/snapshot/…`). */
+export const visibleCatalog = (catalog) => ({ ...catalog, songs: catalog.songs.filter(isPublic) });
+
 /** Escribe el catálogo (versión incluida ya en el objeto). Actualiza también VERSION.txt. */
 export async function writeCatalog(bucket, catalog) {
   const body = JSON.stringify(catalog);

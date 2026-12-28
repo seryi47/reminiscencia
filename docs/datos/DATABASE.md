@@ -100,7 +100,7 @@ Desde ADR-0052, la fuente de verdad del catálogo vive en R2 bajo `catalog/catal
 - `If-None-Match: W/"v<version>"` → 304 sin cuerpo.
 - Si R2 no tiene catálogo aún → 503 «catálogo no migrado».
 
-Se sirve tal cual está en R2, con los campos de la sección 4.2 más `audio`, `gain_db` y `true_peak_db`, y también las canciones con `public: false`. `sha256`, `codec` y `size_bytes` solo están en las publicadas desde ADR-0052.
+Se sirve como está en R2, con los campos de la sección 4.2 más `audio`, `gain_db` y `true_peak_db`, pero sin las canciones ocultas (`public: false`), que solo salen en las copias de seguridad (ADR-0061). Sin el campo `public`, la canción es pública. `sha256`, `codec` y `size_bytes` solo están en las publicadas desde ADR-0052.
 
 **Regla (ADR-0059):** una canción pública tiene siempre su `audio/<id>.opus` en el bucket público. Se comprueba en cada escritura (`worker/src/catalog-commit.js`); se audita sin escribir nada con `GET /api/catalogo/auditoria`.
 
@@ -138,7 +138,7 @@ El catálogo `audio-library/indexes/catalog.json` del repo **ya no se escribe en
 - `frontend/web/js/app.js` + `js/catalog-remote.js`: `GET /api/catalogo/latest` con `If-None-Match` (localStorage `reminiscencia.catalog.etag`), 304 reusa cache. Junta con las canciones guardadas antes en este navegador. El service worker cachea `/api/catalogo/latest` igual que antes `data/songs.json` (stale-while-revalidate por ETag).
 - `mobile/lib/library_store.dart` (la app Android): `GET https://reminiscencia.cometia.es/api/catalogo/latest` con `If-None-Match` (SharedPreferences). Guarda copia local; si no hay red o el Worker da 503, reusa la copia o cae al fichero estático antiguo.
 - `GET /api/catalogo/historial?limit=N` lo lee el panel de cambios (nuevo) en la web y en la APK, para mostrar el log al usuario.
-- Tests y verificación: `backend/tests/test_publish.py`, `test_ci_library.py` y `backend/tests/test_migrar_catalogo_a_r2.py` siguen leyendo `audio-library/indexes/catalog.json` como contrato. `scripts/smoke_produccion.mjs` compara la respuesta de `/api/catalogo/latest` con el fichero local para detectar fugas de privadas.
+- Tests y verificación: `backend/tests/test_publish.py`, `test_ci_library.py` y `backend/tests/test_migrar_catalogo_a_r2.py` siguen leyendo `audio-library/indexes/catalog.json` como contrato. `scripts/smoke_produccion.mjs` comprueba que las canciones no públicas de ese fichero no tienen audio publicado y que `data/catalog.json` no lista ninguna oculta.
 
 ## 5. Pendiente
 

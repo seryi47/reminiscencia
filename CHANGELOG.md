@@ -8,6 +8,7 @@
 - **Web:** la fila pasa a «Publicada» en cuanto contesta el servidor; si falla, «Reintentar» funciona.
 - **Pruebas sobre el motor real de Cloudflare**, en local y sin tocar producción (`tests/worker-e2e/`, `scripts/servidor_local.mjs`): 13. Con el código anterior fallan 9.
 - **CI de la web en verde otra vez:** llevaba en rojo desde el 25 de diciembre por el patrón `/releases/*` de `wrangler.toml`.
+- **Una canción oculta ya no le llega a nadie (ADR-0061).** El servidor seguía entregando las canciones despublicadas y ni la web ni la app miran ese campo, así que las copias repetidas que se ocultaron el 25 de diciembre se seguían viendo. Ahora las quita el servidor. Antes se han vuelto a publicar las 17 que hacían falta: 14 a las que solo les quedaba esa copia, y 3 que eran la buena de su pareja.
 
 ## Sin publicar: buzon auto-create folder + pool de conversores + «Vaciar historial» (2026-12-14 / 2026-12-19)
 

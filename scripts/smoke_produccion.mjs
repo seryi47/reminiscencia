@@ -283,7 +283,7 @@ async function main() {
     );
   }
 
-  // 6. data/catalog.json solo lista canciones con public true.
+  // 6. data/catalog.json no lista canciones ocultas (`public: false`, ADR-0061). Sin el campo (las antiguas), son públicas.
   const dataCatalog = parseJson(responses.get('data/catalog.json'));
   if (dataCatalog.error) {
     report(false, `[6] data/catalog.json: ${dataCatalog.error}`);
@@ -291,13 +291,12 @@ async function main() {
     report(false, '[6] data/catalog.json no tiene la lista songs');
   } else {
     const songsListed = dataCatalog.value.songs;
-    const notPublic = songsListed
-      .filter((song) => song?.public !== true)
+    const hidden = songsListed
+      .filter((song) => song?.public === false)
       .map((song) => song?.id ?? '(sin id)');
-    const detail =
-      notPublic.length === 0 ? 'todas con public true' : `sin public true: ${notPublic.join(', ')}`;
+    const detail = hidden.length === 0 ? 'ninguna oculta' : `ocultas: ${hidden.join(', ')}`;
     report(
-      notPublic.length === 0,
+      hidden.length === 0,
       `[6] data/catalog.json: ${songsListed.length} canciones, ${detail}`,
     );
   }

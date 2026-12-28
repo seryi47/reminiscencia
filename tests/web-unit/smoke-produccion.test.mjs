@@ -38,6 +38,7 @@ let worker;
 let vercel;
 let dir;
 let catalog;
+let files;
 const bucket = fakeR2();
 const workerRequests = [];
 let inFlight = 0;
@@ -63,7 +64,7 @@ before(async () => {
     }
   });
   const songs = PUBLIC.map((id) => ({ id, title: id, audio: `audio/${id}.opus` }));
-  const files = new Map([
+  files = new Map([
     ['/', { type: 'text/html; charset=utf-8', body: await readFile(join(WEB, 'index.html')) }],
     ['/js/app.js', { type: 'text/javascript; charset=utf-8', body: 'export {};' }],
     ['/manifest.webmanifest', { type: 'application/manifest+json', body: '{}' }],
@@ -143,6 +144,23 @@ describe('smoke_produccion.mjs con el audio por el Worker (ADR-0031)', () => {
       assert.match(stdout, new RegExp(`FALLO \\[4\\] /audio/${PUBLIC[2]}\\.opus: HTTP 404`));
     } finally {
       bucket.seed(`audio/${PUBLIC[2]}.opus`, OPUS);
+    }
+  });
+
+  test('[6] sin el campo public vale (las antiguas); una canción oculta en los datos publicados falla', async () => {
+    const original = files.get('/data/catalog.json');
+    const serve = (songs) => files.set('/data/catalog.json', { type: 'application/json', body: JSON.stringify({ songs }) });
+    try {
+      serve([{ id: PUBLIC[0] }, { id: PUBLIC[1], public: true }]);
+      const fine = await smoke();
+      assert.equal(fine.code, 0, fine.stdout);
+      assert.match(fine.stdout, /OK +\[6\] data\/catalog\.json: 2 canciones, ninguna oculta/);
+      serve([{ id: PUBLIC[0] }, { id: PRIVATE, public: false }]);
+      const leaked = await smoke();
+      assert.equal(leaked.code, 1);
+      assert.match(leaked.stdout, new RegExp(`FALLO \\[6\\] data/catalog\\.json: 2 canciones, ocultas: ${PRIVATE}`));
+    } finally {
+      files.set('/data/catalog.json', original);
     }
   });
 

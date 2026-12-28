@@ -225,6 +225,8 @@ describe('publicar: el audio va antes que la canción (ADR-0059)', () => {
     assert.equal(status, 200, JSON.stringify(data));
     assert.deepEqual(t.catalog().songs.map((song) => [song.id, song.public !== false]), [['S00000000000000f1', true], ['S00000000000000f2', false]]);
     assert.deepEqual(data.event.hidden_without_audio, ['S00000000000000f2']);
+    const served = await (await handleRequest(new Request('https://reminiscencia-api.prueba.workers.dev/api/catalogo/latest'), t.env)).json();
+    assert.deepEqual(served.songs.map((song) => song.id), ['S00000000000000f1'], 'a los móviles solo les llega la que suena');
     assert.deepEqual(t.violations, []);
   });
 

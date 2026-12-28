@@ -3,6 +3,8 @@
 Fecha: 2026-12-25
 Estado: aceptado
 
+> **Corrección (2026-12-28, [ADR-0061](ADR-0061-una-cancion-oculta-no-sale-del-servidor.md)).** Despublicar no quitaba nada de la vista: el Worker seguía sirviendo las filas con `public: false`. Desde ADR-0061 no las sirve. De las copias retiradas aquí, 17 volvieron a ser públicas.
+
 ## Contexto
 
 A) **Duplicados en la biblioteca.** Una auditoría manual sobre v2540 encontró 21 grupos de canciones con la misma firma (título+artista normalizados) y 47 registros implicados. 10 grupos eran copias defectuosas (una completa + una truncada por >=20 s, p. ej. «Mr. Fear» SIAMÉS 247 s vs 200 s, «Cantando Bajo la Vida» SFDK 239 s vs 157 s), 10 eran la misma grabación con metadatos ligeramente distintos (misma duración ±3 s), y 1 era un título con "Remix" que la regex de limpieza previa colapsaba incorrectamente sobre el original.

@@ -4,7 +4,7 @@
 // Endpoint: GET /api/search?q=<query>&limit=50&type=all|song|folder
 // Respuesta: { songs:[{id, title, artist, score}], folders:[{id, name, score}], query, total_candidates }
 
-import { readCatalog } from './catalog.js';
+import { readCatalog, visibleCatalog } from './catalog.js';
 
 const MAX_LIMIT = 200;
 const DEFAULT_LIMIT = 50;
@@ -123,7 +123,7 @@ export async function handleSearch(request, env) {
       headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=10' },
     });
   }
-  const body = request.method === 'HEAD' ? null : JSON.stringify(searchCatalog(catalog, { query, limit, type }));
+  const body = request.method === 'HEAD' ? null : JSON.stringify(searchCatalog(visibleCatalog(catalog), { query, limit, type }));
   return new Response(body, {
     status: 200,
     headers: {
