@@ -65,6 +65,19 @@ Quedan 667 a la vista y 48 ocultas. Reglas que salieron de ahí:
 - **Antes de pisar un audio se guarda el anterior.** `replace_audio` escribe encima, y ocultar se deshace pero eso no.
 - **El volumen va con el audio:** al cambiarlo hay que medir otra vez `gain_db` y `true_peak_db`.
 
+### Que las ocultas no estorben
+
+Las filas ocultas siguen en el catálogo del servidor, y tres sitios las contaban como si se vieran:
+
+- **Ordenar un álbum.** `reorder_folder` pedía la lista exacta de sus canciones, y la app no conoce las ocultas: con una dentro
+  contestaba 400. Les pasaba a «Buga» y a «Mix». Ahora solo cuentan las que están a la vista. Además, el Worker guardaba el
+  orden en `track_index`, un campo que nadie lee, así que ordenar no hacía nada en ningún álbum desde el ADR-0052. Ahora lo
+  guarda en `track`, el del ADR-0026.
+- **Borrar la buena.** `delete_song` se lleva también sus copias ocultas (`copies` en el evento). Si se quedaran, al importar
+  otra vez la canción volvería una de ellas, con su nombre y su audio de antes.
+- **«Reconocer canción».** La base de huellas va por detrás del catálogo y tiene 7 de las ocultas. Si da con una,
+  `/api/recognize` contesta con la que está a la vista (`keptSong`).
+
 ## Consecuencias
 
 - Al ocultar una canción, la web y la APK la quitan también de «Me gusta» y de las listas, y mostrarla otra vez no la devuelve a
@@ -77,10 +90,12 @@ Quedan 667 a la vista y 48 ocultas. Reglas que salieron de ahí:
 
 - **Filtrar en la web y en la APK.** Las aplicaciones ya instaladas las seguirían enseñando, y habría que repetir la regla en
   cada cliente.
-- **Borrar las filas ocultas.** No se podría deshacer.
+- **Borrar las filas ocultas.** No se podría deshacer, y las repetidas volverían. Se probó con el catálogo del 28 de diciembre,
+  importando otra vez el vídeo de cada una de las 48: ocultas vuelve 1 (la que no es copia de ninguna) y borradas vuelven hasta
+  39, porque la guardia por título no reconoce «ZOO - TOBOGAN (Llepolies, 2021)» como «Tobogan». Ocupan 120 MB.
 
 ## Cómo se comprueba
 
 `tests/web-unit/canciones-ocultas.test.mjs` y, sobre el motor real, `tests/worker-e2e/publicar.test.mjs`: ocultar, volver a
 mostrar, y subir otra vez una oculta. Que una copia oculta no vuelva, en `tests/web-unit/publicar-con-audio.test.mjs`: por el
-mismo fichero, por el nombre y por la huella.
+mismo fichero, por el nombre y por la huella. Que no estorben, en los dos ficheros de `web-unit`.

@@ -370,6 +370,18 @@ describe('una copia repetida que se ocultó no vuelve al subirla otra vez (ADR-0
     assert.deepEqual([shown(t), row(t, COPY.id).duplicate_of], [[COPY.id], undefined]);
   });
 
+  test('al borrar la buena se van sus copias ocultas: si se importa otra vez, entra como nueva y con el audio que llega', async () => {
+    const other = { ...HIDDEN_COPY, id: 'S00000000000000d6', sha256: sha256(audio(66)), duplicate_of: 'S00000000000000d7' };
+    const t = setup({ songs: [KEPT, HIDDEN_COPY, other] });
+    const deleted = await edit(t, 'delete_song', { song_id: KEPT.id });
+    assert.deepEqual([deleted.status, deleted.data.event.copies], [200, [COPY.id]]);
+    assert.deepEqual(t.catalog().songs.map((song) => song.id), [other.id], 'las copias de otras no se tocan');
+    const fresh = audio(65);
+    const { status, data } = await t.publish({ title: 'Fall', artist: 'Eminem', duration_s: 262, ...await upload(t.privateBucket, fresh, { uploadId: 'de-nuevo' }) });
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.deepEqual([data.songs[0].id, data.songs[0].status, data.songs[0].title], [contentId(fresh), 'added', 'Fall']);
+  });
+
   test('solo se oculta como copia de otra canción que esté a la vista', async () => {
     const t = setup({ songs: [KEPT, COPY, { ...KEPT, id: 'S00000000000000d4', public: false }] });
     for (const [kept, expected] of [[COPY.id, 400], ['S00000000000000d4', 400], ['S00000000000000ff', 404]]) {

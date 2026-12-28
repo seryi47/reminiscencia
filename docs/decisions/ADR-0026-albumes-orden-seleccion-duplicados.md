@@ -47,6 +47,7 @@
   - Además, está en `ALLOWED_OPS` de `/api/editar`.
   - Comprobado que `parse_request` acepta el cuerpo que generan la web y la APK (`backend/tests/test_order_album.py`).
 - **Riesgo aceptado.** La web y la APK solo ven las canciones públicas. Si un álbum tuviera canciones privadas, la lista que envían no estaría completa y la petición se rechazaría. A 2026-11-05 no hay ninguna canción privada en un álbum. Si las hubiera, la solución sería publicarlas o sacarlas del álbum antes de ordenarlo.
+  - **Resuelto el 2026-12-28 ([ADR-0061](ADR-0061-una-cancion-oculta-no-sale-del-servidor.md)):** el Worker solo cuenta las que están a la vista. Desde el ADR-0052 guardaba además el orden en `track_index`, que nadie lee; ahora vuelve a ser `track`.
 
 ### 3. «Ordenar canciones», igual en la web y en la APK
 

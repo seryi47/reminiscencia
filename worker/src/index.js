@@ -53,6 +53,7 @@ import {
 import { readCoverIndex, saveCoverToBucket } from './portadas.js';
 import { bindingStorage } from './r2-storage.js';
 import { serializeCoverIndex } from '../../frontend/web/js/cover-index.js';
+import { keptSong } from './catalog.js';
 import { handleCatalogRoute, isCatalogRoute } from './catalog-api.js';
 import { handlePresign, handleComplete } from './upload-presign.js';
 import { handleReplaceAudio, isReplaceAudioRoute } from './replace-audio.js';
@@ -702,7 +703,7 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
       response = await handleCoverIndex(request, env);
       break;
     case '/api/recognize':
-      response = await handleRecognizeRequest(request, { env });
+      response = await handleRecognizeRequest(request, { env, keptSong: (id) => keptSong(env.PUBLIC_BUCKET, id) });
       break;
     case '/api/recognize-lyrics':
       response = await handleRecognizeLyricsRequest(request, { env });

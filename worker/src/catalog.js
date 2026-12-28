@@ -33,6 +33,13 @@ export const isPublic = (song) => song?.public !== false;
  *  sale en las copias de seguridad (`/api/catalogo/snapshot/…`). */
 export const visibleCatalog = (catalog) => ({ ...catalog, songs: catalog.songs.filter(isPublic) });
 
+/** La canción a la vista de la que [id] es copia oculta; null si no lo es (ADR-0061). */
+export async function keptSong(bucket, id) {
+  const songs = (await readCatalog(bucket))?.songs ?? [];
+  const copy = songs.find((song) => song.id === id && !isPublic(song));
+  return (copy?.duplicate_of && songs.find((song) => song.id === copy.duplicate_of && isPublic(song))) || null;
+}
+
 /** Escribe el catálogo (versión incluida ya en el objeto). Actualiza también VERSION.txt. */
 export async function writeCatalog(bucket, catalog) {
   const body = JSON.stringify(catalog);

@@ -34,7 +34,8 @@ const PER_HASH_LIMIT = 30;
 let injectedDb = null;
 export function setRecognizeDb(db) { injectedDb = db; }
 
-export async function handleRecognizeRequest(request, { env } = {}) {
+/** [keptSong] (opcional) recibe el id reconocido y devuelve, si es el de una copia oculta, la canción que está a la vista. */
+export async function handleRecognizeRequest(request, { env, keptSong } = {}) {
   if (request.method !== 'POST') {
     return jsonResponse(405, { ok: false, matched: false, error: 'Solo se admite POST.' });
   }
@@ -118,6 +119,9 @@ export async function handleRecognizeRequest(request, { env } = {}) {
       if (songRow) meta[result.songId] = { title: songRow.title, artist: songRow.artist };
     } catch (_) { /* si falla, devolvemos sin enriquecer */ }
     const enriched = enrichMatch(result, meta);
+    // La base de huellas va por detrás del catálogo: puede dar con una copia que ya se ocultó y que no se puede abrir (ADR-0061).
+    const kept = await keptSong?.(result.songId).catch(() => null);
+    if (kept) Object.assign(enriched, { songId: kept.id, title: kept.title, artist: kept.artist });
     return jsonResponse(200, { ok: true, ...enriched });
   } catch (error) {
     // No devolvemos 500: la UI (web y APK) trata los no-200 como fallo duro y no cae a la vía letras. Con 200 + reason

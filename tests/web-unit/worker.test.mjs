@@ -1454,10 +1454,8 @@ describe('catálogo en R2 (ADR-0052)', () => {
     assert.equal(data.event.kind, 'set_track_index');
     assert.equal(data.event.to, 0);
     const catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
-    const byId = Object.fromEntries(catalog.songs.map((s) => [s.id, s.track_index]));
-    assert.equal(byId['S0000000000000030'], 0);
-    assert.equal(byId['S0000000000000010'], 1);
-    assert.equal(byId['S0000000000000020'], 2);
+    const byId = Object.fromEntries(catalog.songs.map((s) => [s.id, s.track]));
+    assert.deepEqual(byId, { S0000000000000030: 1, S0000000000000010: 2, S0000000000000020: 3 });
   });
 
   test('set_track_index con song_id fuera de folders devuelve 400 con mensaje claro', async () => {
@@ -1482,10 +1480,8 @@ describe('catálogo en R2 (ADR-0052)', () => {
     assert.equal(data.version, 8);
     assert.equal(data.event.kind, 'reorder_folder');
     const catalog = JSON.parse(publicBucket.text('catalog/catalog.json'));
-    const byId = Object.fromEntries(catalog.songs.map((s) => [s.id, s.track_index]));
-    assert.equal(byId['S0000000000000030'], 0);
-    assert.equal(byId['S0000000000000010'], 1);
-    assert.equal(byId['S0000000000000020'], 2);
+    const byId = Object.fromEntries(catalog.songs.map((s) => [s.id, s.track]));
+    assert.deepEqual(byId, { S0000000000000030: 1, S0000000000000010: 2, S0000000000000020: 3 });
   });
 
   test('reorder_folder con un id sobrante devuelve 400', async () => {

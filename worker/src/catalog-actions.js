@@ -10,6 +10,7 @@
 // re-subida renombrada, o con sha256 nuevo porque viene recomprimida). Sin `opts.db` o sin `incoming.fingerprint`, el
 // flujo síncrono histórico es idéntico al de antes.
 
+import { isPublic } from './catalog.js';
 import { findSongByFingerprint } from './recognize-lookup.js';
 import { cleanIncomingSong } from '../../frontend/web/server/clean-incoming-song.js';
 import { isPossibleDuplicate } from '../../frontend/web/js/duplicates.js';
@@ -98,6 +99,14 @@ function findFolder(catalog, folderId) {
 
 const trimmed = (value) => (typeof value === 'string' ? value.trim() : '');
 
+/** Las canciones de un álbum como las ven la web y la APK: sin las ocultas (ADR-0061) y por número de pista (ADR-0026). */
+const albumSongs = (catalog, folderId) => catalog.songs
+  .filter((song) => song.folder_id === folderId && isPublic(song))
+  .sort((a, b) => (a.track ?? Number.MAX_SAFE_INTEGER) - (b.track ?? Number.MAX_SAFE_INTEGER));
+
+/** Guarda el orden de un álbum: `track`, desde 1, que es el campo que leen los clientes. */
+const numberTracks = (songs) => songs.forEach((song, index) => { song.track = index + 1; });
+
 const ACTIONS = {
   rename_song(catalog, params) {
     const title = trimmed(params?.new_title);
@@ -167,8 +176,11 @@ const ACTIONS = {
   },
   delete_song(catalog, params) {
     const song = findSong(catalog, params?.song_id);
-    catalog.songs = catalog.songs.filter((s) => s.id !== song.id);
-    return { kind: 'delete_song', song_id: song.id };
+    // Se van también sus copias ocultas, que solo servían para no repetirla: si se quedaran, al importarla otra vez volvería una
+    // de ellas, con su nombre y su audio de antes (ADR-0061).
+    const copies = catalog.songs.filter((s) => s.duplicate_of === song.id && !isPublic(s)).map((s) => s.id);
+    catalog.songs = catalog.songs.filter((s) => s.id !== song.id && !copies.includes(s.id));
+    return { kind: 'delete_song', song_id: song.id, ...(copies.length ? { copies } : {}) };
   },
   /** ADR-0046 ampliado 2026-12-25: guarda el true peak (dBFS) medido para la canción. El reproductor puede usarlo
    *  para limitar la ganancia aplicada y evitar clipping intersample (TP_post = TP + gain + comp ≤ 0). `null` lo borra.
@@ -273,17 +285,12 @@ const ACTIONS = {
     }
     const rawIndex = Number(params?.index);
     if (!Number.isInteger(rawIndex)) throw new ActionError(400, 'set_track_index: index debe ser un entero.');
-    const siblings = catalog.songs.filter((s) => s.folder_id === song.folder_id);
-    const siblingIds = siblings.map((s) => s.id);
-    const currentPos = siblingIds.indexOf(song.id);
-    const maxIndex = siblings.length - 1;
-    const targetIndex = Math.max(0, Math.min(rawIndex, maxIndex));
-    const ordered = siblingIds.filter((id) => id !== song.id);
-    ordered.splice(targetIndex, 0, song.id);
-    for (let pos = 0; pos < ordered.length; pos += 1) {
-      const target = catalog.songs.find((s) => s.id === ordered[pos]);
-      target.track_index = pos;
-    }
+    const siblings = albumSongs(catalog, song.folder_id);
+    const currentPos = siblings.indexOf(song);
+    const targetIndex = Math.max(0, Math.min(rawIndex, siblings.length - 1));
+    const ordered = siblings.filter((s) => s !== song);
+    ordered.splice(targetIndex, 0, song);
+    numberTracks(ordered);
     return {
       kind: 'set_track_index',
       song_id: song.id,
@@ -295,16 +302,13 @@ const ACTIONS = {
   reorder_folder(catalog, params) {
     const folder = findFolder(catalog, params?.folder_id);
     if (!Array.isArray(params?.order)) throw new ActionError(400, 'reorder_folder: order debe ser una lista de ids.');
-    const order = params.order;
-    const actual = catalog.songs.filter((s) => s.folder_id === folder.id).map((s) => s.id);
-    if (order.length !== actual.length || !sameSet(order, actual)) {
-      throw new ActionError(400, 'order no coincide con las canciones del álbum');
-    }
-    for (let pos = 0; pos < order.length; pos += 1) {
-      const target = catalog.songs.find((s) => s.id === order[pos]);
-      target.track_index = pos;
-    }
-    return { kind: 'reorder_folder', folder_id: folder.id, order: [...order] };
+    // Las ocultas no cuentan: los clientes no las ven, y si vienen es que la lista es de antes de ocultarlas.
+    const hidden = new Set(catalog.songs.filter((s) => !isPublic(s)).map((s) => s.id));
+    const order = params.order.filter((id) => !hidden.has(id));
+    const songs = new Map(albumSongs(catalog, folder.id).map((s) => [s.id, s]));
+    if (!sameSet(order, [...songs.keys()])) throw new ActionError(400, 'order no coincide con las canciones del álbum');
+    numberTracks(order.map((id) => songs.get(id)));
+    return { kind: 'reorder_folder', folder_id: folder.id, order };
   },
   set_song_fields(catalog, params) {
     const song = findSong(catalog, params?.song_id);

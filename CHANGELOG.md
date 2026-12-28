@@ -1,3 +1,9 @@
+## 2026-12-28: las canciones ocultas no estorban (ADR-0061)
+
+- **Ordenar un álbum vuelve a funcionar.** En «Buga» y «Mix» fallaba por tener dentro una copia oculta, y en los demás el orden se guardaba donde ni la web ni la APK lo leen.
+- **Al borrar una canción se van también sus copias ocultas.** Si la importas otra vez, entra como nueva, con el nombre y el audio que llegan.
+- **«Reconocer canción» ya no propone una copia oculta**, que no se podía abrir: propone la que está a la vista.
+
 ## 2026-12-28: sin repetidas ni canciones cortadas (ADR-0061)
 
 - **44 copias de más, ocultas.** Se han comparado las 711 canciones por el sonido, todas contra todas. De cada repetida se queda la que tiene el nombre limpio y su álbum, con el mejor audio de las dos; si había canción y videoclip, la canción. Quedan 667 a la vista.
