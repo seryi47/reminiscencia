@@ -12,6 +12,7 @@ import { clickTestid, TEST_TIMEOUT_MS, textOf, waitVisible } from "./helpers/ele
 import { goSection, openApp, openCollection, openUpload } from "./helpers/flujos.mjs";
 import { capture, launchBrowser, withPage } from "./helpers/navegador.mjs";
 import { startStaticServer } from "./helpers/servidor.mjs";
+import { OFFLINE_RETRIES } from "../../frontend/web/js/offline-downloads.js";
 
 const AUDIO_DELAY_MS = 600;
 const ALBUM_A = "#/album/F0000000000000001";
@@ -194,7 +195,10 @@ describe("Teléfono: descargar para escuchar sin conexión (ADR-0033)", () => {
       await page.waitForFunction(() => document.querySelector('[data-testid="collection-download"]')?.getAttribute("aria-pressed") === "true", { timeout: 30000 });
       assert.equal((await cachedSongs(page)).length, 8);
       for (const path of kept) assert.equal(descargas.get(path), 1, `${path}, guardada antes de cancelar, no se vuelve a bajar`);
-      for (let n = 9; n <= 16; n += 1) assert.ok((descargas.get(songPath(n)) ?? 0) <= 3, `${songPath(n)}: ${descargas.get(songPath(n))} veces`);
+      // Una petición al empezar, otra al volver a pulsar y otra tras recargar. Si la recarga corta la segunda antes de irse la página,
+      // esa página aún llega a reintentarla: con el equipo cargado salían 4 y la prueba fallaba sin que nada estuviera mal.
+      const most = 3 + OFFLINE_RETRIES;
+      for (let n = 9; n <= 16; n += 1) assert.ok((descargas.get(songPath(n)) ?? 0) <= most, `${songPath(n)}: ${descargas.get(songPath(n))} veces`);
     }),
   );
 });
