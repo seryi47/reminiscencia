@@ -191,12 +191,25 @@ const ACTIONS = {
   publish_song(catalog, params) {
     const song = findSong(catalog, params?.song_id);
     song.public = true;
+    delete song.duplicate_of;
     return { kind: 'publish_song', song_id: song.id };
   },
+  /** Oculta una canción; se deshace con `publish_song`. `duplicate_of` (opcional) apunta de qué canción a la vista es copia:
+   *  sin eso, volver a importar su vídeo la enseñaba otra vez al lado de la buena (ADR-0061). */
   unpublish_song(catalog, params) {
     const song = findSong(catalog, params?.song_id);
+    const event = { kind: 'unpublish_song', song_id: song.id };
+    if (params?.duplicate_of !== undefined) {
+      const kept = findSong(catalog, params.duplicate_of);
+      if (kept.id === song.id || kept.public === false) {
+        throw new ActionError(400, 'unpublish_song: la canción que se queda tiene que ser otra y estar a la vista.');
+      }
+      for (const copy of catalog.songs) if (copy.duplicate_of === song.id) copy.duplicate_of = kept.id;
+      song.duplicate_of = kept.id;
+      event.duplicate_of = kept.id;
+    }
     song.public = false;
-    return { kind: 'unpublish_song', song_id: song.id };
+    return event;
   },
   delete_folder(catalog, params) {
     const folder = findFolder(catalog, params?.folder_id);
@@ -476,8 +489,17 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
   const enriched = [];
   const placements = [];
   const place = (song, status) => placements.push({ id: song.id, title: song.title, artist: song.artist ?? null, status });
-  const republish = (song, incoming) => {
+  /** Vuelve a enseñar una canción oculta. Si su sitio ya lo ocupa otra a la vista (de la que es copia, o con su mismo
+   *  audio), no: es una repetida, y el 409 dice cuál es la buena (ADR-0061). */
+  const republish = (song, incoming, { sameContent = false } = {}) => {
+    const kept = next.songs.find((other) => other.public !== false
+      && (other.id === song.duplicate_of || (song.sha256 && other.sha256 === song.sha256)));
+    if (kept) {
+      throw new ActionError(409, `buzon: la canción ${song.title} ya estaba en la biblioteca como «${kept.title}» (id ${kept.id}).`,
+        { code: 'duplicate', existing: existingOf(kept), same_content: sameContent });
+    }
     song.public = true;
+    delete song.duplicate_of;
     if (opts?.adopted?.has(song.id)) {
       // Su audio ya no estaba y se queda con el que llega: los datos de la fila tienen que ser los de ese fichero.
       song.sha256 = incoming.sha256;
@@ -514,7 +536,7 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
       // de rechazar con 409. El usuario está intentando subirla claramente con intención de verla; no hay por qué
       // obligarle a saber la diferencia entre unpublish y delete real.
       if (existing.public === false) {
-        republish(existing, incoming);
+        republish(existing, incoming, { sameContent: true });
         continue;
       }
       const ageMs = Date.now() - Date.parse(existing.added_at); // NaN (y ninguna de las dos ventanas) sin added_at.

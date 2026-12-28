@@ -24,7 +24,11 @@ mirarlo, habrían desaparecido.
 - **Sin el campo `public`, la canción es pública.** Las antiguas no lo llevan. Es la misma regla con la que `commitCatalog`
   exige el audio.
 - **Siguen en el catálogo guardado y en las copias de seguridad** (`/api/catalogo/snapshot/…`). Una canción vuelve con
-  `publish_song`, o al subirla otra vez.
+  `publish_song`, o al subirla otra vez, salvo que sea copia de una que está a la vista.
+- **Una copia se oculta diciendo de cuál es copia.** `unpublish_song` admite `duplicate_of`: el id de la que se queda, que
+  tiene que ser otra y estar a la vista. Sin eso, importar otra vez la misma lista de YouTube enseñaba de nuevo todas las
+  repetidas: el servidor reconocía el fichero, veía que estaba oculto y lo volvía a publicar al lado del bueno. Ahora contesta
+  409 y dice cuál es la buena. Hace lo mismo, sin que nadie lo apunte, si otra canción a la vista tiene el mismo audio.
 - **Ocultar no es hacer privada.** Su audio sigue en el bucket público y responde a quien tenga la dirección.
 
 Los clientes ven el cambio con la siguiente versión del catálogo: con la que ya tienen, el servidor contesta 304.
@@ -43,6 +47,7 @@ Quedan 711 a la vista y 4 ocultas.
 
 - Al ocultar una canción, la web y la APK la quitan también de «Me gusta» y de las listas, y mostrarla otra vez no la devuelve a
   ellas. Pasar esas referencias a la copia que se queda (el `aliases` que apunta ADR-0056) sigue pendiente.
+- Una copia con `duplicate_of` no se recupera subiéndola otra vez: hace falta `publish_song`, que además olvida de cuál lo era.
 - Las copias estáticas de `frontend/web/data/` salen de `/api/catalogo/latest`, así que tampoco las llevan.
   `scripts/smoke_produccion.mjs` lo comprueba.
 
@@ -55,4 +60,5 @@ Quedan 711 a la vista y 4 ocultas.
 ## Cómo se comprueba
 
 `tests/web-unit/canciones-ocultas.test.mjs` y, sobre el motor real, `tests/worker-e2e/publicar.test.mjs`: ocultar, volver a
-mostrar, y subir otra vez una oculta.
+mostrar, y subir otra vez una oculta. Que una copia oculta no vuelva, en `tests/web-unit/publicar-con-audio.test.mjs`: por el
+mismo fichero, por el nombre y por la huella.
