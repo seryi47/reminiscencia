@@ -3,6 +3,8 @@
 Fecha: 2026-11-18
 Estado: Aceptado.
 
+> **Corrección (2026-12-28, [ADR-0061](ADR-0061-una-cancion-oculta-no-sale-del-servidor.md)).** La biblioteca ya no está entera a 48 kbps. Lo importado de YouTube desde el 24 de diciembre y las canciones que se han unificado o vuelto a bajar van a unos 96 kbps, que se acercan bastante más al original, y ocupan casi el doble. No volver a lanzar `migrar-audio-48k.yml`: las recomprimiría.
+
 ## Contexto
 
 El catálogo público se sirve en Ogg Opus. Hasta hoy conviven dos perfiles:

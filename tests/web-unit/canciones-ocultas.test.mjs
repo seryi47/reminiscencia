@@ -70,6 +70,16 @@ describe('una canción oculta no le llega a nadie (ADR-0061)', () => {
     assert.deepEqual(info.known_video_ids, ['videoVisib1']);
   });
 
+  test('la auditoría avisa de dos fichas a la vista con el mismo audio, no de una copia ya oculta', async () => {
+    const same = (song) => ({ ...song, sha256: 'a'.repeat(64) });
+    const repeated = async (songs) => {
+      const report = await (await setup(songs).get('/api/catalogo/auditoria', { 'X-Auth': AUTH })).json();
+      return report.songs.filter((song) => song.tags.includes('DUPLICADO_SHA256')).map((song) => song.id);
+    };
+    assert.deepEqual(await repeated([same(VISIBLE), same(HIDDEN)]), []);
+    assert.deepEqual(await repeated([same(VISIBLE), same(HIDDEN), same(OLD)]), [VISIBLE.id, OLD.id]);
+  });
+
   test('sin cambios sigue contestando 304', async () => {
     const response = await setup().get('/api/catalogo/latest', { 'If-None-Match': 'W/"v7"' });
     assert.equal(response.status, 304);

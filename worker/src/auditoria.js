@@ -8,7 +8,7 @@
 // un TSV en el Desktop del maintainer.
 
 import { isAuthorized } from './auth.js';
-import { readCatalog } from './catalog.js';
+import { isPublic, readCatalog } from './catalog.js';
 
 const PAGE_LIMIT = 1000;
 const MIN_BYTES_PER_SECOND = 3500;  // mismo floor que el APK (library_store.dart:456)
@@ -69,11 +69,11 @@ export async function handleAuditoria(request, env) {
   const songs = Array.isArray(catalog.songs) ? catalog.songs : [];
   const files = await listAudioFiles(bucket);
 
-  // Mapa sha256 → [ids]: detectar duplicados.
+  // Mapa sha256 → [ids]: detectar duplicados. Una copia ya oculta tiene el audio de la buena y no cuenta (ADR-0061).
   const bySha = new Map();
   for (const s of songs) {
     const sha = typeof s.sha256 === 'string' && s.sha256.length > 0 ? s.sha256 : null;
-    if (!sha) continue;
+    if (!sha || !isPublic(s)) continue;
     if (!bySha.has(sha)) bySha.set(sha, []);
     bySha.get(sha).push(s.id);
   }
@@ -85,7 +85,7 @@ export async function handleAuditoria(request, env) {
     const file = files.get(s.id);
     const duration = Number(s.duration_s ?? 0);
     const sha = typeof s.sha256 === 'string' && s.sha256.length > 0 ? s.sha256 : null;
-    const duplicates = sha ? bySha.get(sha) ?? [] : [];
+    const duplicates = sha && isPublic(s) ? bySha.get(sha) ?? [] : [];
     const duplicateIds = duplicates.filter((id) => id !== s.id);
     const floor = duration >= 1 ? Math.round(duration * MIN_BYTES_PER_SECOND) : 0;
     const tags = [];

@@ -1,6 +1,10 @@
-## 2026-12-28: las repetidas no vuelven (ADR-0061)
+## 2026-12-28: sin repetidas ni canciones cortadas (ADR-0061)
 
-- **Servidor: una repetida que se oculta ya no vuelve al importar otra vez la misma lista.** El servidor reconocía el fichero, veía que estaba oculto y lo enseñaba de nuevo al lado del bueno. Ahora, al ocultarla se apunta de cuál es copia (`duplicate_of` en `unpublish_song`) y contesta que ya la tienes. También lo hace, sin apuntarlo, si otra canción a la vista tiene el mismo audio.
+- **44 copias de más, ocultas.** Se han comparado las 711 canciones por el sonido, todas contra todas. De cada repetida se queda la que tiene el nombre limpio y su álbum, con el mejor audio de las dos; si había canción y videoclip, la canción. Quedan 667 a la vista.
+- **18 canciones que acababan en seco, enteras otra vez:** «Yo Te Esperaré», «Columbia», «Lone Digger», «PAVOS REALES», «Wave»… Se han bajado de la grabación oficial y se ha comprobado por el sonido que son la misma. «Satisfied» (Hamilton, en directo) sigue cortada porque no aparece entera.
+- **Mejor sonido en otras 27.** Llevan el audio de la copia repetida, a unos 96 kbps en vez de 48.
+- **«Underground» de Lindsey Stirling sonaba con otra canción.** Ya lleva la suya.
+- **Una repetida que se oculta ya no vuelve al importar otra vez la misma lista.** El servidor reconocía el fichero, veía que estaba oculto y lo enseñaba de nuevo al lado del bueno. Ahora, al ocultarla se apunta de cuál es copia (`duplicate_of` en `unpublish_song`) y contesta que ya la tienes. También lo hace, sin apuntarlo, si otra canción a la vista tiene el mismo audio.
 
 ## 2026-12-28: APK 1.4.85, el reproductor no se queda parado ni miente (ADR-0060)
 

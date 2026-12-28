@@ -41,7 +41,29 @@ Los clientes ven el cambio con la siguiente versión del catálogo: con la que y
 | «Back To Black», «Cada Vez» y «Entre Poetas y Presos» | Pública otra vez la copia antigua, que tiene el título limpio y está en su álbum. Se oculta la importada el 24 de diciembre, con el mismo audio. El 25 se había elegido al revés |
 | «Chills» (June) | Sigue oculta: es la misma grabación que «Chills» de Down With Webster |
 
-Quedan 711 a la vista y 4 ocultas.
+Quedaron 711 a la vista y 4 ocultas.
+
+### Las repetidas y las cortadas que quedaban
+
+Ese mismo día se compararon las 711 por el sonido, todas contra todas. Salieron 44 copias de más y 19 canciones que acababan en
+seco. Con el visto bueno del propietario:
+
+| Caso | Qué se hizo |
+| --- | --- |
+| Repetidas | Se queda la ficha con el nombre limpio y su álbum, con el mejor audio de las dos. La otra se oculta con `duplicate_of` |
+| Canción y videoclip (6) | Se queda la canción y se oculta el videoclip |
+| Cortadas (19) | 17 se han vuelto a bajar enteras de la grabación oficial y una, «PAVOS REALES», lleva el audio de su copia, que sí lo estaba. «Satisfied» (Hamilton, en directo) sigue cortada: no se ha encontrado entera |
+| «Underground» (Lindsey Stirling) | Sonaba otra canción, «Underground» de SIAMÉS, por una importación equivocada. Ahora lleva la suya |
+
+Quedan 667 a la vista y 48 ocultas. Reglas que salieron de ahí:
+
+- **Que suene mejor se mide, no se supone por los kbps.** Se compararon las dos copias con el audio original. La importada el 24
+  de diciembre (87–115 kbps) ganaba en todas, pero en «Poblado» y «L-Gante» la de 70 kbps no mejoraba a la de 49, y esas no
+  se tocaron.
+- **Una canción solo se sustituye si es la misma grabación.** Se comprueba tramo a tramo por la huella, además del título, el
+  artista, el canal oficial y la duración del disco. Así se vio que «Satisfied» y «Underground» no lo eran.
+- **Antes de pisar un audio se guarda el anterior.** `replace_audio` escribe encima, y ocultar se deshace pero eso no.
+- **El volumen va con el audio:** al cambiarlo hay que medir otra vez `gain_db` y `true_peak_db`.
 
 ## Consecuencias
 
