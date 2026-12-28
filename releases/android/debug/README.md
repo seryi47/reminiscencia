@@ -1,6 +1,6 @@
 # APK de depuración
 
-Aquí van los APK de depuración de la app Android (`es.orbitalabs.reminiscencia`) que se compilan para probar. No son para distribuir.
+Aquí van los APK de depuración de la app Android que se compilan para probar. No son para distribuir. Llevan otro identificador (`es.orbitalabs.reminiscencia.pruebas`, ADR-0060): se instalan al lado de la app de verdad, sin tocarla.
 
 ## Qué contiene
 
@@ -8,7 +8,7 @@ Aquí van los APK de depuración de la app Android (`es.orbitalabs.reminiscencia
 
 ## Versionado
 
-Los APK no se versionan en Git: superan el límite práctico del repositorio y `.gitignore` los excluye (`releases/**/*.apk`). Se publican como adjuntos de la release de GitHub `android-vX.Y.Z` y como artefacto `apk-depuracion` del workflow [android](../../../.github/workflows/android.yml). Esta carpeta solo guarda este README y `.gitkeep`.
+Los APK no se versionan en Git: superan el límite práctico del repositorio y `.gitignore` los excluye (`releases/**/*.apk`). Cada push a `main` que toca la app deja el suyo como artefacto `apk-depuracion` del workflow [android](../../../.github/workflows/android.yml). No van en la release. Esta carpeta solo guarda este README y `.gitkeep`.
 
 ## Comprobar un APK
 

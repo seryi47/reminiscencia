@@ -1,5 +1,6 @@
 // Helper para subida directa a R2 con URL firmada (ADR-0052 ampliación 2026-11-26). El audio no pasa por el Worker:
-// el cliente firma la URL en `/api/upload/presign`, sube el Blob con PUT, y confirma en `/api/upload/complete`.
+// el cliente firma la URL en `/api/upload/presign`, sube el Blob con PUT y, solo si va en varias partes, lo cierra en
+// `/api/upload/complete`.
 //
 // Uso típico desde el flujo de subida (sustituye a sendOpus del módulo subida-publica):
 //
@@ -33,14 +34,24 @@ export async function sha256Hex(bytes) {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Pide la URL firmada al Worker. authFetch debe añadir X-Auth (y X-Actor si aplica). */
-async function requestPresign({ fileName, sizeBytes, authFetch }) {
+/**
+ * Pide la URL firmada al Worker. authFetch debe añadir X-Auth (y X-Actor si aplica). El título, el artista y el álbum se guardan
+ * con la subida: si la página se cierra antes de publicar, el servidor la publica con ellos (ADR-0059).
+ */
+async function requestPresign({ fileName, sizeBytes, title, artist, album, authFetch }) {
   let response;
   try {
     response = await authFetch(PRESIGN_PATH, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: fileName, sizeBytes, contentType: 'audio/ogg' }),
+      body: JSON.stringify({
+        filename: fileName,
+        sizeBytes,
+        contentType: 'audio/ogg',
+        ...(title ? { title } : {}),
+        ...(artist ? { artist } : {}),
+        ...(album ? { album: { id: album.id, name: album.name } } : {}),
+      }),
     });
   } catch (error) {
     throw new PresignedUploadError(`No se ha podido contactar con /api/upload/presign (${error?.message || 'red'}).`, { phase: 'presign-network' });
@@ -92,13 +103,9 @@ async function putToR2({ bytes, presign, onProgress, fetchImpl = globalThis.fetc
   return { parts };
 }
 
-/** Confirma el multipart (si corresponde) ante el Worker. */
-async function requestComplete({ presign, parts, authFetch }) {
-  const body = { r2Key: presign.r2Key };
-  if (presign.mode === 'multipart') {
-    body.s3UploadId = presign.s3UploadId;
-    body.parts = parts;
-  }
+/** Cierra una subida en varias partes. */
+async function completeMultipart({ presign, parts, authFetch }) {
+  const body = { r2Key: presign.r2Key, s3UploadId: presign.s3UploadId, parts };
   let response;
   try {
     response = await authFetch(COMPLETE_PATH, {
@@ -123,6 +130,9 @@ async function requestComplete({ presign, parts, authFetch }) {
  */
 export async function sendOpusPresigned(bytes, {
   fileName,
+  title,
+  artist,
+  album,
   authFetch,
   onProgress = () => {},
   fetchImpl = globalThis.fetch,
@@ -130,9 +140,10 @@ export async function sendOpusPresigned(bytes, {
   if (!authFetch) throw new PresignedUploadError('Falta authFetch (con X-Auth).', { phase: 'config' });
   const sizeBytes = bytes.length;
   const sha256 = await sha256Hex(bytes);
-  const presign = await requestPresign({ fileName, sizeBytes, authFetch });
+  const presign = await requestPresign({ fileName, sizeBytes, title, artist, album, authFetch });
   const { parts } = await putToR2({ bytes, presign, onProgress, fetchImpl });
-  await requestComplete({ presign, parts, authFetch });
+  // Con un solo PUT no hay nada que cerrar: el audio ya está. Pedirlo igual hacía que un corte justo ahí lo mandara dos veces.
+  if (presign.mode === 'multipart') await completeMultipart({ presign, parts, authFetch });
   return {
     r2Key: presign.r2Key,
     sha256,

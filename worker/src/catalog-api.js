@@ -20,7 +20,7 @@ import { acquireLock, releaseLock } from './catalog-lock.js';
 import { appendEvent, readLatest } from './history.js';
 import { findSongByFingerprint } from './recognize-lookup.js';
 import { ensureDailySnapshot, ensureVersionSnapshot, readVersionSnapshot, VERSION_SNAPSHOT_PREFIX } from './snapshots.js';
-import { audioKey, isSha256, listUploads, markRejected, removeUpload, stageAudio } from './upload-audio.js';
+import { audioKey, copiesOf, isSha256, listUploads, markRejected, removeUpload, stageAudio } from './upload-audio.js';
 
 const jsonResponse = (status, payload, extraHeaders = {}) => new Response(JSON.stringify(payload), {
   status,
@@ -250,7 +250,7 @@ async function stagePlan(env, plan, songs) {
 /**
  * Qué se hace con el fichero de una canción rechazada por repetida. Si el contenido es el mismo, ya está en la biblioteca:
  * se comprueba que la publicada tiene su audio (si no, se le pone este) y se borra del privado. Si es otra grabación de la
- * misma canción, se deja y se marca, para que el reconciliador no la publique con el nombre del fichero.
+ * misma canción, se deja y se marca, para que el reconciliador no la publique por su cuenta. Se hace con todas sus copias.
  */
 async function settleDuplicate(env, song, { existing, same_content: sameContent }) {
   if (!env.PRIVATE_BUCKET || !isSha256(song?.sha256)) return;
@@ -258,14 +258,15 @@ async function settleDuplicate(env, song, { existing, same_content: sameContent 
   const upload = all.get(/^entrada\/([^/]+)\//.exec(song.r2_key ?? '')?.[1]) ?? all.get(song.upload_id)
     ?? [...all.values()].find((one) => one.size > 0 && one.size === song.size_bytes);
   if (!upload) return;
+  const copies = copiesOf(upload, all);
   if (!sameContent) {
-    await markRejected(env.PRIVATE_BUCKET, upload, existing);
+    await Promise.all(copies.map((copy) => markRejected(env.PRIVATE_BUCKET, copy, existing)));
     return;
   }
   // El audio que ya tenga la canción no se pisa: puede ser una versión recomprimida o recortada de este mismo fichero.
   const audible = await env.PUBLIC_BUCKET.head(audioKey(existing.id))
     ?? await stageAudio(env, { songId: existing.id, sha256: song.sha256, sizeBytes: song.size_bytes, uploadId: upload.uploadId }, async () => all);
-  if (audible) await removeUpload(env.PRIVATE_BUCKET, upload);
+  if (audible) await Promise.all(copies.map((copy) => removeUpload(env.PRIVATE_BUCKET, copy)));
 }
 
 /** POST /api/catalogo/rollback */

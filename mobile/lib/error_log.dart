@@ -51,6 +51,13 @@ class ErrorLog {
   }
 }
 
+/// ¿Es el aviso que deja el servidor local de just_audio cuando se corta la descarga de una canción? El reproductor ya lo
+/// resuelve por su cuenta (vuelve a pedir lo que falta); aquí llega suelto, con cualquiera de estos dos textos.
+bool isCutStream(Object error) =>
+    error is HttpException &&
+    (error.message.startsWith('Content size below specified contentLength') ||
+        error.message.startsWith('No content even though contentLength'));
+
 /// Instala los manejadores de errores no capturados: los de Flutter (construcción y pintado) y los de la
 /// plataforma (Futures y callbacks sin `catch`). Se escriben en la consola y en [log]; la app sigue como siempre.
 void installErrorHandlers(ErrorLog log) {
@@ -60,6 +67,12 @@ void installErrorHandlers(ErrorLog log) {
     unawaited(log.record('flutter', details.exception, details.stack));
   };
   PlatformDispatcher.instance.onError = (error, stack) {
+    if (isCutStream(error)) {
+      // En una línea y sin traza: con mala cobertura hay uno por corte, y taparían los errores de verdad.
+      debugPrint('descarga cortada: $error');
+      unawaited(log.record('descarga cortada', error));
+      return true;
+    }
     debugPrint('error no capturado: $error\n$stack');
     unawaited(log.record('plataforma', error, stack));
     return true;

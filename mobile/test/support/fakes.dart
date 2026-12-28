@@ -104,11 +104,18 @@ class FakeLibrarySource implements LibrarySource {
     return 0;
   }
 
-  @override
-  Future<Set<String>> cachedAudioIds() async => {};
+  /// Audio guardado como si se hubiera descargado (id → contenido).
+  final Map<String, List<int>> kept = {};
 
   @override
-  Future<void> deleteCachedAudio(String id) async {}
+  Future<Set<String>> cachedAudioIds() async => kept.keys.toSet();
+
+  @override
+  Future<void> deleteCachedAudio(String id) async => kept.remove(id);
+
+  @override
+  Future<void> keepAudio(String id, File audio) async =>
+      kept[id] ??= await audio.readAsBytes();
 
   @override
   Future<Map<String, String>> failedDownloadIds() async => <String, String>{};

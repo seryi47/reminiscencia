@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reminiscencia/collections.dart';
 import 'package:reminiscencia/ui/song_row.dart';
+import 'package:reminiscencia/upload_tracker.dart';
 
 import 'support/fakes.dart';
 
@@ -68,6 +69,44 @@ void main() {
     expect(t.services.collections.isFavorite('s1'), isTrue);
     expect(find.byTooltip('Quitar de Me gusta'), findsOneWidget);
   });
+
+  testWidgets(
+    'el corazón de una subida que suena espera a que se publique y marca la canción pública, no la copia',
+    (tester) async {
+      setWindow(tester, const Size(400, 800));
+      final t = buildTestServices(songs: [fakeSong('s1')]);
+      await pumpApp(tester, t.services);
+      final library = t.services.library;
+      final entry = UploadEntry(
+        key: 'P0123456789abcdef',
+        name: 'Vals.mp3',
+        title: 'Vals',
+        stage: UploadStage.publishing,
+        opusPath: '/copia/vals.opus',
+        durationS: 9,
+      );
+      library.uploads.debugShow([entry]);
+      t.playback.cue(library.songs, 1);
+      await settle(tester);
+      expect(t.playback.nowPlaying.value.songId, entry.key);
+      await tester.tap(find.byTooltip('Podrás marcarla cuando se publique'));
+      await settle(tester);
+      expect(t.repository.writes, 0);
+
+      // Se publica mientras sigue sonando la copia.
+      t.source.songs = [fakeSong('s1'), fakeSong('S9')];
+      entry
+        ..stage = UploadStage.published
+        ..publishedId = 'S9';
+      await library.load();
+      await settle(tester);
+      expect(t.playback.nowPlaying.value.songId, entry.key);
+      await tester.tap(find.byTooltip('Añadir a Me gusta'));
+      await settle(tester);
+      expect(t.services.collections.data.favorites, ['S9']);
+      expect(find.byTooltip('Quitar de Me gusta'), findsOneWidget);
+    },
+  );
 
   testWidgets('añadir una canción a una lista desde el menú de la fila', (
     tester,

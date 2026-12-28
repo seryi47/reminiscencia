@@ -2,7 +2,8 @@
 // `audio/<id>.opus` del público ANTES de que la canción aparezca en el catálogo.
 //
 // Una subida vive en `entrada/<uploadId>/` de una de estas formas:
-//   <nombre>.opus                    PUT directo con URL firmada (ADR-0052): aparece entera o no aparece.
+//   <nombre>.opus                    PUT directo con URL firmada (ADR-0052): aparece entera o no aparece. Puede llevar
+//                                    `manifiesto.json` con el título, el artista y el álbum (upload-presign.js).
 //   <n>.part + manifiesto.json       por trozos (/api/subir): completa solo con el manifiesto y todos sus trozos.
 //   combined.opus                    trozos ya unidos por el rescate manual de antes de ADR-0059.
 // Además puede llevar `duplicada.json`: el servidor la rechazó por repetida (409) y ya no hay nada que hacer con ella.
@@ -35,8 +36,8 @@ const isChecksumError = (error) => /checksum you specified did not match|\(10037
 
 /**
  * Subidas del bucket privado, por id: todas, o solo la de `uploadId`. Cada una:
- * { uploadId, keys, pieces: [{ key, size }] en orden, size, filename, byParts, manifestKey, rejected, oldest (ms o null) }.
- * No lee ningún fichero.
+ * { uploadId, keys, pieces: [{ key, size, etag }] en orden, size, filename, byParts, manifestKey, rejected, oldest }.
+ * `oldest`: cuándo empezó a llegar su audio o, si no tiene, cuándo se escribió lo demás (ms, o null). No lee ningún fichero.
  */
 export async function listUploads(bucket, uploadId = null) {
   const uploads = new Map();
@@ -50,32 +51,34 @@ export async function listUploads(bucket, uploadId = null) {
       if (!id) continue;
       if (!uploads.has(id)) {
         uploads.set(id, {
-          uploadId: id, keys: [], pieces: [], size: 0, filename: null, byParts: false, manifestKey: null, rejected: false, oldest: null, found: { file: null, combined: null, parts: [] },
+          uploadId: id, keys: [], pieces: [], size: 0, filename: null, byParts: false, manifestKey: null, rejected: false, oldest: null, found: { file: null, combined: null, parts: [], arrived: [], noted: [] },
         });
       }
       const upload = uploads.get(id);
       upload.keys.push(object.key);
       const at = object.uploaded ? new Date(object.uploaded).getTime() : NaN;
-      if (Number.isFinite(at) && (upload.oldest === null || at < upload.oldest)) upload.oldest = at;
+      if (Number.isFinite(at)) upload.found[name === MANIFEST_NAME || name === REJECTED_NAME ? 'noted' : 'arrived'].push(at);
       const part = PART_NAME.exec(name);
       if (name === MANIFEST_NAME) upload.manifestKey = object.key;
       else if (name === REJECTED_NAME) upload.rejected = true;
-      else if (name === COMBINED_NAME) upload.found.combined = { key: object.key, size: object.size };
-      else if (part) upload.found.parts.push({ key: object.key, size: object.size, index: Number(part[1]) });
-      else upload.found.file = { key: object.key, size: object.size, name };
+      else if (name === COMBINED_NAME) upload.found.combined = { key: object.key, size: object.size, etag: object.etag };
+      else if (part) upload.found.parts.push({ key: object.key, size: object.size, etag: object.etag, index: Number(part[1]) });
+      else upload.found.file = { key: object.key, size: object.size, etag: object.etag, name };
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
   for (const upload of uploads.values()) {
-    const { file, combined, parts } = upload.found;
+    const { file, combined, parts, arrived, noted } = upload.found;
     delete upload.found;
+    const times = arrived.length > 0 ? arrived : noted;
+    if (times.length > 0) upload.oldest = Math.min(...times);
     parts.sort((a, b) => a.index - b.index);
     upload.filename = file?.name ?? null;
     if (combined) upload.pieces = [combined];
-    else if (file) upload.pieces = [{ key: file.key, size: file.size }];
+    else if (file) upload.pieces = [{ key: file.key, size: file.size, etag: file.etag }];
     // Si falta un trozo por el medio no hay audio que valga: se queda sin piezas.
     else if (parts.length > 0 && parts.every((piece, index) => piece.index === index)) {
-      upload.pieces = parts.map(({ key, size }) => ({ key, size }));
+      upload.pieces = parts.map(({ key, size, etag }) => ({ key, size, etag }));
       upload.byParts = true;
     }
     upload.size = upload.pieces.reduce((total, piece) => total + piece.size, 0);
@@ -171,6 +174,17 @@ export async function stageAudio(env, { songId, sha256, sizeBytes, r2Key, upload
     if (found) return found;
   }
   return null;
+}
+
+/**
+ * `upload` y las demás subidas que son el mismo fichero: si el envío directo pareció fallar, el cliente lo repite por trozos
+ * y queda dos veces. Sin leerlas: el etag de un objeto de R2 subido de una vez es el MD5 de su contenido.
+ */
+export function copiesOf(upload, uploads) {
+  const [piece] = upload.pieces;
+  const comparable = upload.pieces.length === 1 && piece.etag;
+  return [...uploads.values()].filter((other) => other === upload
+    || (comparable && other.pieces.length === 1 && other.size === upload.size && other.pieces[0].etag === piece.etag));
 }
 
 /** Borra del privado una subida ya resuelta (su audio está en el público). */

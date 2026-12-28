@@ -25,9 +25,7 @@ Song song(String id, {double durationS = 60}) => Song(
 );
 
 /// Alias para tests que precargan un .opus con contenido sintético (3-10 bytes) y verifican flujo
-/// de concurrencia/cancelación, no la validación por tamaño. Duración 0 → isCached() usa modo
-/// «solo existencia» (library_store:460), que es lo que estos tests asumían antes del fix de
-/// 2026-12-22 (que exige tamaño >= 3500 B/s × duración).
+/// de concurrencia/cancelación, no si el audio está entero. Con duración 0, isCached() solo mira que exista.
 Song songNoFloor(String id) => song(id, durationS: 0);
 
 void main() {
@@ -335,5 +333,38 @@ void main() {
         );
       },
     );
+
+    test('una que ocupa poco y está entera cuenta como guardada: ni se borra ni se vuelve a bajar', () async {
+      final tone = File('../tests/fixtures/tono-prueba.opus').readAsBytesSync();
+      final saved = File('${tmp.path}/biblioteca/audio/G1.opus')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(tone);
+      var requests = 0;
+      final s = store((request, _) async {
+        requests += 1;
+        return http.StreamedResponse(const Stream.empty(), 503);
+      });
+      expect(await s.downloadAll([song('G1', durationS: 600)], (_, _) {}), 0);
+      expect(requests, 0);
+      expect(saved.readAsBytesSync(), tone);
+
+      // Cortada, sí se vuelve a bajar.
+      saved.writeAsBytesSync(tone.sublist(0, 9000));
+      final again = store((request, _) async => http.StreamedResponse(Stream.value(tone), 200));
+      expect(await again.downloadAll([song('G1', durationS: 600)], (_, _) {}), 1);
+      expect(saved.readAsBytesSync(), tone);
+    });
+
+    test('sin saber cuánto mide la respuesta, una entera que ocupa poco se guarda y una cortada no', () async {
+      final tone = File('../tests/fixtures/tono-prueba.opus').readAsBytesSync();
+      final whole = store((request, _) async => http.StreamedResponse(Stream.value(tone), 200));
+      expect(await whole.downloadAll([song('G1', durationS: 600)], (_, _) {}), 1);
+      final cut = store((request, _) async => http.StreamedResponse(Stream.value(tone.sublist(0, 9000)), 200));
+      await expectLater(
+        cut.downloadAll([song('G2', durationS: 600)], (_, _) {}),
+        throwsA(isA<HttpException>()),
+      );
+      expect(File('${tmp.path}/biblioteca/audio/G2.opus').existsSync(), isFalse);
+    });
   });
 }

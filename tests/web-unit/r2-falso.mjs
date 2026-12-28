@@ -1,5 +1,6 @@
 // Bucket de R2 simulado en memoria con la forma del binding de un Worker (get, head, put, list; ADR-0029 y ADR-0031):
-// ETag por versión, condiciones de put y de get (onlyIf con { etagMatches, etagDoesNotMatch } o con cabeceras If-Match /
+// ETag del contenido (su MD5, como el de R2 en lo que se sube de una vez), condiciones de put y de get (onlyIf con
+// { etagMatches, etagDoesNotMatch } o con cabeceras If-Match /
 // If-None-Match, también «*», listas y W/), put que devuelve null si la condición no se cumple, get que devuelve el
 // objeto SIN cuerpo (sin body) si no se cumple, como el binding real, get con range ({ offset, length }, { offset },
 // { suffix }; un tramo fuera del objeto lanza, como R2), put con un flujo o con la opción sha256 (si la suma no coincide
@@ -7,6 +8,8 @@
 // gancho beforePut para simular otra petición que escribe entre la lectura y la escritura. No es una suite: lo importan
 // las pruebas.
 import { createHash } from 'node:crypto';
+
+const etagOf = (bytes) => createHash('md5').update(bytes).digest('hex');
 
 const toBytes = (value) => {
   if (typeof value === 'string') return new TextEncoder().encode(value);
@@ -100,7 +103,6 @@ function conditionHolds(onlyIf, current) {
 export function fakeR2({ pageSize = 1000, failOn = null } = {}) {
   const objects = new Map();
   const calls = [];
-  let version = 0;
   const hooks = { beforePut: null };
   const fail = (operation, key) => {
     if (failOn && failOn(operation, key)) throw new Error(`fallo simulado de R2 (${operation})`);
@@ -111,8 +113,8 @@ export function fakeR2({ pageSize = 1000, failOn = null } = {}) {
     hooks,
     /** Escribe directamente (sin condición ni registro de llamada): para preparar el estado. */
     seed(key, value, httpMetadata = {}) {
-      version += 1;
-      objects.set(key, { bytes: toBytes(value), etag: `v${version}`, httpMetadata });
+      const bytes = toBytes(value);
+      objects.set(key, { bytes, etag: etagOf(bytes), httpMetadata });
     },
     text(key) {
       const entry = objects.get(key);
@@ -144,11 +146,10 @@ export function fakeR2({ pageSize = 1000, failOn = null } = {}) {
       const sha256 = verifiedSha256(bytes, options.sha256);
       const current = objects.get(key) ?? null;
       if (!conditionHolds(options.onlyIf, current)) return null;
-      version += 1;
       const entry = {
         bytes,
         sha256,
-        etag: `v${version}`,
+        etag: etagOf(bytes),
         httpMetadata: { ...(options.httpMetadata ?? {}) },
         uploaded: options.uploaded ? new Date(options.uploaded).toISOString() : new Date().toISOString(),
       };

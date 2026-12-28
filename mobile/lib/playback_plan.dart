@@ -7,16 +7,26 @@ bool playableOffline({required Song song, required bool cached}) =>
     song.local || cached;
 
 /// Índice de la siguiente canción que puede sonar después de [from], o null si no queda ninguna.
-/// [playable] dice por posición si la canción puede sonar sin red (local o ya guardada).
-int? nextAvailableIndex(List<bool> playable, int from, {bool wrap = false}) {
-  for (var index = from + 1; index < playable.length; index += 1) {
-    if (playable[index]) return index;
+/// [playable] dice por posición si la canción puede sonar. [order] es el orden en que suena la cola cuando no es el de la
+/// lista (aleatorio): «siguiente» es la que tocaría después, no la de debajo.
+int? nextAvailableIndex(
+  List<bool> playable,
+  int from, {
+  bool wrap = false,
+  List<int>? order,
+}) {
+  final natural = order == null || !order.contains(from);
+  final start = natural ? from : order.indexOf(from);
+  int at(int step) => natural ? step : order[step];
+  final length = natural ? playable.length : order.length;
+  for (var step = start + 1; step < length; step += 1) {
+    if (playable[at(step)]) return at(step);
   }
   // Con repetir-todo (wrap) también se mira desde el principio hasta [from], para no reportar «no quedan canciones»
   // cuando hay descargadas ANTES de la que falló.
   if (wrap) {
-    for (var index = 0; index < from; index += 1) {
-      if (playable[index]) return index;
+    for (var step = 0; step < start; step += 1) {
+      if (playable[at(step)]) return at(step);
     }
   }
   return null;

@@ -10,10 +10,13 @@
 // El endpoint S3 de R2 es `https://<account_id>.r2.cloudflarestorage.com`; la región firmada es `auto`.
 // La firma es SigV4 estilo S3, con `X-Amz-Expires` para presign y `UNSIGNED-PAYLOAD`.
 
+import { MANIFEST_NAME, UPLOADS_PREFIX } from './upload-audio.js';
+
 const PRESIGN_TTL_SECONDS = 15 * 60; // 15 minutos
 const MULTIPART_CHUNK_BYTES = 50 * 1024 * 1024; // 50 MB
 const SIMPLE_MAX_BYTES = 100 * 1024 * 1024; // 100 MB: por encima pedimos multipart
 const MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB tope absoluto
+const MAX_TEXT_CHARS = 200; // título, artista y nombre del álbum, como en /api/subir (upload-core.js)
 
 function jsonResponse(status, body, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
@@ -44,6 +47,39 @@ function sanitizeFilename(name) {
   // Solo lo que es seguro en una key de R2 y en una URL. Trimmed; sin barras.
   const cleaned = name.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 128);
   return cleaned || 'audio.opus';
+}
+
+/** Texto en una línea, acotado, o null si no hay nada. */
+function plainText(value) {
+  if (typeof value !== 'string') return null;
+  // eslint-disable-next-line no-control-regex
+  const text = value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').trim();
+  return [...text].slice(0, MAX_TEXT_CHARS).join('').trim() || null;
+}
+
+/**
+ * Guarda con la subida lo que el cliente sabe de la canción (`title`, `artist` y `album: { id, name }`, opcionales), con el
+ * mismo formato que /api/subir. Si el cliente no llega a publicarla, el reconciliador la publica con esos datos; sin ellos solo
+ * tiene el nombre del objeto, que va sin tildes ni signos («KAROL-G-BbY-WOW»). Si no se puede guardar, la subida sigue igual.
+ */
+async function saveManifest(env, uploadId, { title, artist, album }) {
+  const nombre = plainText(title);
+  const singer = plainText(artist);
+  const albumName = plainText(album?.name);
+  const albumId = typeof album?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(album.id) ? album.id : null;
+  if (!env.PRIVATE_BUCKET || !nombre) return;
+  const manifest = {
+    nombre,
+    ...(singer ? { artist: singer } : {}),
+    ...(albumId && albumName ? { album: { id: albumId, name: albumName } } : {}),
+  };
+  try {
+    await env.PRIVATE_BUCKET.put(`${UPLOADS_PREFIX}${uploadId}/${MANIFEST_NAME}`, JSON.stringify(manifest), {
+      httpMetadata: { contentType: 'application/json; charset=utf-8' },
+    });
+  } catch (error) {
+    console.warn('presign: no se pudo guardar el manifiesto:', error?.message ?? error);
+  }
 }
 
 function uuid() {
@@ -212,7 +248,10 @@ async function parseJson(request) {
   try { return await request.json(); } catch { return null; }
 }
 
-/** POST /api/upload/presign — devuelve URLs firmadas para subir un Opus directamente a R2. */
+/**
+ * POST /api/upload/presign — devuelve URLs firmadas para subir un Opus directamente a R2.
+ * Cuerpo: { filename, sizeBytes, title?, artist?, album?: { id, name } } (ver saveManifest).
+ */
 export async function handlePresign(request, env, fetchImpl = fetch) {
   if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Solo se admite POST.' });
   if (!isAuthorized(request, env)) return jsonResponse(401, { ok: false, error: 'Falta o no coincide X-Auth.' });
@@ -232,7 +271,7 @@ export async function handlePresign(request, env, fetchImpl = fetch) {
   const bucket = 'reminiscencia-audio-privado';
   const uuidPart = uuid();
   // Guardamos como entrada/<uuid>/<filename> para que coincida con el patrón del flujo histórico.
-  const key = `entrada/${uuidPart}/${filename}`;
+  const key = `${UPLOADS_PREFIX}${uuidPart}/${filename}`;
   const expiresAt = Math.floor(Date.now() / 1000) + PRESIGN_TTL_SECONDS;
   const common = {
     accountId: env.R2_ACCOUNT_ID,
@@ -242,7 +281,10 @@ export async function handlePresign(request, env, fetchImpl = fetch) {
   };
 
   if (sizeBytes <= SIMPLE_MAX_BYTES) {
-    const uploadUrl = await buildPresignedUrl({ ...common, method: 'PUT', expiresSeconds: PRESIGN_TTL_SECONDS });
+    const [uploadUrl] = await Promise.all([
+      buildPresignedUrl({ ...common, method: 'PUT', expiresSeconds: PRESIGN_TTL_SECONDS }),
+      saveManifest(env, uuidPart, body),
+    ]);
     return jsonResponse(200, {
       ok: true,
       mode: 'simple',
@@ -254,7 +296,7 @@ export async function handlePresign(request, env, fetchImpl = fetch) {
   }
 
   // Multipart: iniciamos el upload y firmamos una URL por chunk (uploadId real de S3).
-  const s3UploadId = await initiateMultipart({ ...common, fetchImpl });
+  const [s3UploadId] = await Promise.all([initiateMultipart({ ...common, fetchImpl }), saveManifest(env, uuidPart, body)]);
   const parts = [];
   const partCount = Math.ceil(sizeBytes / MULTIPART_CHUNK_BYTES);
   for (let i = 1; i <= partCount; i++) {

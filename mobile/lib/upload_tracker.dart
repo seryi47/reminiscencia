@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'api_config.dart';
 import 'app_error.dart';
+import 'auth_store.dart';
 import 'library_store.dart';
 import 'local_audio.dart';
 import 'shared_upload.dart';
@@ -18,27 +19,26 @@ import 'upload_fingerprint.dart';
 import 'worker_catalog_client.dart';
 import 'zip_audio.dart';
 
-/// Seguimiento de cada canción subida para todos, de principio a fin: conversión, subida por trozos
-/// o por URL firmada (ADR-0052 ampliado 2026-11-26) al bucket privado de R2, y publicación en el
-/// catálogo del Worker vía `/api/buzon/publish`. Ya no pasa por GitHub (biblioteca.yml/buzon.yml
-/// quedaron retirados por ADR-0052); «data/songs.json» y «data/catalog.json» son solo fallback
-/// offline que regenera un cron desde el R2.
+/// Seguimiento de cada canción subida para todos, de principio a fin (ADR-0059): conversión, envío al bucket privado
+/// de R2 (directo con URL firmada o por trozos) y publicación en el catálogo con `POST /api/buzon/publish`.
 ///
-/// En cuanto termina la conversión, la canción aparece en la biblioteca con «Publicándose…» y suena desde su
-/// copia Opus local. Batería: la publicación se comprueba cada 20 s, como mucho 10 minutos y SOLO con la app
-/// en primer plano. Fuera de eso no hay temporizadores ni peticiones. Lo que queda por publicar se guarda
-/// (con su Opus) y se sigue comprobando al volver.
+/// En cuanto termina la conversión, la canción aparece en la biblioteca con «Publicándose…» y suena desde su copia
+/// Opus local. Al publicarse, esa copia se queda como audio guardado de la canción pública: no hay ningún momento en
+/// el que haya que ir a la red para oír lo que se acaba de subir.
+///
+/// Lo enviado y no publicado (sin red, servidor ocupado, app cerrada) se guarda con su Opus y se vuelve a publicar solo:
+/// al volver a la app, al abrirla y cada [kPublishPollInterval] con la app en primer plano. Con la app en segundo plano o
+/// sin nada pendiente no hay temporizadores ni peticiones. Repetir una publicación es seguro: el Worker reconoce la
+/// canción por su contenido.
 
-/// Cada cuánto se mira si ya está publicada. 60 s en vez de los 20 s originales (ADR-0036
-/// ampliado 2026-12-20): el flujo nuevo ADR-0052 publica por `POST /api/buzon/publish`
-/// SINCRÓNICAMENTE tras subir cada canción — la publicación ya sale confirmada, así que este
-/// polling es una red de seguridad para configuraciones sin Worker. Con la red arriba casi
-/// nadie lo ve; antes eran 30 chequeos en 10 min, ahora 10. Reduce CPU/batería 3× en la cola.
+/// Cada cuánto se vuelve a intentar lo que no se pudo publicar (o, sin Worker, cada cuánto se mira si ya aparece).
 const Duration kPublishPollInterval = Duration(seconds: 60);
 
-/// Tras este tiempo desde que se guarda en R2, la canción pasa a «pendiente de aparecer».
-/// Sigue comprobándose con la app en primer plano hasta reconocerla.
+/// Tras este tiempo desde que se guarda en R2, la canción pasa a «pendiente de aparecer». Se sigue intentando igual.
 const Duration kPublishPollLimit = Duration(minutes: 10);
+
+/// Lo que siguen a la vista las subidas ya publicadas cuando no queda ninguna en marcha.
+const Duration kPublishedLinger = Duration(seconds: 30);
 
 const String kPublishingLabel = 'Publicándose…';
 const String kUploadErrorLabel = 'Error';
@@ -99,10 +99,9 @@ class PublishedSong {
   final String artist;
   final String? folderId;
 
-  /// SHA-256 hex del audio publicado, o vacío si el catálogo no lo expone (canciones antiguas de
-  /// Internet Archive). Lo usa `_matchByContent` para reconocer una subida local como ya publicada
-  /// comparando sha256 directo. Antes se derivaba un id (`S` + sha[:16]) que NUNCA coincidía con el
-  /// id aleatorio que `nextId('S')` genera en el Worker (bug del fantasma «Publicándose…», 2026-12-25).
+  /// SHA-256 hex del audio publicado, o vacío si el catálogo no lo tiene (canciones anteriores a ADR-0052). Es como se
+  /// reconoce una subida ya publicada. El id no sirve para eso: suele salir del contenido (`S` + 16 hex), pero manda el que
+  /// ponga el Worker.
   final String sha256;
 }
 
@@ -156,8 +155,7 @@ List<PublishedSong> parsePublishedSongs(String body) {
   ];
 }
 
-/// Primer `id` de `event.added` tal como lo devuelve `/api/buzon/publish` (ADR-0052). Null si el
-/// payload no lo trae con la forma esperada. 1.4.84 (2026-12-25).
+/// Primer `id` de `event.added` de la respuesta de `/api/buzon/publish`, o null si no lo trae.
 String? _extractAddedId(Map<String, Object?>? event) {
   if (event == null) return null;
   final added = event['added'];
@@ -195,6 +193,49 @@ String foldTitle(String text) {
   return buffer.toString().trim().replaceAll(RegExp(r'\s+'), ' ');
 }
 
+/// Lo que hace falta para publicar una subida que ya está en el almacén, y para repetirlo si no se pudo a la primera,
+/// sin volver a enviar el audio.
+@immutable
+class UploadReceipt {
+  const UploadReceipt({
+    required this.sha256,
+    this.uploadId,
+    this.r2Key,
+    this.sizeBytes,
+  });
+
+  /// SHA-256 hex del Opus enviado: el Worker comprueba que el audio que publica es ese.
+  final String sha256;
+
+  /// Dónde quedó: `entrada/<uploadId>/` y, si fue directo a R2, la clave completa.
+  final String? uploadId;
+  final String? r2Key;
+  final int? sizeBytes;
+
+  Map<String, Object?> toJson() => {
+    'sha256': sha256,
+    if (uploadId != null) 'upload_id': uploadId,
+    if (r2Key != null) 'r2_key': r2Key,
+    if (sizeBytes != null) 'size_bytes': sizeBytes,
+  };
+
+  /// Null si no hay o no vale: entonces la subida se reconoce mirando el catálogo.
+  static UploadReceipt? tryParse(Object? json) {
+    if (json is! Map) return null;
+    final sha = _normalizeSha256(json['sha256']);
+    if (sha.isEmpty) return null;
+    String? text(Object? value) =>
+        value is String && value.isNotEmpty ? value : null;
+    final size = json['size_bytes'];
+    return UploadReceipt(
+      sha256: sha,
+      uploadId: text(json['upload_id']),
+      r2Key: text(json['r2_key']),
+      sizeBytes: size is int ? size : null,
+    );
+  }
+}
+
 /// Un archivo subido y su estado.
 class UploadEntry {
   UploadEntry({
@@ -213,7 +254,8 @@ class UploadEntry {
     this.youtubePlaylistId,
     this.youtubePlaylistName,
     this.artist = '',
-  });
+    this.receipt,
+  }) : contentSha256 = receipt?.sha256;
 
   /// Id de la canción provisional (`P` + 16 hexadecimales).
   final String key;
@@ -242,18 +284,34 @@ class UploadEntry {
   DateTime? savedAt;
   String? error;
 
-  /// Id de la canción publicada.
+  /// Id de la canción publicada: el que da el Worker.
   String? publishedId;
 
-  /// La canción ya estaba publicada (el buzón la deduplicó) y se reconoció por álbum, título y artista.
+  /// La canción ya estaba en la biblioteca antes de subirla.
   bool alreadyPresent = false;
 
-  /// SHA-256 hex (64 caracteres, minúsculas) del fichero Opus de esta subida. Se calcula la primera
-  /// vez que haga falta reconocer la canción por contenido y se cachea. 1.4.84 (2026-12-25): antes
-  /// se guardaba un id derivado (`S` + sha[:16]) para intentar matchearlo con el id del catálogo,
-  /// pero `nextId('S')` del Worker es aleatorio; el nuevo matcher compara el sha256 crudo con el
-  /// campo `sha256` que el catálogo expone por canción.
+  /// Ya se ha visto en el catálogo. Desde entonces no vuelve a ser provisional: si alguien la elimina de la biblioteca, no
+  /// reaparece como «Publicándose…».
+  bool seenInCatalog = false;
+
+  /// SHA-256 hex (64 caracteres, minúsculas) del Opus de esta subida. Lo da el envío; si no, se calcula la primera vez
+  /// que haga falta reconocerla por contenido.
   String? contentSha256;
+
+  /// Ya está en el almacén y con esto se publica. Null si aún no se ha enviado o si, ya publicada, el servidor ha contestado:
+  /// no queda nada que decirle.
+  UploadReceipt? receipt;
+
+  /// Vuelta en la que el servidor no pudo publicarla (ver [UploadTracker.checkNow]); 0 si no le ha pasado.
+  int failedRound = 0;
+
+  /// Huella acústica ya calculada, para no decodificar la canción otra vez al repetir la publicación. Ocupa unos 300 KB: se
+  /// suelta al publicarse.
+  Map<String, Object?>? fingerprint;
+  bool fingerprintDone = false;
+
+  /// El Worker no encontró su audio y ya se ha vuelto a enviar una vez sola.
+  bool sentAgain = false;
 
   /// Grupo del ZIP del que salió (clave `Z…` y nombre del ZIP). Null si se eligió suelta.
   final String? groupKey;
@@ -350,6 +408,7 @@ class UploadEntry {
     if (youtubePlaylistName != null)
       'youtube_playlist_name': youtubePlaylistName,
     if (artist.isNotEmpty) 'artist': artist,
+    if (receipt != null) 'receipt': receipt!.toJson(),
   };
 
   /// Lanza FormatException si la entrada no es válida.
@@ -395,6 +454,7 @@ class UploadEntry {
       youtubePlaylistId: hasPlaylist ? playlistId : null,
       youtubePlaylistName: hasPlaylist ? playlistName : null,
       artist: artist is String ? artist : '',
+      receipt: UploadReceipt.tryParse(json['receipt']),
     );
   }
 }
@@ -542,6 +602,7 @@ class UploadTracker extends ChangeNotifier {
     Random? random,
     Set<String> Function()? knownIds,
     this.onPublished,
+    this.keepAudio,
     ApiRoutes? routes,
     this.workerCatalog,
     OpusFingerprinter? fingerprinter,
@@ -552,9 +613,8 @@ class UploadTracker extends ChangeNotifier {
        _knownIds = knownIds ?? (() => <String>{}),
        _fingerprinter = fingerprinter ?? computeOpusFingerprint;
 
-  /// Cliente del catálogo en el Worker (ADR-0052). Si está, la publicación del buzón es síncrona (POST
-  /// /api/buzon/publish tras subir cada canción). Si es null, se cae al flujo antiguo (polling del catálogo
-  /// hasta que buzon.yml lo publique).
+  /// Cliente del catálogo en el Worker (ADR-0052): con él, cada canción se publica en cuanto se termina de enviar. Sin él
+  /// solo se mira si ha aparecido en el catálogo.
   final WorkerCatalogClient? workerCatalog;
 
   final SharedUploader? uploader;
@@ -575,6 +635,10 @@ class UploadTracker extends ChangeNotifier {
 
   /// Se llama al detectar una canción publicada (la biblioteca se sincroniza).
   final void Function(UploadEntry entry)? onPublished;
+
+  /// Guarda una copia de [audio] como audio de la canción pública [id]. Se llama antes de darla por publicada y solo si es
+  /// el mismo audio.
+  final Future<void> Function(String id, File audio)? keepAudio;
 
   final DateTime Function() _clock;
   final PeriodicTimerFactory _timerFactory;
@@ -614,9 +678,18 @@ class UploadTracker extends ChangeNotifier {
   bool _disposed = false;
   Timer? _timer;
 
-  /// ADR-0052 cierre de causa raíz (2026-11-27): cola FIFO de publicaciones al catálogo. Solo 1 POST
-  /// /api/buzon/publish en vuelo a la vez para evitar que la ráfaga choque con 412 por if_match stale.
+  /// En marcha cuando solo falta quitar de la lista lo publicado (ver [_ensureTidy]).
+  Timer? _tidyTimer;
+
+  /// Publicaciones de una en una y en orden: el catálogo se escribe de una en una, y así una ráfaga no compite consigo misma.
   Future<void> _publishChain = Future<void>.value();
+
+  /// Claves de las subidas que esperan su turno para publicarse o que se están publicando.
+  final Set<String> _publishing = {};
+
+  /// Cambia cuando una publicación no se ha podido hacer: las que esperaban detrás no lo intentan (fallarían igual, y cada
+  /// intento sin red tarda) y quedan para la próxima comprobación.
+  int _publishRound = 0;
 
   /// Trabajo lanzado sin esperar (comprobaciones de publicación y escrituras del estado) que no ha terminado.
   final Set<Future<void>> _background = {};
@@ -751,11 +824,11 @@ class UploadTracker extends ChangeNotifier {
     return '$done de $total ${total == 1 ? 'publicada' : 'publicadas'}';
   }
 
-  /// Canciones provisionales: lo convertido que aún no está publicado.
+  /// Canciones provisionales: lo convertido que aún no se ve en el catálogo.
   List<Song> provisionalSongs({Set<String> catalogIds = const {}}) => [
     for (final entry in _entries)
       if (!(entry.stage == UploadStage.published &&
-          catalogIds.contains(entry.publishedId)))
+          (entry.seenInCatalog || catalogIds.contains(entry.publishedId))))
         ?entry.toSong(),
   ];
 
@@ -907,14 +980,8 @@ class UploadTracker extends ChangeNotifier {
     if (entry == null || !entry.canRetry || shared == null) return;
     final opus = entry.opusPath == null ? null : File(entry.opusPath!);
     if (opus != null && await opus.exists()) {
-      // «En espera» al momento; el envío, cuando le toque (puede haber otra tanda subiéndose; ADR-0033).
-      entry
-        ..stage = UploadStage.queued
-        ..error = null
-        ..part = 0
-        ..parts = 0;
-      _changed();
-      await _serial([entry], () => _resend(shared, entry, opus), () {});
+      entry.sentAgain = false;
+      await _sendAgain(shared, entry, opus);
       return;
     }
     final source = entry.source;
@@ -942,6 +1009,19 @@ class UploadTracker extends ChangeNotifier {
     }
   }
 
+  /// Pone en la cola el envío de un Opus ya convertido. «En espera» al momento; el envío, cuando le toque (puede haber
+  /// otra tanda subiéndose; ADR-0033).
+  Future<void> _sendAgain(SharedUploader shared, UploadEntry entry, File opus) {
+    entry
+      ..stage = UploadStage.queued
+      ..receipt = null
+      ..error = null
+      ..part = 0
+      ..parts = 0;
+    _changed();
+    return _serial([entry], () => _resend(shared, entry, opus), () {});
+  }
+
   /// Reenvía el Opus ya convertido de una subida con error.
   Future<void> _resend(
     SharedUploader shared,
@@ -959,6 +1039,7 @@ class UploadTracker extends ChangeNotifier {
         albumId: entry.youtubePlaylistId,
         albumName: entry.youtubePlaylistName,
         artist: entry.artist,
+        durationS: entry.durationS > 0 ? entry.durationS : null,
         onPart: (part, parts) {
           entry
             ..part = part
@@ -1056,131 +1137,239 @@ class UploadTracker extends ChangeNotifier {
     UploadItemResult item,
     Future<Set<String>> baseline,
   ) {
-    if (item.outcome == UploadOutcome.uploaded) {
-      entry
-        ..stage = UploadStage.saved
-        ..error = null
-        ..savedAt = _clock();
-      _changed();
-      // Si hay Worker catalog y la canción trae metadatos: publicación síncrona (ADR-0052). Si no,
-      // se cae al polling del catálogo antiguo (compat con configuraciones sin Worker).
-      final catalog = workerCatalog;
-      if (catalog != null && item.sha256 != null) {
-        // Serializar la publicación: solo 1 POST /api/buzon/publish en vuelo. Entre publicaciones
-        // hay un pequeño respiro (100 ms) para no saturar al Worker con ráfagas.
-        _publishChain = _publishChain.then((_) async {
-          await _publishToWorker(catalog, entry, item);
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        });
-        _inBackground(_publishChain);
-      } else {
-        _inBackground(
-          baseline.then((ids) {
-            entry.baseline = ids;
-            _ensurePolling();
-            return _persist();
-          }),
-        );
-        _ensurePolling();
-      }
+    if (item.outcome != UploadOutcome.uploaded) {
+      _fail(entry, failureReason(item.message));
       return;
     }
+    final sha = item.sha256;
+    final durationS = item.durationS ?? 0;
+    entry
+      ..stage = UploadStage.saved
+      ..error = null
+      ..savedAt = _clock()
+      ..receipt = sha == null
+          ? null
+          : UploadReceipt(
+              sha256: sha,
+              uploadId: item.uploadId,
+              r2Key: item.r2Key,
+              sizeBytes: item.sizeBytes,
+            );
+    if (sha != null) entry.contentSha256 = sha;
+    if (durationS > 0) entry.durationS = durationS;
+    _changed();
+    // Se guarda ya: si el sistema cierra la app ahora mismo, al abrirla se publica sin volver a enviar nada.
+    _inBackground(
+      baseline.then((ids) {
+        entry.baseline = ids;
+        _ensurePolling();
+        return _persist();
+      }),
+    );
+    _enqueuePublish(entry);
+    _ensurePolling();
+  }
+
+  /// Deja una subida con error y lo guarda.
+  void _fail(UploadEntry entry, String reason) {
     entry
       ..stage = UploadStage.failed
-      ..error = failureReason(item.message);
+      ..waitingToSend = false
+      ..error = reason;
     _changed();
     _inBackground(_persist());
   }
 
-  /// Publica una canción recién subida a R2 contra el Worker (ADR-0052). 200 → `published` al instante;
-  /// 409 → duplicada; otro error → se cae al polling como red de seguridad.
+  /// ¿Hay algo que decirle al servidor de esta subida, sin volver a enviar el audio? Publicarla; o, si se ha reconocido en el
+  /// catálogo antes de que él contestara, darle sus datos: la ha podido publicar él solo, con lo que supiera de ella.
+  bool _canPublish(UploadEntry entry) =>
+      workerCatalog != null &&
+      entry.receipt != null &&
+      (entry.matchable || entry.stage == UploadStage.published);
+
+  /// Pone una subida en la cola de publicación, si se puede y no está ya. Es segura de repetir.
+  void _enqueuePublish(UploadEntry entry) {
+    final catalog = workerCatalog;
+    if (catalog == null || !_canPublish(entry) || !_publishing.add(entry.key)) {
+      return;
+    }
+    final round = _publishRound;
+    _publishChain = _publishChain.then((_) async {
+      final skipped =
+          _disposed || round != _publishRound || !_canPublish(entry);
+      try {
+        if (!skipped) await _publishToWorker(catalog, entry);
+      } catch (error, stack) {
+        debugPrint('subida: la publicación se interrumpió: $error\n$stack');
+      } finally {
+        _publishing.remove(entry.key);
+        _ensurePolling();
+      }
+      // Un respiro entre una y otra, para no ocupar el catálogo con una ráfaga.
+      if (!skipped) await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    _inBackground(_publishChain);
+  }
+
+  /// La canción tal como la espera `/api/buzon/publish`.
+  Future<Map<String, Object?>> _catalogSong(
+    UploadEntry entry,
+    UploadReceipt receipt,
+  ) async {
+    final folderId = entry.youtubePlaylistId;
+    final folderName = entry.youtubePlaylistName;
+    return <String, Object?>{
+      'sha256': receipt.sha256,
+      'title': entry.title,
+      'codec': 'opus',
+      'source': 'apk-buzon',
+      // Las subidas son públicas: sin esto entraban ocultas y no se veían hasta editarlas a mano (2026-11-27).
+      'public': true,
+      if (entry.artist.isNotEmpty) 'artist': entry.artist,
+      if (entry.durationS > 0) 'duration_s': entry.durationS,
+      'size_bytes': ?receipt.sizeBytes,
+      // Con el nombre, el Worker crea el álbum si todavía no existe (importar una playlist).
+      'folder_id': ?folderId,
+      if (folderName != null && folderName.isNotEmpty) 'folder_name': folderName,
+      // Dónde está el audio. Es lo que da el envío, nunca un id de la app (ADR-0059).
+      'upload_id': ?receipt.uploadId,
+      'r2_key': ?receipt.r2Key,
+      // Si ya está en el catálogo, el servidor la reconoce por su suma: no hace falta decodificarla.
+      if (entry.stage != UploadStage.published)
+        'fingerprint': ?await _fingerprintOf(entry),
+    };
+  }
+
+  /// Huella acústica del Opus (ADR-0048). Es opcional: si no se puede calcular, la canción se publica sin ella.
+  Future<Map<String, Object?>?> _fingerprintOf(UploadEntry entry) async {
+    final path = entry.opusPath;
+    if (entry.fingerprintDone || path == null) return entry.fingerprint;
+    try {
+      entry.fingerprint = await _fingerprinter(path);
+    } catch (error, stack) {
+      debugPrint('subida: no se pudo calcular la huella acústica: $error\n$stack');
+    }
+    entry.fingerprintDone = true;
+    return entry.fingerprint;
+  }
+
+  /// Publica una canción que ya está en el almacén. Si el servidor responde bien, está en la biblioteca y suena
+  /// (ADR-0059). Si ahora mismo no se puede, sigue pendiente y se repite sola. Con una que ya se ha dado por publicada (ver
+  /// [_canPublish]) solo le da sus datos: conteste lo que conteste, aquí no cambia nada.
   Future<void> _publishToWorker(
     WorkerCatalogClient catalog,
     UploadEntry entry,
-    UploadItemResult item,
   ) async {
-    try {
-      final latest = await catalog.getLatest();
-      final version = latest?.version ?? 0;
-      // Huella acústica (ADR-0048 Fase B, 2026-12-23). Opcional: si falla, se publica sin ella y el
-      // filtro queda inerte para esta canción, pero NUNCA bloquea la publicación.
-      Map<String, Object?>? fp;
-      final opusPath = entry.opusPath;
-      if (opusPath != null) {
-        try {
-          fp = await _fingerprinter(opusPath);
-        } catch (error, stack) {
-          debugPrint('buzón: no se pudo calcular la huella acústica: $error\n$stack');
-          fp = null;
-        }
-      }
-      final song = <String, Object?>{
-        'sha256': item.sha256,
-        'title': item.title,
-        'codec': 'opus',
-        'source': 'apk-buzon',
-        // ADR-0052: las subidas por el buzón son públicas por defecto. Sin esta línea entraban como public:false
-        // y no aparecían en la biblioteca hasta editarlas a mano (2026-11-27).
-        'public': true,
-        if (item.artist != null && item.artist!.isNotEmpty) 'artist': item.artist,
-        if (item.durationS != null) 'duration_s': item.durationS,
-        if (item.sizeBytes != null) 'size_bytes': item.sizeBytes,
-        if (item.albumId != null) 'folder_id': item.albumId,
-        // 2026-12-14: paridad con la web (app.js:1479). Si el Worker auto-crea la carpeta a partir del
-        // folder_id del payload (import de playlist YouTube/Spotify sin create_folder previo), usará
-        // este campo como nombre; sin él la carpeta queda con el id crudo (PL... o similar).
-        if (item.albumName != null && item.albumName!.isNotEmpty) 'folder_name': item.albumName,
-        // ADR-0052 fix 2026-12-25 p.m.: el id bajo el que el audio quedó en el bucket privado
-        // (`entrada/<upload_id>/`). Con él, el Worker hace el move privado→público en O(1) sin escanear el
-        // bucket entero (el barrido por sha256 reventaba por CPU timeout cuando había 30+ huérfanas y hacía
-        // que las canciones subidas desde la APK quedaran publicadas pero con /audio/<id>.opus en 404).
-        // r2_key = key completa (entrada/<uploadId>/<filename>). El Worker la usa con `get` directo
-        // (R2 strongly-consistent), evitando `list` que es eventually consistent y puede fallar
-        // justo tras el PUT presigned.
-        if (item.uploadId != null && item.uploadId!.isNotEmpty) 'upload_id': item.uploadId,
-        if (item.r2Key != null && item.r2Key!.isNotEmpty) 'r2_key': item.r2Key,
-        'fingerprint': ?fp,
-      };
-      final result = await catalog.buzonPublish(songs: [song], ifMatch: version);
-      entry.stage = UploadStage.published;
-      // 1.4.84 (2026-12-25): capturamos el id real que el Worker devuelve en `event.added[0].id`.
-      // Sin esto, `entry.publishedId` quedaba null y `provisionalSongs` (upload_tracker.dart:717)
-      // no podía filtrar la entrada contra el catálogo (`catalogIds.contains(null) == false`),
-      // así que la fila «Publicada» o «Publicándose…» se quedaba hasta reabrir la app. Ahora
-      // desaparece al instante tras el long-poll que trae la canción al catálogo local.
-      final addedId = _extractAddedId(result.event);
-      if (addedId != null) entry.publishedId = addedId;
+    if (entry.stage == UploadStage.saved) {
+      entry.stage = UploadStage.publishing;
       _changed();
-      onPublished?.call(entry);
-      await _persist();
-    } on BuzonDuplicateException catch (_) {
-      // 2026-12-14: antes se marcaba como failed, pero un sha256 duplicado significa que la canción YA está en
-      // el catálogo (no es un fallo). Alinear con el web (app.js:1486) y marcar como published. El audio local
-      // se limpia igual porque la canción pública ya existe.
-      // 1.4.84: el publishedId se resolverá en el siguiente tick de `_matchByContent` por sha256.
-      entry.stage = UploadStage.published;
-      _changed();
-      onPublished?.call(entry);
-      await _persist();
-    } catch (error) {
-      // 2026-12-14: antes caía silenciosamente al polling. Resultado: entradas R2 huérfanas sin publicar al
-      // catálogo (caso del import de playlist YouTube que creó 191 entradas sin publicar hoy). Ahora
-      // marcamos la entry como failed con error real para que el user pueda pulsar "Reintentar" desde la UI,
-      // que vuelve a llamar al publish (tras arreglar el server-side del folder auto-create, los reintentos
-      // ahora sí pasan).
-      debugPrint('buzón: publicación por Worker falló: $error');
-      entry
-        ..stage = UploadStage.failed
-        ..error = failureReason(error.toString());
-      _changed();
-      await _persist();
     }
+    try {
+      final song = await _catalogSong(entry, entry.receipt!);
+      final result = await catalog.buzonPublish(songs: [song]);
+      final placement = result.songs.isEmpty ? null : result.songs.first;
+      await _markPublished(
+        entry,
+        id: placement?.id ?? _extractAddedId(result.event),
+        // Una canción retirada que vuelve a la biblioteca suena con el audio que ya tenía, no con este.
+        sameAudio: placement?.status != 'republished',
+      );
+    } on BuzonDuplicateException catch (duplicate) {
+      // Ya estaba en la biblioteca: no es un fallo.
+      await _markPublished(
+        entry,
+        id: duplicate.existingId,
+        sameAudio: duplicate.sameContent,
+        alreadyPresent: true,
+      );
+    } on AudioMissingException catch (error) {
+      // El audio ya no está en el almacén: solo se arregla volviendo a enviarlo. Sin esperar, para no parar a las demás.
+      _inBackground(_recoverMissingAudio(entry, error.message));
+    } on WorkerUnavailableException catch (error) {
+      debugPrint('subida: «${entry.title}» queda pendiente de publicar: $error');
+      _publishRound += 1;
+      // Sin red no es cosa de esta canción: no pierde su sitio.
+      if (!error.offline) entry.failedRound = _publishRound;
+      return;
+    } catch (error) {
+      debugPrint('subida: el servidor no aceptó «${entry.title}»: $error');
+      if (entry.matchable) {
+        _fail(
+          entry,
+          error is AppException || error is AuthRequiredException
+              ? failureReason('$error')
+              : 'no se pudo publicar.',
+        );
+      }
+    }
+    if (entry.stage == UploadStage.published) entry.receipt = null;
   }
 
-  /// Ids publicados antes de subir. Si la web no responde, los del catálogo que ya conoce la app.
+  /// El Worker no encuentra el audio de una subida: se vuelve a enviar una vez sin que nadie tenga que pedirlo.
+  Future<void> _recoverMissingAudio(UploadEntry entry, String reason) async {
+    if (!entry.matchable) return;
+    final shared = uploader;
+    final path = entry.opusPath;
+    final opus = path == null ? null : File(path);
+    if (entry.sentAgain ||
+        shared == null ||
+        opus == null ||
+        !await opus.exists()) {
+      _fail(entry, failureReason(reason));
+      return;
+    }
+    entry.sentAgain = true;
+    await _sendAgain(shared, entry, opus);
+  }
+
+  /// Da por publicada una subida. Lo primero es dejar su audio guardado con el id definitivo ([sameAudio]: la canción
+  /// pública es este mismo fichero), para que cuando aparezca en la biblioteca ya suene desde el teléfono. Si ya estaba
+  /// resuelta, no hace nada: la respuesta del servidor y el catálogo en tiempo real pueden llegar a la vez.
+  Future<void> _markPublished(
+    UploadEntry entry, {
+    required String? id,
+    required bool sameAudio,
+    bool alreadyPresent = false,
+    bool notify = false,
+  }) async {
+    bool resolved() =>
+        entry.stage == UploadStage.published && entry.publishedId != null;
+    if (resolved()) return;
+    final path = entry.opusPath;
+    if (sameAudio && id != null && path != null) {
+      try {
+        await keepAudio?.call(id, File(path));
+      } catch (error) {
+        debugPrint('subida: no se pudo guardar el audio de «${entry.title}»: $error');
+      }
+      if (resolved()) return;
+    }
+    entry
+      ..stage = UploadStage.published
+      ..publishedId = id
+      ..alreadyPresent = alreadyPresent
+      ..fingerprint = null
+      ..error = null;
+    if (notify && !_notices.isClosed) {
+      _notices.add(
+        UploadNotice(
+          key: entry.key,
+          message: alreadyPresent
+              ? '«${entry.title}» ya estaba en la biblioteca.'
+              : '«${entry.title}» ya está publicada.',
+        ),
+      );
+    }
+    _changed();
+    onPublished?.call(entry);
+    await _persist();
+  }
+
+  /// Ids publicados antes de subir: sirven para saber si una canción reconocida es nueva o ya estaba. Con Worker, los del
+  /// catálogo que ya tiene la app; sin él se leen de la web, porque son la única forma de reconocer la canción.
   Future<Set<String>> _fetchBaseline() async {
     final source = published;
-    if (source != null) {
+    if (source != null && workerCatalog == null) {
       try {
         return (await source.fetch()).map((song) => song.id).toSet();
       } catch (error) {
@@ -1194,9 +1383,7 @@ class UploadTracker extends ChangeNotifier {
   void setForeground(bool foreground) {
     if (_foreground == foreground) return;
     _foreground = foreground;
-    if (foreground && _entries.any((e) => e.matchable)) {
-      _inBackground(checkNow());
-    }
+    if (foreground && _entries.any(_unsettled)) _inBackground(checkNow());
     _ensurePolling();
   }
 
@@ -1207,10 +1394,15 @@ class UploadTracker extends ChangeNotifier {
     if (_jobs > 0) await uploader?.cancel();
   }
 
+  /// ¿Le falta algo por hacer sin que nadie lo pida?
+  bool _unsettled(UploadEntry entry) => entry.matchable || _canPublish(entry);
+
   void _ensurePolling() {
     if (_disposed) return;
     final needed =
-        _foreground && published != null && _entries.any((e) => e.matchable);
+        _foreground &&
+        (published != null || workerCatalog != null) &&
+        _entries.any(_unsettled);
     if (needed && _timer == null) {
       _timer = _timerFactory(
         kPublishPollInterval,
@@ -1222,15 +1414,15 @@ class UploadTracker extends ChangeNotifier {
     }
   }
 
-  /// Mira una vez si ya están publicadas. Lo que pase de 10 minutos queda pendiente de aparecer y se sigue comprobando.
+  /// Vuelve a publicar lo que quedó pendiente y, sin Worker, mira si ya aparece. A los 10 minutos queda como pendiente de
+  /// aparecer; se sigue intentando igual.
   Future<void> checkNow() async {
-    final source = published;
-    if (source == null || _checking || !_foreground) return;
-    final waiting = _entries.where((e) => e.matchable).toList();
-    if (waiting.isEmpty) {
+    if (_checking || !_foreground) return;
+    if (!_entries.any(_unsettled)) {
       _ensurePolling();
       return;
     }
+    final waiting = _entries.where((e) => e.matchable).toList();
     _checking = true;
     for (final entry in waiting) {
       if (entry.stage == UploadStage.saved) {
@@ -1238,10 +1430,23 @@ class UploadTracker extends ChangeNotifier {
       }
     }
     _changed();
+    final source = published;
     try {
-      final remote = await source.fetch();
-      await _matchByContent(remote);
-      _match(remote);
+      if (workerCatalog != null) {
+        for (final entry in waiting) {
+          if (entry.receipt == null) await _rebuildReceipt(entry);
+        }
+      }
+      // Las que el servidor no ha podido publicar van al final, la última la última: cada vuelta se corta en la primera que
+      // falla, y así una que falla siempre no deja sin turno a las demás.
+      final pending = _entries.where(_canPublish).toList();
+      mergeSort(pending, compare: (a, b) => a.failedRound.compareTo(b.failedRound));
+      pending.forEach(_enqueuePublish);
+      if (source != null && waiting.any((e) => !_canPublish(e))) {
+        final remote = await source.fetch();
+        await _matchByContent(remote);
+        await _match(remote);
+      }
     } catch (error) {
       debugPrint('subida: no se pudo comprobar la publicación: $error');
     } finally {
@@ -1260,15 +1465,34 @@ class UploadTracker extends ChangeNotifier {
     await _persist();
   }
 
-  /// Con la biblioteca recién sincronizada (sin peticiones nuevas): reconoce lo que ya se publicó.
-  //
-  // 2026-12-25 (1.4.84): `_matchByContent` compara el sha256 del fichero Opus local con el campo
-  // `sha256` que cada canción del catálogo expone. Antes derivaba un id (`S` + sha[:16]) y buscaba
-  // por él, pero `nextId('S')` del Worker es aleatorio — jamás coincidía — y la fila «Publicándose…»
-  // se quedaba eterna hasta que el usuario cerraba y volvía a abrir la app. Ahora se resuelve en el
-  // siguiente tick del long-poll.
+  /// Lo que dejó a medias la 1.4.84 o una anterior no guarda dónde quedó, y sin eso no se podía ni publicar ni reintentar. Basta
+  /// con el propio fichero: el Worker busca el audio por su contenido y, si no lo tiene, contesta 424 y se vuelve a enviar.
+  Future<void> _rebuildReceipt(UploadEntry entry) async {
+    final sha = await _contentSha256(entry);
+    if (!entry.matchable || entry.receipt != null) return;
+    if (sha == null) {
+      _fail(entry, 'ya no está su audio en este teléfono.');
+      return;
+    }
+    entry.receipt = UploadReceipt(
+      sha256: sha,
+      sizeBytes: await File(entry.opusPath!).length(),
+    );
+  }
+
+  /// Con el catálogo recién recibido (sin peticiones nuevas): reconoce lo que ya se publicó. También lo que quedó con error
+  /// (la respuesta se perdió, o lo publicó el servidor por su cuenta) y lo publicado cuyo id aún no se sabe.
   Future<void> reconcile(List<Song> catalog) async {
-    if (!_entries.any((e) => e.matchable)) return;
+    if (_entries.isEmpty) return;
+    final ids = {for (final song in catalog) song.id};
+    void markSeen() {
+      for (final entry in _entries) {
+        if (ids.contains(entry.publishedId)) entry.seenInCatalog = true;
+      }
+    }
+
+    markSeen();
+    if (!_entries.any(_recognisable)) return;
     final remote = [
       for (final song in catalog)
         PublishedSong(
@@ -1280,11 +1504,18 @@ class UploadTracker extends ChangeNotifier {
         ),
     ];
     await _matchByContent(remote);
-    _match(remote);
+    await _match(remote);
+    markSeen();
     _changed();
     _ensurePolling();
     _inBackground(_persist());
   }
+
+  /// ¿Hay que buscarla en el catálogo por su contenido?
+  static bool _recognisable(UploadEntry entry) =>
+      entry.matchable ||
+      entry.stage == UploadStage.failed ||
+      (entry.stage == UploadStage.published && entry.publishedId == null);
 
   /// SHA-256 hex (64 caracteres, minúsculas) del fichero Opus de esta subida. Null si no hay Opus
   /// o falla la lectura. Cachea el resultado en la entry para no releer el fichero cada tick.
@@ -1305,40 +1536,37 @@ class UploadTracker extends ChangeNotifier {
   /// Reconoce por contenido lo que el buzón ya tenía (duplicadas) y lo que llegó aunque la respuesta se perdiera
   /// (con error). Es una correspondencia exacta, a diferencia del título.
   Future<void> _matchByContent(List<PublishedSong> remote) async {
-    // Indexamos por sha256 crudo (64 hex). Las canciones antiguas de Internet Archive no traen sha256
-    // y se saltan en el match por contenido — para esas vale `_match` por título.
+    // Las canciones anteriores a ADR-0052 no llevan sha256: para esas vale `_match`, por título.
     final bySha = <String, PublishedSong>{
       for (final song in remote)
         if (song.sha256.isNotEmpty) song.sha256: song,
     };
+    if (bySha.isEmpty) return;
     for (final entry in List.of(_entries)) {
-      if (!entry.matchable && entry.stage != UploadStage.failed) continue;
+      if (!_recognisable(entry)) continue;
       final sha = await _contentSha256(entry);
       final song = sha == null ? null : bySha[sha];
       if (song == null) continue;
-      entry
-        ..stage = UploadStage.published
-        ..publishedId = song.id
-        ..alreadyPresent = entry.baseline?.contains(song.id) ?? true
-        ..error = null;
-      if (!_notices.isClosed) {
-        _notices.add(
-          UploadNotice(
-            key: entry.key,
-            message: entry.alreadyPresent
-                ? '«${entry.title}» ya estaba en la biblioteca.'
-                : '«${entry.title}» ya está publicada.',
-          ),
-        );
-      }
-      onPublished?.call(entry);
+      await _markPublished(
+        entry,
+        id: song.id,
+        sameAudio: true,
+        // Sin saber qué había antes de subirla, «ya está publicada» es lo que seguro que es verdad.
+        alreadyPresent:
+            entry.alreadyPresent || (entry.baseline?.contains(song.id) ?? false),
+        notify: true,
+      );
+      _enqueuePublish(entry);
     }
   }
 
-  /// Al abrir la app: una subida con error cuyo Opus ya está publicado se da por resuelta.
+  /// Al abrir la app, sin Worker: una subida con error cuyo Opus ya está publicado se da por resuelta. Con Worker lo hace
+  /// [reconcile] con el catálogo que se carga al abrir.
   Future<void> _resolveFailed() async {
     final source = published;
-    if (source == null || !_entries.any((e) => e.stage == UploadStage.failed)) {
+    if (source == null ||
+        workerCatalog != null ||
+        !_entries.any((e) => e.stage == UploadStage.failed)) {
       return;
     }
     try {
@@ -1350,50 +1578,36 @@ class UploadTracker extends ChangeNotifier {
     }
   }
 
-  void _match(List<PublishedSong> remote) {
+  /// Reconoce por título lo que no se puede publicar desde aquí: la canción nueva es la que no estaba antes de subir. Lo
+  /// que sí se puede publicar no se compara por título: el Worker dice cuál es.
+  Future<void> _match(List<PublishedSong> remote) async {
     final claimed = {
       for (final entry in _entries)
         if (entry.publishedId != null) entry.publishedId!,
     };
-    for (final entry in _entries) {
+    for (final entry in List.of(_entries)) {
       final baseline = entry.baseline;
-      if (!entry.matchable || baseline == null) continue;
+      if (!entry.matchable || baseline == null || _canPublish(entry)) continue;
       final wanted = foldTitle(entry.title);
+      PublishedSong? found;
       for (final song in remote) {
         if (baseline.contains(song.id) || claimed.contains(song.id)) continue;
         if (foldTitle(song.title) != wanted) continue;
-        claimed.add(song.id);
-        entry
-          ..stage = UploadStage.published
-          ..publishedId = song.id;
-        if (!_notices.isClosed) {
-          _notices.add(
-            UploadNotice(
-              key: entry.key,
-              message: '«${entry.title}» ya está publicada.',
-            ),
-          );
-        }
-        onPublished?.call(entry);
+        found = song;
         break;
       }
-      if (entry.stage == UploadStage.published) continue;
-      final duplicate = _existingPlaylistSong(entry, remote, claimed);
-      if (duplicate == null) continue;
-      claimed.add(duplicate.id);
-      entry
-        ..stage = UploadStage.published
-        ..publishedId = duplicate.id
-        ..alreadyPresent = true;
-      if (!_notices.isClosed) {
-        _notices.add(
-          UploadNotice(
-            key: entry.key,
-            message: '«${entry.title}» ya estaba en la biblioteca.',
-          ),
-        );
-      }
-      onPublished?.call(entry);
+      final known = found == null;
+      found ??= _existingPlaylistSong(entry, remote, claimed);
+      if (found == null) continue;
+      claimed.add(found.id);
+      await _markPublished(
+        entry,
+        id: found.id,
+        // Coincide el título, no el fichero: puede ser otra conversión.
+        sameAudio: false,
+        alreadyPresent: known,
+        notify: true,
+      );
     }
   }
 
@@ -1451,11 +1665,27 @@ class UploadTracker extends ChangeNotifier {
     return purged;
   }
 
+  /// Lo publicado se quita solo de la lista [kPublishedLinger] después de acabar con la última: si se queda hasta cerrar la app,
+  /// parece que falta algo. Mientras quede alguna en marcha siguen todas, para que el resumen cuadre («2 de 3 publicadas»), y lo
+  /// que ha fallado se queda, con «Reintentar».
+  void _ensureTidy() {
+    final needed =
+        !_disposed && !busy && _entries.any(_removable) && !_entries.any(_unsettled);
+    if (needed) {
+      _tidyTimer ??= _timerFactory(kPublishedLinger, clearPublished);
+    } else {
+      _tidyTimer?.cancel();
+      _tidyTimer = null;
+    }
+  }
+
+  /// Publicada y sin su copia local: ya está en el catálogo y no suena desde aquí.
+  static bool _removable(UploadEntry entry) =>
+      entry.stage == UploadStage.published && entry.opusPath == null;
+
   /// Quita de la lista las ya publicadas cuya copia local ya se borró.
   void clearPublished() {
-    _entries.removeWhere(
-      (e) => e.stage == UploadStage.published && e.opusPath == null,
-    );
+    _entries.removeWhere(_removable);
     final keys = {for (final entry in _entries) entry.key};
     final groupsInUse = {for (final entry in _entries) ?entry.groupKey};
     // Un ZIP se quita cuando ya no le queda ninguna canción (los que no se pudieron abrir se quedan).
@@ -1477,12 +1707,9 @@ class UploadTracker extends ChangeNotifier {
       final saved = await saveTo.read();
       final known = {for (final entry in _entries) entry.key};
       final restored = <UploadEntry>[];
-      // 2026-12-22: entries publishing/saved cuya edad supere el doble de `kPublishPollLimit` (20
-      // min) ya no se van a publicar — la ventana de polling en primer plano acabó hace rato y el
-      // Worker ya habría escrito en el catálogo si el upload hubiera funcionado. Antes el user
-      // veía una lista eterna de "Publicándose…" al reabrir la app, con canciones de días atrás
-      // que nunca completaron (probablemente por un error server-side transitorio). Ahora, si la
-      // entry es vieja, se marca `slow` para poder descartarla sin dejar polling activo.
+      // Lo que lleva más de 20 minutos sin publicarse vuelve como pendiente de aparecer, no como «Publicándose…»
+      // (2026-12-22: al reabrir la app se veía una lista eterna de canciones de días atrás). Si se puede publicar desde
+      // aquí, se publica igual, tenga el tiempo que tenga.
       final now = _clock();
       final staleThreshold = kPublishPollLimit * 2;
       for (final entry in saved) {
@@ -1494,7 +1721,6 @@ class UploadTracker extends ChangeNotifier {
             ..error = 'la subida se paró al cerrar la app.';
         }
         if (entry.stage == UploadStage.saved || entry.stage == UploadStage.publishing) {
-          // Si la entry es muy vieja → no se va a publicar ya; márcala slow (ya existe el estado).
           final age = entry.savedAt == null ? Duration.zero : now.difference(entry.savedAt!);
           if (age > staleThreshold) {
             entry.stage = UploadStage.slow;
@@ -1537,7 +1763,10 @@ class UploadTracker extends ChangeNotifier {
       debugPrint('subida: no se pudieron recuperar las subidas: $error');
     }
     _changed();
-    if (_foreground && _entries.any((e) => e.awaitingPublication)) {
+    if (_foreground &&
+        _entries.any(
+          (e) => e.awaitingPublication || (workerCatalog != null && e.matchable),
+        )) {
       _inBackground(checkNow());
     }
     _inBackground(_resolveFailed());
@@ -1560,7 +1789,9 @@ class UploadTracker extends ChangeNotifier {
   }
 
   void _changed() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    _ensureTidy();
+    notifyListeners();
   }
 
   @override
@@ -1568,6 +1799,8 @@ class UploadTracker extends ChangeNotifier {
     _disposed = true;
     _timer?.cancel();
     _timer = null;
+    _tidyTimer?.cancel();
+    _tidyTimer = null;
     _notices.close();
     super.dispose();
   }

@@ -3,9 +3,11 @@ import 'dart:io';
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/return_code.dart';
+import 'package:flutter/foundation.dart';
 
 import 'app_error.dart';
 import 'local_audio.dart';
+import 'opus_file.dart';
 
 /// Conversión real a Ogg Opus con FFmpeg (paquete ffmpeg_kit_flutter_new_audio, con libopus).
 /// Mismas tasas que la web (ADR-0012): mono 32 kbps y estéreo 48 kbps, a 48 kHz.
@@ -45,31 +47,15 @@ class FfmpegOpusConverter implements AudioConverter {
     }
 
     final format = localFormatFor(probe.channels);
-    final session = await FFmpegKit.executeWithArguments([
-      '-hide_banner',
-      '-nostdin',
-      '-y',
-      '-i',
-      inputPath,
-      '-map',
-      '0:a:0',
-      '-vn',
-      '-map_metadata',
-      '-1',
-      '-c:a',
-      'libopus',
-      '-b:a',
-      '${format.bitrate}',
-      '-ac',
-      '${format.channels}',
-      '-ar',
-      '$kOpusRate',
-      '-metadata',
-      'title=$title',
-      '-f',
-      'ogg',
-      outputPath,
-    ]);
+    final session = await FFmpegKit.executeWithArguments(
+      opusArguments(
+        inputPath: inputPath,
+        outputPath: outputPath,
+        title: title,
+        channels: format.channels,
+        bitrate: format.bitrate,
+      ),
+    );
     final code = await session.getReturnCode();
     final output = File(outputPath);
     if (!ReturnCode.isSuccess(code) || !await output.exists()) {
@@ -82,12 +68,54 @@ class FfmpegOpusConverter implements AudioConverter {
       throw const AppException('No se pudo convertir este archivo a Opus.');
     }
     return ConvertedAudio(
-      durationS: probe.durationS,
+      // La del resultado: la de un MP3 de bitrate variable sin cabecera la calcula FFprobe a ojo. Con una de más en el catálogo, la app
+      // creería que la canción está cortada.
+      durationS: await opusDurationS(output) ?? probe.durationS,
       channels: format.channels,
       bitrate: format.bitrate,
       bytes: outputBytes,
     );
   }
+
+  /// Argumentos de FFmpeg para convertir un archivo a Ogg Opus.
+  @visibleForTesting
+  static List<String> opusArguments({
+    required String inputPath,
+    required String outputPath,
+    required String title,
+    required int channels,
+    required int bitrate,
+  }) => [
+    '-hide_banner',
+    '-nostdin',
+    '-y',
+    '-i',
+    inputPath,
+    '-map',
+    '0:a:0',
+    '-vn',
+    '-map_metadata',
+    '-1',
+    '-c:a',
+    'libopus',
+    '-b:a',
+    '$bitrate',
+    '-ac',
+    '$channels',
+    '-ar',
+    '$kOpusRate',
+    '-metadata',
+    'title=$title',
+    // El mismo archivo da siempre el mismo Opus, byte a byte: sin esto FFmpeg pone un número de serie al azar, y como el
+    // servidor reconoce las canciones por su contenido, subir dos veces el mismo archivo las publicaba dos veces (ADR-0059).
+    '-fflags',
+    '+bitexact',
+    '-flags:a',
+    '+bitexact',
+    '-f',
+    'ogg',
+    outputPath,
+  ];
 
   @override
   Future<void> cancel() => FFmpegKit.cancel();

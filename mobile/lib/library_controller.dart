@@ -54,8 +54,10 @@ class LibraryController extends ChangeNotifier {
       timer: pollTimer,
       knownIds: () => _catalog.map((song) => song.id).toSet(),
       workerCatalog: workerCatalog,
+      // Lo que se sube desde este teléfono queda guardado como si se hubiera descargado (ADR-0059).
+      keepAudio: source.keepAudio,
       // Al publicarse, la biblioteca se sincroniza sola.
-      onPublished: (_) => unawaited(load()),
+      onPublished: (entry) => unawaited(_syncPublished(entry)),
     );
     uploads.addListener(_onUploadsChanged);
     // Ediciones enviadas que aún no están en el catálogo (ADR-0027): se ven encima del catálogo real.
@@ -119,6 +121,9 @@ class LibraryController extends ChangeNotifier {
   List<Song> _songs = const [];
   List<Song> _catalog = const [];
   List<Song> _localSongs = const [];
+
+  /// Se han podido leer las canciones de este teléfono: hasta entonces, que no estén en la lista no dice nada.
+  bool _localSongsKnown = false;
   List<Folder> _folders = const [];
   List<Folder> _catalogFolders = const [];
   bool _started = false;
@@ -137,7 +142,13 @@ class LibraryController extends ChangeNotifier {
       ValueNotifier<OfflineProgress?>(null);
   bool _catalogKnown = false;
   DateTime? _lastSync;
-  Future<void>? _inFlight;
+
+  /// Lectura del catálogo en marcha: true si acabó trayéndolo de la web.
+  Future<bool>? _inFlight;
+
+  /// Catálogo con el que se hizo la ronda de descargas en marcha, y si al acabar hay que hacer otra porque ha cambiado.
+  List<Song>? _downloadCatalog;
+  bool _downloadAgain = false;
   String? _lastSongId;
 
   List<Song> get songs => _songs;
@@ -326,21 +337,56 @@ class LibraryController extends ChangeNotifier {
   Future<void> ensureLoaded() {
     if (_started) return Future<void>.value();
     _started = true;
-    // Lo que quedó por publicar vuelve a la biblioteca y se sigue comprobando. No retrasa la carga.
-    unawaited(uploads.restore());
+    // Lo que quedó por publicar vuelve a la biblioteca y se sigue intentando. No retrasa la carga.
+    unawaited(_restoreUploads());
     unawaited(edits.restore());
     return load();
   }
 
-  /// Sincroniza ahora (botón de refrescar, reintentar). Si ya hay una sincronización en curso, espera a esa.
-  Future<void> load() {
+  Future<void> _restoreUploads() async {
+    await uploads.restore();
+    // Si el catálogo se leyó antes que la lista de subidas, lo que ya esté publicado se reconoce ahora.
+    if (_catalogKnown) await uploads.reconcile(_catalog);
+  }
+
+  /// Sincroniza ahora (botón de refrescar, reintentar) y, con «escuchar sin conexión» activado, descarga lo que falte.
+  /// Mientras se descarga se puede volver a llamar: el catálogo se lee otra vez, no se espera a que acabe la descarga.
+  Future<void> load() async {
+    if (await _syncCatalog() && _offlineWanted) await _downloadInBackground();
+  }
+
+  /// Lee el catálogo y pone al día lo que depende de él. Si ya se está leyendo, espera a esa lectura. True si vino de la
+  /// web.
+  Future<bool> _syncCatalog() {
     final running = _inFlight;
     if (running != null) return running;
-    final run = _sync();
+    final run = _sync().whenComplete(() => _inFlight = null);
     _inFlight = run;
-    return run.whenComplete(() {
-      _inFlight = null;
-    });
+    return run;
+  }
+
+  /// Trae a la biblioteca una canción recién publicada desde este teléfono y se asegura de que quede guardada en él.
+  Future<void> _syncPublished(UploadEntry entry) async {
+    await _syncCatalog();
+    final id = entry.publishedId;
+    bool isIt(Song song) => song.id == id;
+    // Si el catálogo ya se estaba leyendo cuando se publicó, esa lectura puede ser de justo antes.
+    if (id != null && !_catalog.any(isIt)) await _syncCatalog();
+    if (_offlineWanted) {
+      // Esa lectura puede haber traído también canciones de otros.
+      await _downloadInBackground();
+      return;
+    }
+    // Normalmente ya lo está: es el mismo fichero que se ha subido (keepAudio). Si la canción pública es otra grabación, se
+    // baja esa, para que lo que se descarga desde este teléfono suene en él también sin conexión.
+    final song = _catalog.where(isIt).firstOrNull;
+    if (song == null) return;
+    try {
+      if ((await source.cachedAudioIds()).contains(id)) return;
+      await source.downloadAll([song], (_, _) {});
+    } catch (error) {
+      debugPrint('biblioteca: «${song.title}» no se ha podido guardar: $error');
+    }
   }
 
   /// Aplica un catálogo recibido directamente del Worker en tiempo real (long-poll de
@@ -348,6 +394,8 @@ class LibraryController extends ChangeNotifier {
   /// Es idempotente: si ya tenemos la misma versión se descarta.
   void applyRemoteCatalog(LibraryData data) {
     if (data.version != 0 && _version != 0 && data.version <= _version) return;
+    final known = {for (final song in _catalog) song.id: song.audio};
+    final hasNewAudio = data.songs.any((song) => known[song.id] != song.audio);
     _catalogKnown = true;
     _catalog = data.songs;
     _catalogFolders = data.folders;
@@ -359,18 +407,26 @@ class LibraryController extends ChangeNotifier {
     _loading = false;
     _loadError = null;
     notifyListeners();
-    // Reconciliación ligera de subidas pendientes (como hace _sync).
-    unawaited(uploads.reconcile(data.songs));
-    // Purga de favoritos y listas (hardening 2026-11-27): el long-poll puede traernos una versión sin X porque
-    // otra sesión la eliminó. Idempotente y silencioso; el tracker de subidas no se purga aquí (su clearPublished
-    // ya lo gestiona manualmente y evitamos colisionar con flujos que publican justo antes de este callback).
+    // Lo mismo que tras una sincronización: hasta la 1.4.84, lo que llegaba en tiempo real no se descargaba para escuchar
+    // sin conexión hasta la siguiente vez que se abría la app.
+    unawaited(_settleCatalog(download: hasNewAudio && _offlineWanted));
+    _announceSongs();
+  }
+
+  /// Avisa de las canciones que hay, para que favoritos y listas suelten las que alguien ha retirado (hardening 2026-11-27).
+  /// Lo que sueltan no vuelve solo, así que se avisa únicamente cuando se sabe seguro: ni con un catálogo vacío, que es un
+  /// fallo de la web, ni antes de haber leído las canciones de este teléfono (el tiempo real contesta a veces antes). Las
+  /// subidas no se purgan aquí: al publicar, este catálogo puede ser todavía el de justo antes.
+  void _announceSongs() {
     final callback = onCatalogRefreshed;
-    if (callback != null) {
-      final valid = <String>{
-        ...data.songs.map((song) => song.id),
-        ..._localSongs.map((song) => song.id),
-      };
-      try { callback(valid); } catch (error) { debugPrint('biblioteca: onCatalogRefreshed falló: $error'); }
+    if (callback == null || _catalog.isEmpty || !_localSongsKnown) return;
+    try {
+      callback({
+        for (final song in _catalog) song.id,
+        for (final song in _localSongs) song.id,
+      });
+    } catch (error) {
+      debugPrint('biblioteca: onCatalogRefreshed falló: $error');
     }
   }
 
@@ -382,7 +438,9 @@ class LibraryController extends ChangeNotifier {
   /// Refresco a mano (deslizar hacia abajo): sincroniza y, con la web disponible, pregunta si cambiaron
   /// las portadas ya guardadas. Es la única vía de comprobar portadas guardadas: nunca se sondea.
   Future<void> refresh() async {
-    await load();
+    final fresh = await _syncCatalog();
+    // La descarga sigue por detrás: refrescar acaba cuando la biblioteca está al día.
+    if (fresh && _offlineWanted) unawaited(_downloadInBackground());
     final store = covers;
     if (store == null || !_online || _loadError != null) return;
     try {
@@ -400,11 +458,15 @@ class LibraryController extends ChangeNotifier {
     return load();
   }
 
-  Future<void> _sync() async {
+  Future<bool> _sync() async {
     _loading = true;
     _loadError = null;
     notifyListeners();
-    _localSongs = await _readLocalSongs();
+    final localSongs = await _readLocalSongs();
+    if (localSongs != null) {
+      _localSongs = localSongs;
+      _localSongsKnown = true;
+    }
     _offlineWanted = await offline?.read() ?? false;
     // Arranque cache-first (ADR-0036/0046): si es la primera carga y hay copia guardada, se muestra AL INSTANTE
     // y se deja de "pensar"; la red refresca justo después en segundo plano. Solo la fuente real (LibraryStore)
@@ -431,14 +493,18 @@ class LibraryController extends ChangeNotifier {
       // Sin biblioteca web se siguen viendo las canciones de este teléfono.
       _rebuildSongs();
       notifyListeners();
-      return;
+      return false;
     }
     _catalogKnown = true;
-    _catalog = data.songs;
-    _catalogFolders = data.folders;
-    if (data.version > 0) _version = data.version;
-    // Lo que ya está en el catálogo deja de verse como pendiente.
-    if (data.fromNetwork) edits.reconcile(data.songs, data.folders);
+    // Si mientras se leía llegó otro más nuevo en tiempo real, manda ese: volver al anterior quitaría de la biblioteca (y
+    // del teléfono) la canción recién publicada.
+    if (data.version == 0 || data.version >= _version) {
+      _catalog = data.songs;
+      _catalogFolders = data.folders;
+      _version = data.version > 0 ? data.version : _version;
+      // Lo que ya está en el catálogo deja de verse como pendiente.
+      if (data.fromNetwork) edits.reconcile(data.songs, data.folders);
+    }
     _online = data.fromNetwork;
     if (data.fromNetwork) _lastSync = _clock();
     _rebuildSongs();
@@ -447,28 +513,24 @@ class LibraryController extends ChangeNotifier {
     // Nada se prepara para sonar al abrir la app ni al sincronizar (DESIGN.md §10, «nada suena al abrir»): la
     // cola se carga cuando el usuario toca una canción, así que una sincronización tampoco corta lo que suena.
     if (data.fromNetwork) {
-      // Lo subido que ya está en el catálogo sustituye a su canción provisional.
-      unawaited(uploads.reconcile(data.songs));
-      await _releasePublishedUploads();
-      await _pruneAudio();
+      await _settleCatalog();
       await _pruneCovers();
-      if (_offlineWanted) await _downloadInBackground();
-      // Purga de huérfanos (hardening 2026-11-27): callback limpia favoritos y listas con el catálogo recién
-      // sincronizado. El tracker de subidas tiene su propio ciclo (clearPublished); no se purga aquí para no
-      // colisionar con el flujo onPublished → load() que trae un catálogo aún sin la nueva canción.
-      final callback = onCatalogRefreshed;
-      if (callback != null) {
-        final valid = <String>{
-          ...data.songs.map((song) => song.id),
-          ..._localSongs.map((song) => song.id),
-        };
-        try { callback(valid); } catch (error) { debugPrint('biblioteca: onCatalogRefreshed falló: $error'); }
-      }
+      _announceSongs();
     }
+    return data.fromNetwork;
   }
 
-  /// Canciones locales guardadas. Un fallo al leerlas no impide ver la biblioteca web.
-  Future<List<Song>> _readLocalSongs() async {
+  /// Con un catálogo nuevo de la web: lo subido que ya está en él sustituye a su canción provisional, se borra el audio de
+  /// lo retirado y, con [download], se guarda lo nuevo para escuchar sin conexión.
+  Future<void> _settleCatalog({bool download = false}) async {
+    await uploads.reconcile(_catalog);
+    await _releasePublishedUploads();
+    await _pruneAudio();
+    if (download) await _downloadInBackground();
+  }
+
+  /// Canciones locales guardadas, o null si no se han podido leer: eso no impide ver la biblioteca web.
+  Future<List<Song>?> _readLocalSongs() async {
     final library = local;
     if (library == null) return const [];
     try {
@@ -477,21 +539,25 @@ class LibraryController extends ChangeNotifier {
       debugPrint(
         'biblioteca: no se pudieron leer las canciones locales: $error',
       );
-      return const [];
+      return null;
     }
   }
 
   /// Borra el audio guardado de las canciones que ya no están en la web y no están sonando ni en la cola.
-  /// Las locales no se tocan. Se llama tras sincronizar y cuando cambia la canción que suena.
+  /// Las locales no se tocan. Se llama tras sincronizar y cuando cambia la canción que suena. Con la copia guardada del
+  /// catálogo (sin red) no se borra nada: puede ser anterior a lo que hay en el teléfono. Tampoco con uno vacío: eso es un
+  /// fallo de la web, no que se haya retirado todo, y se llevaría por delante todo lo guardado.
   Future<void> _pruneAudio() async {
-    if (!_catalogKnown) return;
+    if (!_catalogKnown || !_online || _catalog.isEmpty) return;
     try {
       final cached = await source.cachedAudioIds();
       final catalog = _catalog.map((song) => song.id).toSet();
       final inUse = {
         ...playback.queueSongIds,
-        if (playback.nowPlaying.value.songId != null)
-          playback.nowPlaying.value.songId!,
+        ?playback.nowPlaying.value.songId,
+        // Recién publicadas desde aquí: su audio ya está guardado, aunque este catálogo sea de justo antes.
+        for (final entry in uploads.entries)
+          if (!entry.seenInCatalog) ?entry.publishedId,
       };
       final doomed = prunableAudioIds(
         cached: cached,
@@ -532,13 +598,12 @@ class LibraryController extends ChangeNotifier {
     final catalog = _catalog.map((song) => song.id).toSet();
     final inUse = {
       ...playback.queueSongIds,
-      if (playback.nowPlaying.value.songId != null)
-        playback.nowPlaying.value.songId!,
+      ?playback.nowPlaying.value.songId,
     };
     for (final entry in uploads.entries) {
       if (entry.stage != UploadStage.published ||
           entry.opusPath == null ||
-          !catalog.contains(entry.publishedId) ||
+          !(entry.seenInCatalog || catalog.contains(entry.publishedId)) ||
           inUse.contains(entry.key)) {
         continue;
       }
@@ -546,9 +611,13 @@ class LibraryController extends ChangeNotifier {
     }
   }
 
-  /// Descarga lo que falta con cualquier conexión, también con datos móviles. Un fallo no interrumpe nada: se registra y se espera a la próxima sincronización.
+  /// Descarga lo que falta con cualquier conexión, también con datos móviles. Un fallo no interrumpe nada: se registra y se
+  /// espera a la próxima sincronización. Si ya se está descargando con un catálogo anterior, al acabar se hace otra ronda.
   Future<void> _downloadInBackground() async {
-    if (_downloading) return;
+    if (_downloading) {
+      if (!identical(_downloadCatalog, _catalog)) _downloadAgain = true;
+      return;
+    }
     try {
       await downloadForOffline();
     } catch (error) {
@@ -586,17 +655,17 @@ class LibraryController extends ChangeNotifier {
   /// Vuelve a subir un archivo con error.
   Future<void> retryUpload(String key) => uploads.retry(key);
 
-  /// Reproduce una subida: la canción pública si ya se publicó; si no, su copia Opus local.
+  /// Reproduce una subida: la canción pública si ya está en la biblioteca; si no, su copia Opus local (también recién
+  /// publicada, mientras no llega el catálogo que la trae).
   Future<void> playUpload(String key) async {
     final entry = uploads.entryOrNull(key);
     if (entry == null) {
       throw const AppException('Esa subida ya no está.');
     }
-    final publishedId = entry.publishedId;
-    var song = songOrNull(publishedId ?? key);
-    if (song == null && publishedId != null) {
+    var song = songOrNull(key);
+    if (song == null && entry.publishedId != null) {
       await load();
-      song = songOrNull(publishedId);
+      song = songOrNull(key);
     }
     if (song == null) {
       throw const AppException('Esa canción todavía no se puede reproducir.');
@@ -611,8 +680,8 @@ class LibraryController extends ChangeNotifier {
     return uploads.pause();
   }
 
-  /// Al volver a primer plano: comprueba enseguida lo que se está publicando y sigue cada 20 s, y retoma la revisión
-  /// de las ediciones pendientes si queda algo.
+  /// Al volver a primer plano: comprueba enseguida lo que se está publicando, y sigue haciéndolo mientras quede algo, y
+  /// retoma la revisión de las ediciones pendientes.
   void resumeUploads() {
     uploads.setForeground(true);
     edits.setForeground(true);
@@ -652,24 +721,36 @@ class LibraryController extends ChangeNotifier {
       ..start();
     notifyListeners();
     try {
-      final done = await source.downloadAll(
-        _catalog,
-        (_, _) {},
-        onDetail: _reportOffline,
-        cancel: cancel,
-      );
-      // Las portadas también, para verlas sin conexión. Un fallo aquí no anula la descarga del audio.
-      final store = covers;
-      if (store != null && !cancel.cancelled) {
+      var done = 0;
+      do {
+        _downloadAgain = false;
+        final wanted = _downloadCatalog = _catalog;
         try {
-          await store.downloadAll(referencedCovers);
+          done += await source.downloadAll(
+            wanted,
+            (_, _) {},
+            onDetail: _reportOffline,
+            cancel: cancel,
+          );
         } catch (error) {
-          debugPrint('biblioteca: portadas sin descargar: $error');
+          // Si mientras tanto ha llegado otro catálogo, la ronda siguiente lo intenta con él.
+          if (!_downloadAgain || cancel.cancelled) rethrow;
+          debugPrint('biblioteca: ronda de descargas sin acabar: $error');
         }
-      }
+        // Las portadas también, para verlas sin conexión. Un fallo aquí no anula la descarga del audio.
+        final store = covers;
+        if (store != null && !cancel.cancelled) {
+          try {
+            await store.downloadAll(referencedCovers);
+          } catch (error) {
+            debugPrint('biblioteca: portadas sin descargar: $error');
+          }
+        }
+      } while (_downloadAgain && !cancel.cancelled);
       return done;
     } finally {
       _lastDownloadCancelled = cancel.cancelled;
+      _downloadCatalog = null;
       _downloading = false;
       _offlineCancel = null;
       offlineProgress.value = null;

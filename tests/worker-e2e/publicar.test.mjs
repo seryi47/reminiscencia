@@ -45,9 +45,9 @@ const catalog = async () => (await api('/api/catalogo/latest', { method: 'GET' }
 const rowOf = async (id) => (await catalog()).songs.find((song) => song.id === id);
 const keys = async (bucket, prefix) => (await local.env[bucket].list({ prefix })).objects.map((object) => object.key);
 
-/** Sube como la APK y la web: URL firmada y PUT directo. Devuelve { uploadId, r2Key }. */
-async function upload(bytes, filename = 'Cancion.opus') {
-  const signed = await (await api('/api/upload/presign', { body: { filename, sizeBytes: bytes.length } })).json();
+/** Sube como la APK y la web: URL firmada (con lo que se sabe de la canción, `details`) y PUT directo. Devuelve { uploadId, r2Key }. */
+async function upload(bytes, filename = 'Cancion.opus', details = {}) {
+  const signed = await (await api('/api/upload/presign', { body: { filename, sizeBytes: bytes.length, ...details } })).json();
   assert.equal(signed.mode, 'simple');
   const put = await fetch(signed.uploadUrl, { method: 'PUT', body: bytes });
   assert.equal(put.status, 200);
@@ -175,6 +175,34 @@ describe('publicar sobre el motor real', () => {
     assert.equal((await catalog()).songs.filter((row) => row.sha256 === sha256(bytes)).length, 1);
   });
 
+  test('el envío pareció fallar y el móvil lo mandó dos veces: una sola canción, y no queda ninguna de las dos copias', async () => {
+    const bytes = opus();
+    const lost = await upload(bytes, 'Doble.opus', { title: 'Mandada dos veces' });
+    const { uploadId, r2Key } = await upload(bytes, 'Doble.opus', { title: 'Mandada dos veces' });
+    const { status, body } = await publish(songOf(bytes, 'Mandada dos veces', { upload_id: uploadId, r2_key: r2Key }));
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(await keys('PRIVATE_BUCKET', `entrada/${uploadId}/`), []);
+    await reconcileOrphanedUploads(local.env, { now: Date.now() + 660_000 });
+    assert.deepEqual(await keys('PRIVATE_BUCKET', `entrada/${lost.uploadId}/`), []);
+    assert.equal((await catalog()).songs.filter((row) => row.sha256 === sha256(bytes) || row.title === 'Mandada dos veces').length, 1);
+  });
+
+  test('otra grabación de una que ya está, mandada dos veces: 409, y el reconciliador no publica ninguna de las dos', async () => {
+    const bytes = opus();
+    const lost = await upload(bytes, 'La de siempre (directo).opus');
+    const { uploadId, r2Key } = await upload(bytes, 'La de siempre (directo).opus');
+    const { status, body } = await publish(songOf(bytes, 'La de siempre', { artist: 'Grupo Antiguo', duration_s: 181, upload_id: uploadId, r2_key: r2Key }));
+    assert.equal(status, 409, JSON.stringify(body));
+    assert.equal(body.code, 'duplicate');
+    assert.notEqual(body.same_content, true, 'es otra grabación');
+    const { version } = await catalog();
+    const summary = await reconcileOrphanedUploads(local.env, { now: Date.now() + 660_000 });
+    const about = summary.details.filter((detail) => [lost.uploadId, uploadId].includes(detail.uploadId));
+    assert.ok(about.every((detail) => !/^(published|moved)/.test(detail.outcome)), JSON.stringify(about));
+    assert.equal(await rowOf(songId(bytes)), undefined);
+    assert.equal((await catalog()).version, version);
+  });
+
   test('la de siempre otra vez: 409 con la que ya está, y la suya no se toca', async () => {
     const { uploadId, r2Key } = await upload(SEEDED);
     const { status, body } = await publish(songOf(SEEDED, 'La de siempre', { upload_id: uploadId, r2_key: r2Key }));
@@ -245,6 +273,29 @@ describe('reconciliador sobre el motor real', () => {
     assert.deepEqual(await keys('PRIVATE_BUCKET', `entrada/${uploadId}/`), []);
   });
 
+  test('…y con el título, el artista y el álbum que el móvil mandó al pedir la firma', async () => {
+    const bytes = opus();
+    await upload(bytes, 'KAROL-G-BbY-WOW.opus', { title: 'BbY WOW', artist: 'KAROL G', album: { id: 'PLprueba_1', name: 'Mañana será bonito' } });
+    const summary = await reconcileOrphanedUploads(local.env, { now: later(660) });
+    assert.equal(summary.errors, 0, JSON.stringify(summary));
+    const { songs, folders } = await catalog();
+    const row = songs.find((song) => song.id === songId(bytes));
+    assert.deepEqual([row?.title, row?.artist, row?.folder_id], ['BbY WOW', 'KAROL G', 'PLprueba_1']);
+    assert.equal(folders.find((folder) => folder.id === 'PLprueba_1')?.name, 'Mañana será bonito');
+    assert.ok((await audioBytes(songId(bytes))).bytes.equals(bytes));
+  });
+
+  test('una firma cuyo audio no llega nunca: no se publica nada, y al día siguiente no queda ni el manifiesto', async () => {
+    const signed = await (await api('/api/upload/presign', { body: { filename: 'Nunca.opus', sizeBytes: 5_000_000, title: 'Nunca llegó' } })).json();
+    const prefix = `entrada/${signed.uploadId}/`;
+    await reconcileOrphanedUploads(local.env, { now: later(23 * 3600) });
+    assert.deepEqual(await keys('PRIVATE_BUCKET', prefix), [`${prefix}manifiesto.json`]);
+    const summary = await reconcileOrphanedUploads(local.env, { now: later(25 * 3600) });
+    assert.ok(summary.details.some((detail) => detail.uploadId === signed.uploadId && detail.outcome === 'removed-empty'), JSON.stringify(summary));
+    assert.deepEqual(await keys('PRIVATE_BUCKET', prefix), []);
+    assert.ok(!(await catalog()).songs.some((song) => song.title === 'Nunca llegó'));
+  });
+
   test('una canción que quedó sin audio de antes lo recupera de su subida', async () => {
     const bytes = opus();
     const id = 'Sfeedfacefeedface';
@@ -273,6 +324,6 @@ describe('reconciliador sobre el motor real', () => {
 test('en todo este rato, ninguna canción se vio en el catálogo antes de que sonara', async () => {
   await sleep(100);
   assert.ok(watcher.reads() > 50, `el vigilante solo ha mirado ${watcher.reads()} veces`);
-  assert.ok(watcher.seen.size >= 13, `solo ha visto ${watcher.seen.size} canciones`);
+  assert.ok(watcher.seen.size >= 15, `solo ha visto ${watcher.seen.size} canciones`);
   assert.deepEqual(watcher.silent, []);
 });

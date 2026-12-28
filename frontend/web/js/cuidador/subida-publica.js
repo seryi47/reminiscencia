@@ -145,6 +145,9 @@ export async function sendOpusSmart(bytes, {
     try {
       const result = await sendOpusPresigned(bytes, {
         fileName,
+        title: titleFromFileName(fileName),
+        artist,
+        album,
         authFetch,
         // El PUT a R2 va contra una URL ABSOLUTA presigned de r2.cloudflarestorage.com: no puede usar el
         // fetchImpl del api client (prepone WORKER_API_BASE y rompe la URL). Usamos putFetchImpl, que por

@@ -368,6 +368,21 @@ describe('reconciliador: misma regla y sin estorbar al cliente (ADR-0059)', () =
     assert.ok(t.privateBucket.has('entrada/repe/Titanium-David-Guetta.opus'), 'no se borra nada que no esté publicado');
   });
 
+  test('enviada dos veces (directa, que pareció fallar, y por trozos) y rechazada por repetida: tampoco entra por la otra copia', async () => {
+    const existing = { id: 'S00000000000000d2', title: 'Titanium', artist: 'David Guetta', duration_s: 245, sha256: sha256(audio(33)), added_at: ago(48 * 60 * MIN) };
+    const t = setup({ songs: [existing] });
+    const bytes = audio(36);
+    await upload(t.privateBucket, bytes, { uploadId: 'directa', name: 'Titanium.opus', at: ago(20 * MIN) });
+    await t.privateBucket.put('entrada/por-trozos/0.part', bytes, { uploaded: ago(19 * MIN) });
+    await t.privateBucket.put('entrada/por-trozos/manifiesto.json', JSON.stringify({ nombre: 'Titanium.opus', partes: 1 }), { uploaded: ago(19 * MIN) });
+    // Otra canción que pesa exactamente lo mismo: no es una copia.
+    await upload(t.privateBucket, audio(37), { uploadId: 'otra', name: 'Otra.opus', at: ago(20 * MIN) });
+    const { status } = await t.publish({ title: 'Titanium', artist: 'David Guetta', duration_s: 245, sha256: sha256(bytes), size_bytes: bytes.length, upload_id: 'por-trozos' });
+    assert.equal(status, 409);
+    await reconcileOrphanedUploads(t.env);
+    assert.deepEqual(t.catalog().songs.map((song) => song.title), ['Titanium', 'Otra']);
+  });
+
   test('unos trozos sin manifiesto son una subida a medias: no se publica una canción cortada', async () => {
     const t = setup();
     await t.privateBucket.put('entrada/cortada/0.part', audio(35), { uploaded: ago(60 * MIN) });
@@ -415,5 +430,75 @@ describe('reconciliador: misma regla y sin estorbar al cliente (ADR-0059)', () =
     assert.deepEqual(body.entries.map(({ uploadId, bytes }) => [uploadId, bytes]), [['pendiente', 20_000]]);
     assert.ok(body.oldest_age_sec >= 180 && body.oldest_age_sec < 240, String(body.oldest_age_sec));
     assert.equal(body.last_reconcile, null);
+  });
+});
+
+describe('lo que la app sabe de la canción viaja con la subida directa (ADR-0059)', () => {
+  const R2_CREDS = { R2_ACCOUNT_ID: 'abcdef1234567890abcdef1234567890', R2_ACCESS_KEY_ID: 'AKIAEJEMPLO', R2_SECRET_ACCESS_KEY: 'secretoejemplodeprueba' };
+
+  /** Pide la firma con `details` y, con `bytes`, sube el audio adonde le dicen. Devuelve el manifiesto guardado, o null. */
+  async function send(t, details, bytes = null, at = ago(20 * MIN)) {
+    const { status, data } = await t.post('/api/upload/presign', { filename: 'KAROL G — «BbY WOW».mp3', sizeBytes: 20_000, ...details });
+    assert.equal(status, 200, JSON.stringify(data));
+    if (bytes) await t.privateBucket.put(data.r2Key, bytes, { uploaded: at });
+    const manifest = t.privateBucket.text(`entrada/${data.uploadId}/manifiesto.json`);
+    return { ...data, manifest: manifest && JSON.parse(manifest) };
+  }
+
+  test('la app no llega a publicar: la canción entra con su título, su artista y su álbum, no con el nombre del fichero', async () => {
+    const t = setup({ env: R2_CREDS });
+    const bytes = audio(60);
+    const { r2Key } = await send(t, { title: 'BbY WOW (año 2)', artist: 'KAROL G', album: { id: 'PLabc_123', name: 'Mañana será bonito' } }, bytes);
+    assert.match(r2Key, /\/KAROL-G-BbY-WOW-\.mp3$/, 'el nombre del objeto no sirve de título');
+    const summary = await reconcileOrphanedUploads(t.env);
+    assert.equal(summary.published, 1, JSON.stringify(summary));
+    const { songs, folders } = t.catalog();
+    assert.deepEqual([songs[0].title, songs[0].artist, songs[0].folder_id], ['BbY WOW (año 2)', 'KAROL G', 'PLabc_123']);
+    assert.deepEqual(folders.map(({ id, name }) => [id, name]), [['PLabc_123', 'Mañana será bonito']]);
+    assert.deepEqual(entradas(t.privateBucket), []);
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('si la app publica, no queda ni el manifiesto', async () => {
+    const t = setup({ env: R2_CREDS });
+    const bytes = audio(61);
+    const { r2Key, uploadId } = await send(t, { title: 'Una', artist: 'X' }, bytes);
+    const { status } = await t.publish({ title: 'Una', artist: 'X', sha256: sha256(bytes), size_bytes: bytes.length, r2_key: r2Key, upload_id: uploadId });
+    assert.equal(status, 200);
+    assert.deepEqual(entradas(t.privateBucket), []);
+  });
+
+  test('sin datos no se guarda nada; los que no valen se arreglan o se dejan fuera, y nunca impiden subir', async () => {
+    const t = setup({ env: R2_CREDS });
+    for (const details of [{}, { title: '  ' }, { title: 7, artist: ['X'], album: 'PL1' }, { artist: 'X' }]) {
+      assert.equal((await send(t, details)).manifest, null, JSON.stringify(details));
+    }
+    assert.deepEqual((await send(t, { title: ' Dos\nlíneas ', artist: 'a'.repeat(300), album: { id: '../fuera', name: 'Álbum' } })).manifest,
+      { nombre: 'Dos líneas', artist: 'a'.repeat(200) });
+    t.privateBucket.hooks.beforePut = () => { throw new Error('R2 no responde'); };
+    assert.equal((await send(t, { title: 'Una' })).manifest, null);
+  });
+
+  test('los 10 minutos que se le dejan a la app cuentan desde que llega el audio, no desde la firma', async () => {
+    const t = setup({ env: R2_CREDS });
+    const { uploadId, r2Key } = await send(t, { title: 'Con poca cobertura' });
+    const manifest = t.privateBucket.objects.get(`entrada/${uploadId}/manifiesto.json`);
+    manifest.uploaded = ago(14 * MIN);
+    await t.privateBucket.put(r2Key, audio(63), { uploaded: ago(3 * MIN) });
+    assert.equal((await reconcileOrphanedUploads(t.env)).waiting, 1);
+    assert.equal(t.catalog().songs.length, 0);
+    assert.equal((await reconcileOrphanedUploads(t.env, { now: Date.now() + 8 * MIN })).published, 1);
+  });
+
+  test('si el audio no llega, el manifiesto se borra al día; antes no', async () => {
+    const t = setup({ env: R2_CREDS });
+    const { uploadId } = await send(t, { title: 'Nunca llegó' });
+    await upload(t.privateBucket, audio(62, 500), { uploadId: 'diminuta', at: ago(48 * 60 * MIN) });
+    const at = (hours) => reconcileOrphanedUploads(t.env, { now: Date.now() + hours * 60 * MIN });
+    assert.equal((await at(23)).cleaned, 0);
+    assert.ok(t.privateBucket.has(`entrada/${uploadId}/manifiesto.json`));
+    assert.equal((await at(25)).cleaned, 1);
+    assert.deepEqual(entradas(t.privateBucket), ['entrada/diminuta/cancion.opus'], 'un audio sin publicar no se borra nunca');
+    assert.equal(t.catalog().songs.length, 0);
   });
 });

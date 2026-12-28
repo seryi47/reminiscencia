@@ -2,6 +2,7 @@
 
 - Estado: **implementada y probada** (2026-11-13). Suites verdes: web `node --test tests/web-unit/*.test.mjs` 1016/1016; APK `flutter test` 620/620. Falta la verificación en vivo del usuario (dispositivo real + Spotify real), que no se puede hacer desde el entorno de desarrollo.
 - Fecha: 2026-11-13.
+- Ampliada por [ADR-0060](ADR-0060-un-reproductor-que-no-se-queda-parado.md) (2026-12-28). La espera sin cobertura sigue igual; cambian los reintentos, los avisos y cuándo se pasa a otra canción.
 - Relacionadas: [ADR-0036](ADR-0036-estabilidad-del-reproductor.md) (estabilidad del reproductor), [ADR-0044](ADR-0044-transferir-musica-desde-spotify.md) (Transferir música), [ADR-0045](ADR-0045-apk-conversor-directo.md) (APK conversor directo), [ADR-0026](ADR-0026-albumes-orden-seleccion-duplicados.md) (regla de duplicados), [ADR-0028](ADR-0028-contrato-comun-y-busqueda.md) (normalización común), [ADR-0031](ADR-0031-audio-por-el-worker.md) (direcciones de audio).
 
 ## Contexto

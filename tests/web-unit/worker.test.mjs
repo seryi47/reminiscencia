@@ -299,7 +299,12 @@ describe('portadas al instante', () => {
   test('si el índice cambia en cada intento, 503 tras los reintentos', async () => {
     const bucket = fakeR2();
     bucket.seed(COVER_INDEX_KEY, '{}');
-    bucket.hooks.beforePut = (key) => { if (key === COVER_INDEX_KEY) bucket.seed(COVER_INDEX_KEY, '{}'); };
+    let others = 0;
+    bucket.hooks.beforePut = (key) => {
+      if (key !== COVER_INDEX_KEY) return;
+      others += 1;
+      bucket.seed(COVER_INDEX_KEY, JSON.stringify({ [FOLDER]: `portadas/${FOLDER}-${String(others).padStart(16, '0')}.jpg` }));
+    };
     const sleeps = [];
     await assert.rejects(
       updateCoverIndex(bucket, SONG, `portadas/${SONG}-0123456789abcdef.jpg`, { attempts: 3, sleep: async (ms) => { sleeps.push(ms); } }),
@@ -356,7 +361,7 @@ describe('audio público por el Worker (ADR-0031)', () => {
     assert.equal(response.headers.get('accept-ranges'), 'bytes');
     assert.equal(response.headers.get('cache-control'), 'public, max-age=31536000, immutable');
     assert.equal(response.headers.get('content-length'), '1000');
-    assert.match(response.headers.get('etag'), /^"v\d+"$/);
+    assert.equal(response.headers.get('etag'), `"${createHash('md5').update(BYTES).digest('hex')}"`);
     assert.equal(response.headers.get(API_HEADER), '1');
     // Sin Origin (la APK, el elemento <audio>): se atiende, sin CORS.
     assert.equal(response.headers.get('access-control-allow-origin'), null);
@@ -405,7 +410,7 @@ describe('audio público por el Worker (ADR-0031)', () => {
       assert.deepEqual(await bytesOf(response), BYTES.slice(start, end + 1), header);
       const get = publicBucket.calls.find((item) => item.op === 'get');
       assert.deepEqual(get.options.range, { offset: start, length: end - start + 1 }, header);
-      assert.deepEqual(get.options.onlyIf, { etagMatches: 'v1' }, header);
+      assert.deepEqual(get.options.onlyIf, { etagMatches: publicBucket.objects.get(get.key).etag }, header);
     }
   });
 

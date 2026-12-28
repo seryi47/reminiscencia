@@ -215,16 +215,13 @@ describe('sendOpusSmart (presigned-first + fallback chunked)', () => {
     assert.equal(FEATURE_PRESIGNED_UPLOAD, true);
   });
 
-  test('happy path: presign + PUT + complete + resultado con via=presigned', async () => {
+  test('happy path: firma (con título, artista y álbum) + PUT + resultado con via=presigned', async () => {
     await withFakeCrypto(async () => {
       const calls = [];
       const authFetch = async (path, init) => {
         calls.push({ path, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
         if (path === '/api/upload/presign') {
           return okJson({ ok: true, mode: 'simple', uploadUrl: 'https://r2.example/u', r2Key: 'entrada/x/a.opus' });
-        }
-        if (path === '/api/upload/complete') {
-          return okJson({ ok: true, r2Key: 'entrada/x/a.opus' });
         }
         throw new Error(`authFetch inesperado a ${path}`);
       };
@@ -234,13 +231,17 @@ describe('sendOpusSmart (presigned-first + fallback chunked)', () => {
         throw new Error(`PUT inesperado a ${url}`);
       };
       const bytes = new Uint8Array(1024);
-      const result = await sendOpusSmart(bytes, { fileName: 'a.opus', uploadId: 'u1', authFetch, fetchImpl });
+      const result = await sendOpusSmart(bytes, {
+        fileName: 'Mediterráneo.opus', artist: 'Serrat', album: { id: 'F1', name: 'Clásicos' }, uploadId: 'u1', authFetch, fetchImpl,
+      });
       assert.equal(result.via, 'presigned');
       assert.equal(result.r2Key, 'entrada/x/a.opus');
       assert.equal(result.ok, true);
-      assert.equal(calls.filter((c) => c.path === '/api/upload/presign').length, 1);
-      assert.equal(calls.filter((c) => c.path === 'https://r2.example/u').length, 1);
-      assert.equal(calls.filter((c) => c.path === '/api/upload/complete').length, 1);
+      assert.deepEqual(calls.map((c) => c.path), ['/api/upload/presign', 'https://r2.example/u']);
+      // Si la página se cierra antes de publicar, el servidor publica con esto (ADR-0059).
+      assert.equal(calls[0].body.title, 'Mediterráneo');
+      assert.equal(calls[0].body.artist, 'Serrat');
+      assert.deepEqual(calls[0].body.album, { id: 'F1', name: 'Clásicos' });
     });
   });
 

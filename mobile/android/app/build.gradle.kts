@@ -54,6 +54,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Otro identificador que la app de verdad (ADR-0060). Las pruebas en un teléfono (integration_test/) instalan
+            // esta versión y, al acabar, la desinstalan con todos sus datos: con el mismo identificador se llevarían por
+            // delante la app del usuario, sus listas y sus canciones guardadas.
+            applicationIdSuffix = ".pruebas"
+        }
         release {
             signingConfig = if (keyPropertiesFile.exists()) {
                 signingConfigs.getByName("release")

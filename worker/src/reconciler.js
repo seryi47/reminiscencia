@@ -10,7 +10,8 @@
 //        b) Si no, y lleva más de `publishAfterSec`: la publica con el título del manifiesto o del nombre del fichero.
 //           Antes no, para que la publique el cliente, que es quien sabe el título, el artista y la duración de verdad.
 //        c) Si es una repetida de otra, la marca (`duplicada.json`) y no vuelve a intentarlo.
-//        d) Lo que no se sabe qué es se deja como está: aquí no se borra nada que no esté ya publicado.
+//        d) Lo que no se sabe qué es se deja como está: aquí no se borra ningún audio que no esté ya publicado. Sí el
+//           manifiesto de una subida firmada cuyo audio no llegó en un día.
 //   3) Guarda el resumen en `metrics/reconciler_last.json` (GET /api/admin/salud-subidas).
 //
 // Cumple la misma regla que el cliente (ADR-0059): primero el audio en `audio/<id>.opus` y después la canción, con
@@ -34,7 +35,10 @@ const MIN_PUBLISHABLE_BYTES = 10 * 1024;
 /** Espera por el candado: a diferencia de un cliente, aquí no hay nadie mirando. */
 const LOCK_WAIT_MS = 8000;
 
-/** Lee el manifiesto si existe: { nombre: "Canción.opus", partes: N, artist?, album?: { id, name } } (upload-core.js). */
+/**
+ * Lee el manifiesto si existe: { nombre, partes?: N, artist?, album?: { id, name } }. Lo escriben /api/subir (upload-core.js,
+ * con `partes`) y la firma de la subida directa (upload-presign.js).
+ */
 async function readManifest(bucket, upload) {
   if (!upload.manifestKey) return null;
   const obj = await bucket.get(upload.manifestKey);
@@ -106,6 +110,7 @@ export async function reconcileOrphanedUploads(env, opts = {}) {
     published: 0,
     waiting: 0,
     rejected: 0,
+    cleaned: 0,
     stale: 0,
     skipped_young: 0,
     errors: 0,
@@ -139,6 +144,12 @@ export async function reconcileOrphanedUploads(env, opts = {}) {
       note(`stale-${reason}`, { ...extra, ageHours: Math.round(ageSec / 3600) });
     };
     try {
+      if (upload.manifestKey && upload.keys.length === 1 && ageSec > ageMaxHours * 3600) {
+        await removeUpload(env.PRIVATE_BUCKET, upload);
+        summary.cleaned += 1;
+        note('removed-empty');
+        continue;
+      }
       if (upload.size < MIN_PUBLISHABLE_BYTES) { giveUp('tiny', { bytes: upload.size }); continue; }
       const manifest = await readManifest(env.PRIVATE_BUCKET, upload);
       if (!isComplete(upload, manifest)) { giveUp('incomplete', { bytes: upload.size }); continue; }

@@ -83,4 +83,29 @@ void main() {
       expect(text, contains('plataforma: Exception: Future sin catch'));
     },
   );
+
+  test('una descarga cortada queda en una línea: no tapa los errores de verdad', () async {
+    final path = '${tmp.path}/errores.log';
+    final log = logIn(path);
+    final previousFlutter = FlutterError.onError;
+    final previousPlatform = PlatformDispatcher.instance.onError;
+    try {
+      installErrorHandlers(log);
+      for (final message in [
+        'Content size below specified contentLength. 100 bytes written but expected 200.',
+        'No content even though contentLength was specified to be greater than 0: 200.',
+      ]) {
+        PlatformDispatcher.instance.onError!(HttpException(message), StackTrace.current);
+      }
+      PlatformDispatcher.instance.onError!(const HttpException('HTTP 500'), StackTrace.current);
+      await log.record('fin', 'fin');
+    } finally {
+      FlutterError.onError = previousFlutter;
+      PlatformDispatcher.instance.onError = previousPlatform;
+    }
+    final lines = File(path).readAsLinesSync();
+    expect(lines.take(2), everyElement(contains('descarga cortada: HttpException: ')));
+    expect(lines[2], contains('plataforma: HttpException: HTTP 500'));
+    expect(lines[3], contains('error_log_test.dart'), reason: 'los demás, con su traza');
+  });
 }

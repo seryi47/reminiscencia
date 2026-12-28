@@ -147,9 +147,10 @@ class _HomeostasiaSheetState extends State<_HomeostasiaSheet> {
 
   // Resumen de la cola de subidas («1 de 2 publicadas»), el mismo que muestra «Tu biblioteca».
   void _onUploads() {
-    if (!mounted || _status == null) return;
-    final summary = widget.services.library.uploads.summary;
-    if (summary.isNotEmpty) setState(() => _status = summary);
+    final uploads = widget.services.library.uploads;
+    // Lo publicado se quita solo de la lista: aquí se queda dicho cómo acabó.
+    if (!mounted || _status == null || uploads.entries.isEmpty) return;
+    setState(() => _status = uploads.summary);
   }
 
   Future<void> _importYoutube() async {

@@ -20,7 +20,7 @@ describe('subida presigned (ADR-0052)', () => {
     assert.equal(got, AUDIO_SHA);
   });
 
-  test('happy path simple: presign → PUT → complete', async () => {
+  test('con un solo PUT: firma y PUT, sin cerrar nada', async () => {
     const calls = [];
     const authFetch = makeAuthFetch(async (path, init) => {
       calls.push({ path, body: JSON.parse(init.body) });
@@ -31,9 +31,6 @@ describe('subida presigned (ADR-0052)', () => {
           uploadUrl: 'https://abc.r2.cloudflarestorage.com/presigned?X-Amz-Signature=xx',
           expiresAt: Math.floor(Date.now() / 1000) + 900,
         }), { status: 200 });
-      }
-      if (path === '/api/upload/complete') {
-        return new Response(JSON.stringify({ ok: true, r2Key: 'entrada/uuid-123/cancion.opus' }), { status: 200 });
       }
       return new Response('no', { status: 404 });
     });
@@ -48,7 +45,72 @@ describe('subida presigned (ADR-0052)', () => {
     assert.equal(result.sizeBytes, AUDIO_BYTES.length);
     assert.equal(putCalls.length, 1);
     assert.equal(putCalls[0].method, 'PUT');
-    assert.equal(calls.length, 2);
+    // El audio ya está: pedir /api/upload/complete solo añadía una petición que podía fallar y hacer que se mandara dos veces.
+    assert.deepEqual(calls, [{
+      path: '/api/upload/presign',
+      body: { filename: 'cancion.opus', sizeBytes: AUDIO_BYTES.length, contentType: 'audio/ogg' },
+    }]);
+  });
+
+  test('el título, el artista y el álbum van ya con la firma, por si la página se cierra antes de publicar', async () => {
+    let body;
+    const authFetch = makeAuthFetch(async (path, init) => {
+      body = JSON.parse(init.body);
+      return new Response(JSON.stringify({ ok: true, mode: 'simple', r2Key: 'entrada/u/x.opus', uploadUrl: 'https://abc/x' }), { status: 200 });
+    });
+    await sendOpusPresigned(AUDIO_BYTES, {
+      fileName: 'x.opus',
+      title: 'Mediterráneo',
+      artist: 'Joan Manuel Serrat',
+      album: { id: 'Fserrat', name: 'Serrat', cover: 'covers/x.jpg' },
+      authFetch,
+      fetchImpl: async () => new Response(null, { status: 200 }),
+    });
+    assert.equal(body.title, 'Mediterráneo');
+    assert.equal(body.artist, 'Joan Manuel Serrat');
+    assert.deepEqual(body.album, { id: 'Fserrat', name: 'Serrat' });
+  });
+
+  test('en varias partes: cada una con su etiqueta, y se cierra', async () => {
+    const calls = [];
+    const authFetch = makeAuthFetch(async (path, init) => {
+      calls.push({ path, body: JSON.parse(init.body) });
+      if (path === '/api/upload/complete') return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response(JSON.stringify({
+        ok: true, mode: 'multipart', r2Key: 'entrada/u/x.opus', s3UploadId: 'mp-1', chunkBytes: 6,
+        parts: [{ partNumber: 1, uploadUrl: 'https://abc/1' }, { partNumber: 2, uploadUrl: 'https://abc/2' }],
+      }), { status: 200 });
+    });
+    const sent = [];
+    const fetchImpl = async (url, init) => {
+      sent.push([url, Array.from(init.body)]);
+      return new Response(null, { status: 200, headers: { etag: `"${url.at(-1)}"` } });
+    };
+    await sendOpusPresigned(AUDIO_BYTES, { fileName: 'x.opus', authFetch, fetchImpl });
+    assert.deepEqual(sent, [
+      ['https://abc/1', [1, 2, 3, 4, 5, 6]],
+      ['https://abc/2', [7, 8, 9, 10]],
+    ]);
+    assert.deepEqual(calls.map((call) => call.path), ['/api/upload/presign', '/api/upload/complete']);
+    assert.deepEqual(calls[1].body, {
+      r2Key: 'entrada/u/x.opus',
+      s3UploadId: 'mp-1',
+      parts: [{ partNumber: 1, etag: '"1"' }, { partNumber: 2, etag: '"2"' }],
+    });
+  });
+
+  test('si no se puede cerrar una subida en varias partes, falla: sin cerrarla el audio no existe', async () => {
+    const authFetch = makeAuthFetch(async (path) => (path === '/api/upload/complete'
+      ? new Response(JSON.stringify({ ok: false, error: 'No se ha podido cerrar.' }), { status: 500 })
+      : new Response(JSON.stringify({
+        ok: true, mode: 'multipart', r2Key: 'entrada/u/x.opus', s3UploadId: 'mp-1', chunkBytes: 100,
+        parts: [{ partNumber: 1, uploadUrl: 'https://abc/1' }],
+      }), { status: 200 })));
+    const fetchImpl = async () => new Response(null, { status: 200, headers: { etag: '"1"' } });
+    await assert.rejects(
+      sendOpusPresigned(AUDIO_BYTES, { fileName: 'x.opus', authFetch, fetchImpl }),
+      (err) => err instanceof PresignedUploadError && err.phase === 'complete-http' && err.message === 'No se ha podido cerrar.',
+    );
   });
 
   test('presign 503 lanza PresignedUploadError con phase presign-503', async () => {

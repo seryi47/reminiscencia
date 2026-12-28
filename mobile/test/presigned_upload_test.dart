@@ -28,7 +28,7 @@ void main() {
   final bytes = Uint8List.fromList(List<int>.generate(1024, (i) => i % 256));
   final expectedSha = sha256.convert(bytes).toString();
 
-  test('happy path simple: presign → PUT → complete', () async {
+  test('de una vez: se pide la firma y se manda; no hay nada que cerrar (ADR-0059)', () async {
     final calls = <String>[];
     final mock = MockClient((request) async {
       calls.add('${request.method} ${request.url.path}');
@@ -45,9 +45,6 @@ void main() {
       if (request.url.host == 'abc.r2.cloudflarestorage.com') {
         return http.Response('', 200);
       }
-      if (request.url.path == '/api/upload/complete') {
-        return http.Response(jsonEncode({'ok': true, 'r2Key': 'entrada/uuid-1/cancion.opus'}), 200, headers: {'content-type': 'application/json'});
-      }
       return http.Response('no', 404);
     });
     final uploader = PresignedUploader(baseUrl: baseUrl, authStore: _FakeAuthStore('pass'), httpClient: mock);
@@ -55,8 +52,52 @@ void main() {
     expect(result.sha256, equals(expectedSha));
     expect(result.sizeBytes, equals(bytes.length));
     expect(result.r2Key, equals('entrada/uuid-1/cancion.opus'));
-    expect(calls, contains('POST /api/upload/presign'));
-    expect(calls, contains('POST /api/upload/complete'));
+    expect(result.uploadId, 'uuid-1');
+    expect(calls, ['POST /api/upload/presign', 'PUT /presigned']);
+    uploader.close();
+  });
+
+  test('por partes (más de 100 MB): cada trozo a su dirección y, al final, se cierra con todas', () async {
+    final sent = <int>[];
+    Map<String, dynamic>? closed;
+    final mock = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/api/upload/presign') {
+        return http.Response(jsonEncode({
+          'ok': true,
+          'mode': 'multipart',
+          'uploadId': 'uuid-2',
+          's3UploadId': 's3-2',
+          'r2Key': 'entrada/uuid-2/cancion.opus',
+          'chunkBytes': 1000,
+          'parts': [
+            for (final n in [1, 2])
+              {'partNumber': n, 'uploadUrl': 'https://abc.r2.cloudflarestorage.com/parte-$n', 'sizeBytes': n == 1 ? 1000 : 24},
+          ],
+        }), 200);
+      }
+      if (path.startsWith('/parte-')) {
+        sent.addAll(request.bodyBytes);
+        return http.Response('', 200, headers: {'etag': '"${path.substring(1)}"'});
+      }
+      if (path == '/api/upload/complete') {
+        closed = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(jsonEncode({'ok': true}), 200);
+      }
+      return http.Response('no', 404);
+    });
+    final uploader = PresignedUploader(baseUrl: baseUrl, authStore: _FakeAuthStore('pass'), httpClient: mock);
+    final result = await uploader.uploadBytes(bytes, fileName: 'cancion.opus');
+    expect(sent, bytes);
+    expect(closed, {
+      'r2Key': 'entrada/uuid-2/cancion.opus',
+      's3UploadId': 's3-2',
+      'parts': [
+        {'partNumber': 1, 'etag': '"parte-1"'},
+        {'partNumber': 2, 'etag': '"parte-2"'},
+      ],
+    });
+    expect(result.uploadId, 'uuid-2');
     uploader.close();
   });
 

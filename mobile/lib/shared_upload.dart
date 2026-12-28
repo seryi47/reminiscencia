@@ -182,10 +182,13 @@ class UploadItemResult {
   final String? sha256;
   final double? durationS;
   final int? sizeBytes;
+
+  /// Dónde ha quedado el audio en el almacén: `entrada/<uploadId>/`. Con la subida directa el id lo pone el Worker, no la
+  /// app, así que solo se sabe al terminar de enviar; null si no se envió. Mandar el de la app era la causa de los 404 de
+  /// las canciones recién descargadas: el Worker buscaba el audio donde no estaba (ADR-0059).
   final String? uploadId;
-  // Key completa en R2 cuando la subida fue presigned (`entrada/<uploadId>/<filename>`). El
-  // UploadTracker la manda al Worker como `r2_key` para el move privado→público con `get` directo
-  // (R2 strongly-consistent), evitando `list` que es eventually consistent.
+
+  /// Clave completa del fichero (`entrada/<uploadId>/<nombre>`) si la subida fue directa a R2.
   final String? r2Key;
   final String? convertedPath;
   final String? artist;
@@ -404,7 +407,14 @@ class SharedUploader {
     var running = 0;
     Completer<void>? sendFinished;
 
-    void add(int index, UploadOutcome outcome, String message, {_ConvertedJob? job}) {
+    void add(
+      int index,
+      UploadOutcome outcome,
+      String message, {
+      _ConvertedJob? job,
+      String? storedAs,
+      String? r2Key,
+    }) {
       final file = files[index];
       final item = _item(
         file.name,
@@ -414,7 +424,8 @@ class SharedUploader {
         sha256: job?.sha256,
         durationS: job?.durationS,
         sizeBytes: job?.sizeBytes,
-        uploadId: job?.uploadId,
+        uploadId: storedAs,
+        r2Key: r2Key,
         convertedPath: job?.output.path,
         artist: file.artist,
         albumId: file.youtubePlaylistId,
@@ -449,7 +460,14 @@ class SharedUploader {
         );
         // Antes de avisar: lo que aún no se ha empezado ya no se intenta.
         if (sent.connectionLost) stopReason ??= _lostConnectionMessage;
-        add(index, sent.item.outcome, sent.item.message, job: job);
+        add(
+          index,
+          sent.item.outcome,
+          sent.item.message,
+          job: job,
+          storedAs: sent.storageUploadId,
+          r2Key: sent.r2Key,
+        );
       } catch (error) {
         add(
           index,
@@ -627,11 +645,6 @@ class SharedUploader {
         artist: artist,
         uploadId: uploadId,
       );
-      // `uploadId` final = id REAL en el bucket privado del Worker (ADR-0052 fix 2026-12-25 p.m.):
-      //   - flujo clásico (/api/subir): coincide con el `uploadId` del cliente (viaja en X-Subida-Id).
-      //   - flujo presigned: el Worker generó su propio id en `/api/upload/presign`.
-      // El UploadTracker lo añade como `upload_id` al payload de `/api/buzon/publish` para que el Worker
-      // mueva el audio del privado al público en O(1) sin escanear el bucket.
       return _item(
         name,
         title,
@@ -640,7 +653,7 @@ class SharedUploader {
         sha256: digest,
         durationS: durationS,
         sizeBytes: sizeBytes,
-        uploadId: sent.storageUploadId ?? uploadId,
+        uploadId: sent.storageUploadId,
         r2Key: sent.r2Key,
         convertedPath: opus.path,
         artist: artist,
@@ -656,7 +669,6 @@ class SharedUploader {
         sha256: digest,
         durationS: durationS,
         sizeBytes: sizeBytes,
-        uploadId: uploadId,
         convertedPath: opus.path,
         artist: artist,
         albumId: albumId,
@@ -666,8 +678,7 @@ class SharedUploader {
   }
 
   /// Envía un Opus y traduce los fallos de red o de la web a un resultado. Los demás errores se lanzan.
-  /// `storageUploadId` es el id real bajo el que el audio quedó en el bucket privado del Worker
-  /// (`entrada/<storageUploadId>/`) — usado luego por `/api/buzon/publish` para el move privado→público O(1).
+  /// `storageUploadId` y `r2Key` dicen dónde ha quedado (ver [UploadItemResult.uploadId]).
   Future<({UploadItemResult item, bool connectionLost, String? storageUploadId, String? r2Key})> _sendItem(
     File opus,
     String name,
@@ -755,11 +766,8 @@ class SharedUploader {
   /// Envía el Opus en trozos, en orden y con el mismo X-Subida-Id ([uploadId], un UUID v7 en el orden de la cola).
   /// Lee un trozo cada vez: no carga el archivo entero.
   ///
-  /// Devuelve el `storageUploadId` — el id bajo el que el audio queda en el bucket privado del Worker
-  /// (`entrada/<storageUploadId>/`). Es `uploadId` (el del cliente) cuando se usa el flujo clásico, o el id
-  /// generado por el Worker en el presign cuando la rama presigned triunfa. El `UploadTracker` lo adjunta en el
-  /// payload de `/api/buzon/publish` como `upload_id` para que el Worker mueva el audio en O(1) sin escanear
-  /// el bucket (ADR-0052 fix 2026-12-25 p.m.).
+  /// Devuelve dónde ha quedado: `storageUploadId` es [uploadId] si fue por trozos, o el que puso el Worker si fue
+  /// directa a R2 (entonces también `r2Key`).
   Future<({String storageUploadId, String? r2Key})> _sendFile(
     File opus,
     String name,
@@ -778,7 +786,14 @@ class SharedUploader {
     // ahorra trozos + bandwidth del Worker. Si cae con 503/auth/net/put, seguimos con el flujo clásico sin
     // molestar al usuario. La publicación en el catálogo (`/api/buzon/publish`) la hace el UploadTracker
     // después con los metadatos ya expuestos en `UploadItemResult`.
-    final presigned = await _trySendPresigned(opus, name, onPart);
+    final presigned = await _trySendPresigned(
+      opus,
+      name,
+      onPart,
+      albumId: albumId,
+      albumName: albumName,
+      artist: artist,
+    );
     if (presigned != null) return (storageUploadId: presigned.uploadId, r2Key: presigned.r2Key);
     final parts = (length + chunkBytes - 1) ~/ chunkBytes;
     final id = uploadId;
@@ -824,8 +839,11 @@ class SharedUploader {
   Future<({String uploadId, String r2Key})?> _trySendPresigned(
     File opus,
     String name,
-    void Function(int part, int parts) onPart,
-  ) async {
+    void Function(int part, int parts) onPart, {
+    String? albumId,
+    String? albumName,
+    String artist = '',
+  }) async {
     if (!kFeaturePresignedUpload) return null;
     final store = authStore;
     if (store == null) return null;
@@ -840,7 +858,14 @@ class SharedUploader {
       // Progreso: no sabemos cuándo R2 recibió cada byte sin TransferProgress. Marcamos "una parte" al terminar
       // para que la barra se complete; el UploadTracker ya pinta "Publicándose…" al pasar al siguiente estado.
       onPart(0, 1);
-      final result = await uploader.upload(opus, fileName: name);
+      final result = await uploader.upload(
+        opus,
+        fileName: name,
+        title: titleFromFileName(name),
+        artist: artist,
+        albumId: albumId,
+        albumName: albumName,
+      );
       onPart(0, 1);
       return (uploadId: result.uploadId, r2Key: result.r2Key);
     } on PresignedUploadException catch (error) {

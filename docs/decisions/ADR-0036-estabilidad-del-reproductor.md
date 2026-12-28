@@ -2,6 +2,7 @@
 
 - Estado: aceptada (rama `feature/estabilidad-apk`, 2026-11-10; pendiente de fusionar en main). Comprobada en el emulador (Android 15) con una sesión de 50 minutos, llamadas simuladas, `am kill`, arranques en frío y modo avión, y en la web con Chrome sin cabeza. **Sin probar en un teléfono real** (los gestores de batería de cada fabricante y Doze durante horas no se pueden reproducir en el emulador).
 - Fecha: 2026-11-10.
+- Ampliada por [ADR-0060](ADR-0060-un-reproductor-que-no-se-queda-parado.md) (2026-12-28): plazos en todas las esperas, reintentos y avisos que dicen lo que pasa.
 - Relacionadas: [ADR-0021](ADR-0021-buscar-en-youtube.md) (Escuchar de YouTube), [ADR-0031](ADR-0031-audio-por-el-worker.md) (direcciones del audio y respaldos), [ADR-0033](ADR-0033-descargas-y-subidas-en-movil.md) (descargas sin conexión).
 
 ## Contexto
@@ -52,7 +53,7 @@ La canción fantasma y los cierres son **solo de la APK**.
   3. si no, salta a la siguiente canción que pueda sonar sin red;
   4. si no queda ninguna, pausa con un aviso.
 - **Órdenes que no se cuelgan:**
-  - `playAt` siempre recarga la cola, nunca busca.
+  - `playAt` siempre recarga la cola, nunca busca. (Ya no: en la misma lista busca, con un plazo y nunca hacia una canción que ha fallado; ADR-0060.)
   - Siguiente, anterior y saltar a un punto esperan como mucho 5 s (`kSeekWait`).
 - **Al abrir no hay nada cargado:** se quitan la precarga y su aviso.
   - `library_controller.dart`: fuera `_applyQueue`, `_prepareAudio`, `retryAudio`, `audioNotice` y `describeAudioError`.

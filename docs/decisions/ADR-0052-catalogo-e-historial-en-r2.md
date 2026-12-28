@@ -179,10 +179,10 @@ Se añaden tres rutas al Worker para quitar ancho de banda y CPU del plano calie
 
 El audio Opus ya **no pasa por el Worker** en subidas: el cliente firma una URL SigV4 contra R2 y hace `PUT` directo al bucket privado `reminiscencia-audio-privado`. El Worker sólo firma la URL y recibe el aviso de "completado" con los metadatos.
 
-- `POST /api/upload/presign` (`X-Auth` obligatorio): body `{filename, sizeBytes, contentType}`. Si `sizeBytes ≤ 100 MB`, devuelve `{mode:'simple', uploadId, r2Key, uploadUrl, expiresAt}` con una URL firmada válida 15 minutos. Si es mayor, inicia un `CreateMultipartUpload` contra R2, devuelve `{mode:'multipart', uploadId, s3UploadId, r2Key, chunkBytes, parts:[{partNumber, uploadUrl, sizeBytes}, ...], expiresAt}`. La key en R2 es `entrada/<uuid>/<filename>.opus`, consistente con el flujo histórico para no tocar el consumidor de `entrada/`.
-- `POST /api/upload/complete` (`X-Auth` obligatorio): body `{r2Key, s3UploadId?, parts?:[{etag, partNumber}, ...]}`. En modo simple no hay `parts`; en multipart, confirma el ensamblaje con R2. Responde `{ok, r2Key}`.
+- `POST /api/upload/presign` (`X-Auth` obligatorio): body `{filename, sizeBytes, contentType, title?, artist?, album?: {id, name}}` (los tres últimos, desde ADR-0059: se guardan en `entrada/<uuid>/manifiesto.json` por si el cliente no llega a publicar). Si `sizeBytes ≤ 100 MB`, devuelve `{mode:'simple', uploadId, r2Key, uploadUrl, expiresAt}` con una URL firmada válida 15 minutos. Si es mayor, inicia un `CreateMultipartUpload` contra R2, devuelve `{mode:'multipart', uploadId, s3UploadId, r2Key, chunkBytes, parts:[{partNumber, uploadUrl, sizeBytes}, ...], expiresAt}`. La key en R2 es `entrada/<uuid>/<filename>.opus`, consistente con el flujo histórico para no tocar el consumidor de `entrada/`.
+- `POST /api/upload/complete` (`X-Auth` obligatorio): body `{r2Key, s3UploadId?, parts?:[{etag, partNumber}, ...]}`. Confirma el ensamblaje con R2; responde `{ok, r2Key}`. Desde ADR-0059 los clientes solo lo llaman en modo multipart: con un solo PUT no hay nada que cerrar.
 
-Después de `complete`, el cliente llama a `POST /api/buzon/publish` como siempre con los metadatos (sha256, title, artist, duration_s, size_bytes, codec:'opus', folder_id?, source?).
+Después, el cliente llama a `POST /api/buzon/publish` como siempre con los metadatos (sha256, title, artist, duration_s, size_bytes, codec:'opus', folder_id?, source?).
 
 **Configuración necesaria** (si faltan, los dos endpoints responden `503` con mensaje claro y el cliente debe caer al flujo `/api/subir` clásico):
 

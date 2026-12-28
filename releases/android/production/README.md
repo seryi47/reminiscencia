@@ -4,13 +4,13 @@ Aquí van los APK firmados con la clave de publicación de la app Android (`es.o
 
 ## Qué contiene
 
-- `reminiscencia-<versión>-<arquitectura>.apk`: resultado de `flutter build apk --release --split-per-abi`, uno por arquitectura (`arm64-v8a`, `armeabi-v7a`, `x86_64`), firmados con la clave de producción.
+- `reminiscencia-<versión>-<arquitectura>.apk`: uno por arquitectura (`arm64-v8a`, `armeabi-v7a`, `x86_64`) y el `universal`, que vale para todos los teléfonos, firmados con la clave de producción.
 
 ## Reglas
 
 - Todas las versiones van firmadas con la misma clave. Android solo instala una actualización si su firma coincide con la de la versión ya instalada.
 - Huella SHA-256 del certificado de producción (referencia): `8f305105155f87056d858948614bfc4e114d9dc67a6e3e57dbb4679de46b657c`.
-- Los APK no se versionan en Git (`.gitignore` excluye `releases/**/*.apk`). Se publican en la release `android-vX.Y.Z` y como artefactos `apk-produccion-<arquitectura>` del workflow [android](../../../.github/workflows/android.yml).
+- Los APK no se versionan en Git (`.gitignore` excluye `releases/**/*.apk`). Se publican en R2 (de ahí se actualizan los teléfonos), en la release `android-vX.Y.Z` y como artefactos `apk-produccion-<arquitectura>` del workflow [android](../../../.github/workflows/android.yml).
 
 ## Comprobar la firma
 

@@ -6,9 +6,10 @@ name: android
 #     Los pushes hechos por otros workflows con GITHUB_TOKEN no lanzan workflows, pero ninguno toca mobile/.
 #   - Ejecución manual (workflow_dispatch): análisis, pruebas y APK de depuración. Si están los secretos
 #     de firma, también el APK de producción. No publica nada.
-#   - Etiqueta android-vX.Y.Z: lo anterior y, además, la release de GitHub con el APK de depuración, los tres
-#     APK de producción (uno por arquitectura: arm64-v8a, armeabi-v7a y x86_64) y SHA256SUMS.txt.
-#     Cada teléfono solo necesita el suyo; arm64-v8a es el de la mayoría.
+#   - Etiqueta android-vX.Y.Z: compila los cuatro APK de producción (uno por arquitectura: arm64-v8a, armeabi-v7a y
+#     x86_64, y el universal), pone cada uno en R2 (de ahí se actualizan los teléfonos) y crea la release de GitHub con
+#     los cuatro y SHA256SUMS.txt. No repite las pruebas: espera a que acaben las del push a main del mismo commit y, si
+#     no están en verde, no publica nada.
 # Secretos de firma (nombres exactos; los valores nunca van al repositorio):
 #   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
 
@@ -91,8 +92,8 @@ jobs:
   depurar:
     name: Depuración
     needs: version
-    # En tags no hacemos depurar: el código ya se validó en el push a main que precedió al tag (web-unit + backend + android.yml);
-    # así `producción` arranca YA y el release sale en ~7 min en vez de ~12. En main/PR seguimos corriendo depurar como gate.
+    # En las etiquetas no se repite: lo hace el push a main del mismo commit, y antes de publicar se comprueba que ha acabado
+    # en verde (paso «Pruebas del mismo commit, en verde»). Así producción arranca ya y la release sale en ~7 min en vez de ~12.
     if: github.event_name != 'push' || github.ref_type != 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -136,7 +137,7 @@ jobs:
 
       - name: Preparar artefacto de depuración
         env:
-          NOMBRE: ${{ steps.version.outputs.nombre }}
+          NOMBRE: ${{ needs.version.outputs.nombre }}
         run: |
           mkdir -p dist
           cp mobile/build/app/outputs/flutter-apk/app-debug.apk "dist/reminiscencia-${NOMBRE}-debug.apk"
@@ -150,16 +151,17 @@ jobs:
           if-no-files-found: error
 
   produccion:
-    # Matrix 2026-12-25: 4 variantes en paralelo (antes: 1 job secuencial, ~5 min).
-    # Cada matrix job compila su APK propio y lo sube con artefact-name `apk-produccion-<target>`.
-    # El job `publicar` ya descarga los 5 artefactos por separado, así que el contrato de salida
-    # se conserva. Wall-clock aproximado: antes ~5 min · ahora ~3 min (lo que tarda el más lento).
+    # Cuatro variantes a la vez, cada una en su job: compila su APK y lo sube como artefacto `apk-produccion-<target>`, que
+    # es lo que recoge `publicar`.
     name: Producción (${{ matrix.target }})
     needs: version
     # Solo a mano o con etiqueta: en cada push o pull request basta con el APK de depuración.
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/android-v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # leer el resultado de las pruebas del mismo commit
     strategy:
       # Si un ABI falla, los otros terminan igual: así vemos todos los errores de la release en una sola pasada.
       fail-fast: false
@@ -326,6 +328,28 @@ jobs:
           path: dist/${{ matrix.target }}/
           if-no-files-found: error
 
+      # Lo que va detrás pone la versión en los teléfonos. Una etiqueta no repite las pruebas, así que antes se mira que las del
+      # push a main del mismo commit han acabado en verde. Suelen acabar a la vez que esta compilación: casi no se espera.
+      - name: Pruebas del mismo commit, en verde
+        if: steps.secretos.outputs.listo == 'true' && startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          estado="sin pruebas"
+          for _ in $(seq 1 60); do
+            estado="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/android.yml/runs?head_sha=${commit}&branch=main&event=push" \
+              --jq '.workflow_runs[0] // empty | "\(.status) \(.conclusion // "")"')" || estado="GitHub no responde"
+            case "$estado" in
+              "completed success") echo "Las pruebas de ${commit} están en verde."; exit 0 ;;
+              completed*) break ;;
+            esac
+            sleep 15
+          done
+          echo "::error title=No se publica::Las pruebas de ${commit} en main no están en verde (${estado:-no hay ninguna ejecución}). Etiqueta un commit de main que las haya pasado: docs/android/RELEASE.md."
+          exit 1
+
       # Progressive publish por R2 (25-dic-2026). Solo en tag android-v* (en workflow_dispatch sin tag no publicamos):
       # cada matrix-job sube su APK + actualiza su manifest arch-específico (`latest-<target>.json`) en cuanto termina.
       # La APK del usuario con ese arch ve la actualización INMEDIATAMENTE, sin esperar al resto de matrix-jobs ni al
@@ -382,12 +406,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Descargar apk-depuracion
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: apk-depuracion
-          path: entrega/depuracion
-
       - name: Descargar apk-produccion-arm64-v8a
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -415,12 +433,12 @@ jobs:
       - name: Reunir ficheros y comprobar sumas
         run: |
           mkdir -p entrega/ficheros
-          find entrega/depuracion entrega/produccion -name '*.apk' -exec cp {} entrega/ficheros/ \;
-          if [ "$(find entrega/ficheros -name '*.apk' | wc -l)" -ne 5 ]; then
-            echo "::error::Se esperaban cinco APK: uno de depuración, tres de producción por arquitectura y uno universal (ADR-0047: crítico para el updater)."
+          find entrega/produccion -name '*.apk' -exec cp {} entrega/ficheros/ \;
+          if [ "$(find entrega/ficheros -name '*.apk' | wc -l)" -ne 4 ]; then
+            echo "::error::Se esperaban cuatro APK: tres por arquitectura y el universal (ADR-0047: crítico para el updater)."
             exit 1
           fi
-          for sumas in entrega/depuracion/SHA256SUMS.txt entrega/produccion/*/SHA256SUMS.txt; do
+          for sumas in entrega/produccion/*/SHA256SUMS.txt; do
             (cd "$(dirname "$sumas")" && sha256sum -c SHA256SUMS.txt)
           done
           (cd entrega/ficheros && sha256sum -- *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
@@ -435,4 +453,4 @@ jobs:
             entrega/ficheros/*.apk entrega/ficheros/SHA256SUMS.txt \
             --verify-tag \
             --title "Reminiscencia Android ${TAG#android-v}" \
-            --notes "APK de producción firmado, uno por arquitectura (arm64-v8a, armeabi-v7a y x86_64; arm64-v8a es el de la mayoría de teléfonos), y APK de depuración. Verifica la descarga con SHA256SUMS.txt. Procedimiento: docs/android/RELEASE.md."
+            --notes "APK de producción firmado, uno por arquitectura (arm64-v8a, el de la mayoría de teléfonos, armeabi-v7a y x86_64) y el universal, que vale para todos. Verifica la descarga con SHA256SUMS.txt. Procedimiento: docs/android/RELEASE.md."

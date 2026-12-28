@@ -148,6 +148,60 @@ void main() {
     expect(sleeps.first.inSeconds, greaterThanOrEqualTo(1));
   });
 
+  group('si el catálogo que llega no sirve, espera cada vez más en vez de pedirlo otra vez al momento', () {
+    late List<int> waits;
+    late List<Object> errors;
+    late int version;
+
+    setUp(() {
+      waits = [];
+      errors = [];
+      version = 6;
+    });
+
+    /// El servidor contesta siempre al momento con la v7.
+    Future<void> watch(Future<void> Function(CatalogLatest catalog) onUpdate, {required int until}) async {
+      final enough = Completer<void>();
+      final watcher = CatalogWatcher(
+        client: WorkerCatalogClient(
+          auth: _MemoryAuth(''),
+          client: _MockClient((_) async => _json(200, {'version': 7, 'folders': <Object>[], 'songs': <Object>[]})),
+          routes: routes,
+        ),
+        getVersion: () => version,
+        onUpdate: onUpdate,
+        onError: errors.add,
+        sleep: (wait) async {
+          waits.add(wait.inSeconds);
+          if (waits.length >= until && !enough.isCompleted) enough.complete();
+        },
+      )..start();
+      await enough.future.timeout(const Duration(seconds: 5));
+      await watcher.stop();
+    }
+
+    test('el teléfono no puede guardarlo (disco lleno): y cuando puede, la cuenta vuelve a empezar', () async {
+      var full = true;
+      await watch((catalog) async {
+        if (full) {
+          if (waits.length == 6) full = false;
+          throw Exception('No space left on device');
+        }
+        version = catalog.version;
+      }, until: 8);
+      expect(waits.take(7), [1, 2, 4, 8, 16, 30, 30]);
+      expect(waits[7], 1, reason: 'se ha guardado; lo que viene después es otra cosa');
+      expect(errors.take(7), everyElement(isA<Exception>()));
+    });
+
+    test('es la versión que ya se tenía', () async {
+      version = 7;
+      await watch((_) async {}, until: 3);
+      expect(waits, [1, 2, 4]);
+      expect(errors, hasLength(3));
+    });
+  });
+
   test('CatalogWatcher se detiene al llamar stop() incluso si está en espera', () async {
     final mock = _MockClient((_) async => _empty(204));
     final client = WorkerCatalogClient(auth: _MemoryAuth(''), client: mock, routes: routes);

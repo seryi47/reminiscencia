@@ -1,6 +1,7 @@
 """Contrato de los disparadores de android.yml: todo cambio de mobile/ que llega a main se analiza, se prueba y
-compila el APK de depuración (antes solo corría a mano o con una etiqueta android-v*)."""
+compila el APK de depuración (antes solo corría a mano o con una etiqueta android-v*). Y de lo que publica una etiqueta."""
 
+import re
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
@@ -42,6 +43,40 @@ def test_production_apk_only_on_demand_or_with_a_release_tag():
     production = _block(text, "\n  produccion:\n", "\n    steps:\n")
 
     assert "if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/android-v')" in production
+
+
+def test_a_tag_only_reaches_the_phones_after_its_tests_passed_on_main():
+    """La etiqueta no repite las pruebas: sin esta espera, una versión con pruebas en rojo llegaría a los móviles."""
+    production = _block(_text("android.yml"), "\n  produccion:\n", "\n  publicar:\n")
+
+    assert "actions: read" in production
+    gate = production.index("- name: Pruebas del mismo commit, en verde")
+    assert gate < production.index("- name: Publicar APK ${{ matrix.target }} en R2")
+    assert production.count("releases/android/latest-") == production[gate:].count("releases/android/latest-")
+    step = _block(production, "- name: Pruebas del mismo commit, en verde", "\n      # Progressive publish")
+    assert '"completed success"' in step
+    assert step.rstrip().endswith("exit 1")
+
+
+def test_the_release_only_asks_for_files_that_a_tag_builds():
+    """En una etiqueta no se compila el APK de depuración: pedirlo dejó sin release de GitHub la 1.4.83 y la 1.4.84."""
+    text = _text("android.yml")
+    debug = _block(text, "\n  depurar:\n", "\n  produccion:\n")
+    release = text[text.index("\n  publicar:\n"):]
+    targets = re.findall(r"- target: (\S+)", text)
+
+    assert "github.ref_type != 'tag'" in debug
+    assert sorted(targets) == ["arm64-v8a", "armeabi-v7a", "universal", "x86_64"]
+    assert sorted(re.findall(r"name: apk-(\S+)", release)) == sorted(f"produccion-{target}" for target in targets)
+    assert f"-ne {len(targets)} ]" in release
+
+
+def test_only_the_version_job_reads_its_own_steps():
+    """La versión la calcula otro job: `steps.version` fuera de él es un texto vacío (el APK salía sin número)."""
+    text = _text("android.yml")
+    version = _block(text, "\n  version:\n", "\n  depurar:\n")
+
+    assert text.count("steps.version.") == version.count("steps.version.")
 
 
 def test_flutter_is_not_duplicated_in_the_backend_workflow():

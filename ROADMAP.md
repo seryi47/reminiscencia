@@ -15,7 +15,7 @@ Estado a 2026-11-03, según `main`: web y APK sin usuarios y con el aspecto de S
 | 2. Motor de audio | En curso | Experimento objetivo de compresión (cinco grabaciones, 2026-10-31) | — | Prueba perceptual MUSHRA; variantes en GitHub Releases; silencios, picos y calidad de señal |
 | 3. Servicio y administración | En curso | Catálogo; importación; publicación y despublicación por incidencias, probadas con incidencias reales; buzón de subida (`buzon.yml`, ADR-0014), probado por las vías privada y pública; subida desde la web y la APK por `/api/subir` (ADR-0017), probada en producción; administración retirada | — | Cola compartida del buzón con `biblioteca.yml`; borrado de canciones |
 | 4. Web pública | Implementada sin usuarios | Interfaz sin usuarios con el aspecto de Spotify (ADR-0015, DESIGN 3.0): listas y «Me gusta» en este navegador, uso sin conexión, «Subir canciones» para todos por `/api/subir` (ADR-0017), portadas y álbumes (ADR-0016) e «Importar desde Internet Archive» (incidencia, lista de bloqueo de 42 entradas); desplegada desde `main` | — | Lectores de pantalla y dispositivos reales; `added_at` en los datos públicos; llevar listas a otro navegador (DESIGN §15) |
-| 5. Android | En curso | App 1.2.6+10 sin usuarios, con el aspecto de Spotify, listas y «Me gusta» en el teléfono, copia sin conexión, «Subir canciones» para todos por `/api/subir` (ADR-0017) e importación de YouTube desde Homeostasia; análisis, pruebas y APK de depuración validados en CI | — | Release `android-v1.2.4`; firma de producción en CI (requiere recuperar/configurar la clave sin subirla al repositorio); pruebas en dispositivo físico |
+| 5. Android | En uso | App 1.4.85 sin usuarios, con el aspecto de Spotify, listas y «Me gusta» en el teléfono, copia sin conexión, «Subir canciones» para todos (ADR-0052 y ADR-0059) e importación de YouTube desde Homeostasia; se publica firmada desde la CI con una etiqueta y se actualiza sola | — | Pasar las pruebas de `mobile/integration_test/` también en la CI |
 | 6. Investigación de campo | Pendiente | — | — | Decidir cómo se estudian las hipótesis sin el registro del estudio (ADR-0015); protocolo y aprobación ética; estudio piloto |
 
 ## Fase 0: investigación (en curso)
@@ -57,7 +57,7 @@ Se trabaja en paralelo, cada frente en su propia rama, y se integra en `main` po
 | Investigación | Referencias verificadas por DOI y estado del arte; metodología del piloto; seguridad y RGPD | En curso: bibliografía, RESEARCH, METHODOLOGY y SECURITY en `main` como borradores; sin protocolo aprobado |
 | Documentación técnica | ARCHITECTURE, DATABASE (modelo entidad-relación), PLAYER, AUDIO_ENGINE, GITHUB_STORAGE | Al día con ADR-0015, ADR-0016 y ADR-0017 (2026-11-03): ARCHITECTURE, DATABASE, GITHUB_STORAGE y PLAYER. La parte 2 de AUDIO_ENGINE describe el reproductor retirado y queda marcada como tal |
 | Pruebas de extremo a extremo | Navegador: escucha, subida, uso sin conexión, accesibilidad y medidas | Rehechas para ADR-0015 en `tests/web-e2e/` (`funcional`, `a11y` y `medidas`); `web-e2e.yml` en verde sobre `ae22479` |
-| Compilación de APK en GitHub Actions | Artefactos de depuración y producción; carpetas `releases/android/debug` y `production` | En curso: `android.yml` y las carpetas están en `main`; la release lleva un APK por arquitectura. Sin ninguna ejecución todavía |
+| Compilación de APK en GitHub Actions | Artefactos de depuración y producción; carpetas `releases/android/debug` y `production` | Hecho: `android.yml` compila, firma y publica con cada etiqueta `android-vX.Y.Z` (`docs/android/RELEASE.md`) |
 
 ## Fase 3: servicio y administración (en curso)
 - [x] Catálogo versionado en el repositorio como fuente de verdad (ADR-0007).
@@ -99,9 +99,9 @@ Se trabaja en paralelo, cada frente en su propia rama, y se integra en `main` po
 - [x] Listas, favoritos, ajustes persistentes, diseño de tableta e icono propio (integrado el 2026-10-31). El modo paciente se retiró en la 1.2.0 (ADR-0015).
 - [x] Versión 1.2.0+3: sin usuarios, aspecto de la app de Spotify, «Me gusta», «Subir canciones» (en `main` el 2026-11-03). Desde `b148b74` (merge `3d97a37`) sube para todos por `/api/subir`, como la web (ADR-0017).
 - [x] Release por etiqueta con un APK de producción por arquitectura (`arm64-v8a`, `armeabi-v7a` y `x86_64`) y `SHA256SUMS.txt`.
-- [ ] Etiqueta `android-v1.2.4` y su release en GitHub.
+- [x] Releases por etiqueta en GitHub, firmadas en la CI desde la 1.4.18 (2026-11-21).
 - [x] Workflow `android.yml` en `main`: análisis, pruebas, APK de depuración y de producción, y release por etiqueta `android-vX.Y.Z`.
-- [ ] Primera ejecución de `android.yml` en GitHub Actions. Todavía no hay ninguna, y el APK de producción necesita cuatro secretos de firma que hoy no existen en el repositorio.
+- [x] `android.yml` en GitHub Actions, con los cuatro secretos de firma configurados desde el 2026-11-21.
 - [x] Reproducción en streaming y en segundo plano, notificación y auriculares (emulador Android 15).
 - [x] Copia para escuchar sin conexión, probada con la red apagada.
 - [x] APK 1.1.0 firmada para producción (clave de subida propia).

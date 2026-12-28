@@ -1,11 +1,9 @@
-// Helper de subida directa a R2 con URL firmada desde la APK (ADR-0052 ampliación 2026-11-26).
-// El audio no pasa por el Worker: el móvil firma la URL en `/api/upload/presign`, sube con PUT directo,
-// y confirma en `/api/upload/complete`. Si el Worker responde 503 (secretos R2 no configurados), el
-// caller debe caer al flujo clásico de SharedUploader.
-//
-// Esta clase está preparada pero NO cableada por defecto a `shared_upload.dart`: se activa cambiando
-// una línea cuando el administrador añada los secretos R2_* al Worker.
+// Subida directa a R2 con URL firmada desde la APK (ADR-0052 ampliación 2026-11-26).
+// El audio no pasa por el Worker: el móvil pide la URL en `/api/upload/presign`, sube con PUT directo y, solo si va en varias
+// partes, lo cierra en `/api/upload/complete`. Si algo falla (el Worker responde 503 sin los secretos de R2, no hay
+// contraseña, se corta la red…), SharedUploader sigue por trozos (`/api/subir`).
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -35,6 +33,14 @@ class PresignedUploadResult {
   final String uploadId;
 }
 
+/// Tiempo máximo de las peticiones cortas (firmar y confirmar).
+const Duration kPresignTimeout = Duration(seconds: 30);
+
+/// Tiempo máximo para subir [bytes]: con mala cobertura una canción cabe de sobra (20 KB/s, y nunca menos de minuto y
+/// medio). Sin tope, una conexión muerta dejaba la subida en «Subiendo…» para siempre y con ella toda la cola.
+Duration presignedPutTimeout(int bytes) =>
+    Duration(seconds: 90 + bytes ~/ (20 * 1024));
+
 class PresignedUploader {
   PresignedUploader({
     required this.baseUrl,
@@ -48,13 +54,36 @@ class PresignedUploader {
   final http.Client _http;
   final bool _ownsHttp;
 
-  Future<PresignedUploadResult> upload(File file, {String? fileName}) async {
+  /// [title], [artist] y el álbum se guardan con la subida: si la app no llega a publicarla, el servidor la publica con ellos
+  /// (ADR-0059). Son opcionales.
+  Future<PresignedUploadResult> upload(
+    File file, {
+    String? fileName,
+    String title = '',
+    String artist = '',
+    String? albumId,
+    String? albumName,
+  }) async {
     final bytes = await file.readAsBytes();
     final name = fileName ?? file.uri.pathSegments.last;
-    return uploadBytes(bytes, fileName: name);
+    return uploadBytes(
+      bytes,
+      fileName: name,
+      title: title,
+      artist: artist,
+      albumId: albumId,
+      albumName: albumName,
+    );
   }
 
-  Future<PresignedUploadResult> uploadBytes(Uint8List bytes, {required String fileName}) async {
+  Future<PresignedUploadResult> uploadBytes(
+    Uint8List bytes, {
+    required String fileName,
+    String title = '',
+    String artist = '',
+    String? albumId,
+    String? albumName,
+  }) async {
     final shaHex = sha256.convert(bytes).toString();
     final sizeBytes = bytes.length;
     final auth = await authStore.withAuth();
@@ -62,7 +91,14 @@ class PresignedUploader {
     final presign = await _postJson(
       path: '/api/upload/presign',
       headers: headers,
-      body: {'filename': fileName, 'sizeBytes': sizeBytes, 'contentType': 'audio/ogg'},
+      body: {
+        'filename': fileName,
+        'sizeBytes': sizeBytes,
+        'contentType': 'audio/ogg',
+        if (title.isNotEmpty) 'title': title,
+        if (artist.isNotEmpty) 'artist': artist,
+        if (albumId != null && albumName != null) 'album': {'id': albumId, 'name': albumName},
+      },
       phase: 'presign',
     );
     if (presign['ok'] != true) {
@@ -73,7 +109,7 @@ class PresignedUploader {
     List<Map<String, dynamic>> partsOut = [];
     if (mode == 'simple') {
       final uploadUrl = presign['uploadUrl'] as String;
-      final put = await _http.put(Uri.parse(uploadUrl), body: bytes);
+      final put = await _put(uploadUrl, bytes, phase: 'put-simple');
       if (put.statusCode < 200 || put.statusCode >= 300) {
         throw PresignedUploadException('PUT simple falló', phase: 'put-simple', statusCode: put.statusCode);
       }
@@ -85,7 +121,7 @@ class PresignedUploader {
         final start = (n - 1) * chunkBytes;
         final end = (start + chunkBytes).clamp(0, bytes.length);
         final slice = bytes.sublist(start, end);
-        final put = await _http.put(Uri.parse(part['uploadUrl'] as String), body: slice);
+        final put = await _put(part['uploadUrl'] as String, slice, phase: 'put-multipart');
         if (put.statusCode < 200 || put.statusCode >= 300) {
           throw PresignedUploadException('PUT multipart parte $n falló', phase: 'put-multipart', statusCode: put.statusCode);
         }
@@ -96,16 +132,28 @@ class PresignedUploader {
         partsOut.add({'partNumber': n, 'etag': etag});
       }
     }
-    final completeBody = <String, dynamic>{'r2Key': r2Key};
+    // Con un solo PUT no hay nada que cerrar: el audio ya está. Pedirlo igual hacía que un corte justo ahí lo mandara entero
+    // otra vez, por trozos.
     if (mode == 'multipart') {
-      completeBody['s3UploadId'] = presign['s3UploadId'];
-      completeBody['parts'] = partsOut;
+      await _postJson(
+        path: '/api/upload/complete',
+        headers: headers,
+        body: {'r2Key': r2Key, 's3UploadId': presign['s3UploadId'], 'parts': partsOut},
+        phase: 'complete',
+      );
     }
-    await _postJson(path: '/api/upload/complete', headers: headers, body: completeBody, phase: 'complete');
     // uploadId es la segunda parte de r2Key = entrada/<uploadId>/<filename>. El Worker lo garantiza en presign.
     final parts = r2Key.split('/');
     final uploadId = parts.length >= 2 ? parts[1] : (presign['uploadId'] as String? ?? '');
     return PresignedUploadResult(r2Key: r2Key, sha256: shaHex, sizeBytes: sizeBytes, uploadId: uploadId);
+  }
+
+  Future<http.Response> _put(String url, Uint8List bytes, {required String phase}) async {
+    try {
+      return await _http.put(Uri.parse(url), body: bytes).timeout(presignedPutTimeout(bytes.length));
+    } on TimeoutException {
+      throw PresignedUploadException('La subida se quedó parada.', phase: '$phase-network');
+    }
   }
 
   Future<Map<String, dynamic>> _postJson({
@@ -117,9 +165,13 @@ class PresignedUploader {
     final uri = baseUrl.replace(path: path);
     http.Response response;
     try {
-      response = await _http.post(uri, headers: headers, body: jsonEncode(body));
+      response = await _http
+          .post(uri, headers: headers, body: jsonEncode(body))
+          .timeout(kPresignTimeout);
     } on SocketException catch (e) {
       throw PresignedUploadException('Error de red: ${e.message}', phase: '$phase-network');
+    } on TimeoutException {
+      throw PresignedUploadException('El servidor no responde.', phase: '$phase-network');
     }
     if (response.statusCode == 503) {
       throw PresignedUploadException('Subida directa no configurada en el servidor.', phase: '$phase-503', statusCode: 503);

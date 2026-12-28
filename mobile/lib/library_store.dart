@@ -13,6 +13,7 @@ import 'auth_store.dart';
 import 'cover_index.dart';
 import 'local_audio.dart';
 import 'offline_downloads.dart';
+import 'opus_file.dart';
 import 'shared_http.dart';
 import 'song.dart';
 import 'worker_catalog_client.dart';
@@ -68,6 +69,10 @@ abstract interface class LibrarySource {
   /// Borra el audio guardado de una canción de la web. No toca la lista ni las canciones locales.
   Future<void> deleteCachedAudio(String id);
 
+  /// Guarda una copia de [audio] como audio de la canción de la web [id], igual que si se hubiera descargado (ADR-0059): lo
+  /// que se sube desde este teléfono suena sin pedir nada a la red. [audio] no se toca. Si ya estaba guardado, no hace nada.
+  Future<void> keepAudio(String id, File audio);
+
   /// Ids de las canciones que fallaron en la última ronda de descarga offline y que, de momento, [downloadAll] salta
   /// para no hacer bucle (ADR 2026-12-22). Mapa id → última razón conocida; se consulta para enseñar al usuario qué
   /// canciones no se bajaron. Las claves no son pistas de qué canción es en sí, solo su id en el catálogo.
@@ -98,6 +103,12 @@ class LibraryStore implements LibrarySource {
 
   /// Canciones que se descargan a la vez (ADR-0033).
   final int concurrency;
+
+  /// Un «.part» que no se toca desde antes de este momento es de una sesión anterior y sobra; uno posterior puede estar
+  /// escribiéndose. Con margen, porque la fecha de un fichero solo tiene precisión de segundos.
+  final DateTime _leftoverBefore = DateTime.now().subtract(
+    const Duration(seconds: 2),
+  );
 
   /// Número de cada descarga en curso, para el nombre de su «.part».
   static int _partSeq = 0;
@@ -237,13 +248,42 @@ class LibraryStore implements LibrarySource {
       latest = await _catalog.getLatest(ifNoneMatch: '');
       if (latest == null) return null;
     }
-    final jsonText = jsonEncode(latest.body);
-    await _invalidateStaleAudio(dir, jsonText);
-    await catalogFile.writeAsString(jsonText, flush: true);
-    if (latest.etag.isNotEmpty) {
-      await prefs.setString(kCatalogEtagPreferenceKey, latest.etag);
+    return _saveCatalog(latest);
+  }
+
+  /// Versión más nueva guardada en esta sesión, y la fila de escrituras del catálogo.
+  int _newestSaved = 0;
+  Future<void> _saving = Future<void>.value();
+
+  /// Guarda un catálogo del Worker como copia local y devuelve el que queda. De uno en uno, porque puede llegar por dos
+  /// caminos a la vez (la lectura normal y el tiempo real): una lectura lenta no pisa con el de antes al que acaba de llegar.
+  Future<LibraryData> _saveCatalog(CatalogLatest catalog) {
+    final saved = _saving.then((_) => _saveCatalogNow(catalog));
+    _saving = saved.then<void>((_) {}, onError: (Object _) {});
+    return saved;
+  }
+
+  Future<LibraryData> _saveCatalogNow(CatalogLatest catalog) async {
+    final dir = await _dir();
+    final file = File('${dir.path}/catalog.json');
+    if (catalog.version < _newestSaved && await file.exists()) {
+      return _parseCatalog(await file.readAsString(), fromNetwork: true);
     }
-    return _parseCatalog(jsonText, fromNetwork: true);
+    final jsonText = jsonEncode(catalog.body);
+    // Antes de guardar nada: uno que esta versión de la app no entiende no sustituye al último bueno.
+    final data = _parseCatalog(jsonText, fromNetwork: true);
+    await _invalidateStaleAudio(dir, jsonText);
+    // Aparte y renombrado: si el sistema cierra la app a media escritura, sigue estando la copia de antes. Sin esto, la
+    // biblioteca no se podía abrir sin conexión hasta volver a tener red.
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsString(jsonText, flush: true);
+    await temp.rename(file.path);
+    _newestSaved = catalog.version;
+    if (catalog.etag.isNotEmpty) {
+      final prefs = await _prefsLoader();
+      await prefs.setString(kCatalogEtagPreferenceKey, catalog.etag);
+    }
+    return data;
   }
 
   /// Extrae la versión numérica del ETag `W/"vN"` o `"vN"` y la compara con la del JSON local.
@@ -267,18 +307,7 @@ class LibraryStore implements LibrarySource {
   /// Aplica un catálogo recibido del Worker (p.ej. del watcher long-poll, ADR-0052): guarda el JSON como
   /// copia local y persiste el ETag de la versión nueva para que la próxima lectura sea 304 si no cambia.
   /// Devuelve `LibraryData` listo para publicar por el stream del controller.
-  Future<LibraryData> applyRemote(CatalogLatest catalog) async {
-    final dir = await _dir();
-    final catalogFile = File('${dir.path}/catalog.json');
-    final jsonText = jsonEncode(catalog.body);
-    await _invalidateStaleAudio(dir, jsonText);
-    await catalogFile.writeAsString(jsonText, flush: true);
-    if (catalog.etag.isNotEmpty) {
-      final prefs = await _prefsLoader();
-      await prefs.setString(kCatalogEtagPreferenceKey, catalog.etag);
-    }
-    return _parseCatalog(jsonText, fromNetwork: true);
-  }
+  Future<LibraryData> applyRemote(CatalogLatest catalog) => _saveCatalog(catalog);
 
   /// Compara el catálogo NUEVO que estamos a punto de persistir con el ANTIGUO en disco y borra el audio
   /// cacheado de las canciones cuyo campo `audio` cambió (p. ej. tras recortar una canción por ADR-0053,
@@ -500,22 +529,11 @@ class LibraryStore implements LibrarySource {
     return File('${audioDir.path}/${song.id}.opus');
   }
 
-  /// Hay fichero local Y su tamaño parece completo. Se usa un suelo por duración (mismo umbral 3500 B/s de
-  /// `_downloadOne`, ADR-0046) para evitar el caso en el que `LockCachingAudioSource` del reproductor dejó un
-  /// `.opus` parcial y la descarga offline lo daría por bueno (bug detectado 2026-12-19). Para canciones
-  /// locales o sin duración, solo comprueba existencia.
+  /// Hay fichero local y está entero ([isWholeOpus]): si `LockCachingAudioSource` del reproductor dejara un `.opus` parcial, la descarga
+  /// offline no lo daría por bueno (bug detectado 2026-12-19). De las canciones sin duración solo se comprueba que existe.
   Future<bool> isCached(Song song) async {
     final file = await audioFile(song);
-    if (!await file.exists()) return false;
-    final actual = await file.length();
-    if (actual <= 0) return false;
-    if (song.durationS > 1) {
-      const minOpusBytesPerSecond = 3500;
-      final floor = (song.durationS * minOpusBytesPerSecond).round();
-      return actual >= floor;
-    }
-    // Canciones locales o sin duración: existencia es suficiente (el reproductor tolera).
-    return true;
+    return await file.exists() && await isWholeOpus(file, song.durationS);
   }
 
   @override
@@ -534,8 +552,12 @@ class LibraryStore implements LibrarySource {
     return ids;
   }
 
-  /// Borra los `.part` que quedaron a medias si el sistema cerró la app durante una descarga offline (en un fallo normal
-  /// ya se borran solos). Se llama al empezar [downloadAll]: así no se acumulan en la carpeta de audio. Best-effort.
+  /// Borra los `.part` que quedaron a medias si el sistema cerró la app durante una descarga (en un fallo normal ya se
+  /// borran solos). Se llama al empezar [downloadAll]: así no se acumulan en la carpeta de audio. Best-effort.
+  ///
+  /// Solo los de antes de abrir la app. El reproductor guarda la canción que suena en su propio `<id>.opus.part` y lo
+  /// renombra al acabar: hasta la 1.4.84 cada sincronización se lo borraba, y la canción no quedaba guardada aunque se
+  /// hubiera oído entera (ADR-0059).
   Future<void> _sweepOrphanParts() async {
     try {
       final dir = await _dir();
@@ -544,7 +566,9 @@ class LibraryStore implements LibrarySource {
       await for (final entity in audioDir.list()) {
         if (entity is File && entity.path.endsWith('.part')) {
           try {
-            await entity.delete();
+            if ((await entity.lastModified()).isBefore(_leftoverBefore)) {
+              await entity.delete();
+            }
           } catch (_) {
             // Si está en uso o no se puede borrar, se deja: no debe frenar la descarga.
           }
@@ -562,6 +586,40 @@ class LibraryStore implements LibrarySource {
     final dir = await _dir();
     final file = File('${dir.path}/audio/$id.opus');
     if (await file.exists()) await file.delete();
+  }
+
+  @override
+  Future<void> keepAudio(String id, File audio) async {
+    if (isLocalSongId(id)) return;
+    final dir = await _dir();
+    final audioDir = Directory('${dir.path}/audio');
+    await audioDir.create(recursive: true);
+    final target = File('${audioDir.path}/$id.opus');
+    if (await target.exists()) return;
+    // Como una descarga: se escribe aparte y se renombra, así nunca se ve un fichero a medias.
+    _partSeq += 1;
+    final part = File('${target.path}.$_partSeq.part');
+    try {
+      await audio.copy(part.path);
+      await part.rename(target.path);
+    } catch (_) {
+      if (await part.exists()) await part.delete();
+      rethrow;
+    }
+  }
+
+  /// Pregunta a la biblioteca si tiene el audio de [song], sin bajarlo: el código HTTP (404: no lo tiene), o null si no
+  /// responde. Lo usa el reproductor para saber por qué ha fallado una canción: just_audio no lo dice.
+  Future<int?> probeAudio(Song song) async {
+    try {
+      final response = await _client
+          .head(audioUri(song))
+          .timeout(const Duration(seconds: 5));
+      return response.statusCode;
+    } catch (error) {
+      debugPrint('biblioteca: no se pudo comprobar «${song.title}»: $error');
+      return null;
+    }
   }
 
   /// Cooldowns exponenciales de descargas fallidas (2026-12-25, antes: 6 h fijos). El caso típico es un lag entre
@@ -651,7 +709,7 @@ class LibraryStore implements LibrarySource {
     // truncado por LockCachingAudioSource (streaming interrumpido) pasaba como "ya cached", así que
     // nunca se re-descargaba offline, y al reproducirse en avión fallaba → el user veía descargas
     // repetidas porque el siguiente ciclo intentaba terminar la canción rota. Ahora validamos cada
-    // canción con isCached() (que comprueba tamaño mínimo por duración, mismo floor que _downloadOne)
+    // canción con isCached() (que comprueba que el audio esté entero, como _downloadOne)
     // y borramos los .opus truncados antes de encolarlos como missing para que se descarguen de cero.
     final targets = <String, Song>{
       for (final song in songs)
@@ -866,17 +924,13 @@ class LibraryStore implements LibrarySource {
             uri: uri,
           );
         }
-        // Sin Content-Length no se puede comparar byte a byte: suelo por duración (ADR-0046/0051). 3500 B/s queda
-        // por debajo del mono bitrate real (~4000 B/s) y atrapa los cortados en al menos el 85 %.
-        const minOpusBytesPerSecond = 3500;
-        if ((expectedTotal == null || expectedTotal < 0) && song.durationS > 1) {
-          final floor = (song.durationS * minOpusBytesPerSecond).round();
-          if (totalOnDisk < floor) {
-            throw HttpException(
-              'descarga incompleta: $totalOnDisk bytes para ${song.durationS.round()} s (mínimo $floor)',
-              uri: uri,
-            );
-          }
+        // Sin Content-Length no se puede comparar byte a byte: se mira si el audio está entero.
+        if ((expectedTotal == null || expectedTotal < 0) &&
+            !await isWholeOpus(part, song.durationS)) {
+          throw HttpException(
+            'descarga incompleta: $totalOnDisk bytes para ${song.durationS.round()} s',
+            uri: uri,
+          );
         }
         await part.rename(file.path);
         return true;

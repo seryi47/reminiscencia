@@ -98,6 +98,17 @@ void main() {
       },
     );
 
+    test('en aleatorio, la siguiente es la que tocaría después, no la de debajo', () {
+      const order = [2, 0, 3, 1];
+      expect(nextAvailableIndex([true, true, true, true], 2, order: order), 0);
+      expect(nextAvailableIndex([false, true, true, true], 2, order: order), 3);
+      expect(nextAvailableIndex([true, true, true, false], 0, order: order), 1);
+      expect(nextAvailableIndex([true, true, true, true], 1, order: order), isNull);
+      expect(nextAvailableIndex([true, false, false, true], 1, order: order, wrap: true), 0);
+      // Un orden de otra lista (acaba de cambiar) no se usa.
+      expect(nextAvailableIndex([true, true], 0, order: const [5, 4]), 1);
+    });
+
     test(
       'una cola mezclada de locales y descargadas salta solo las no descargadas',
       () {

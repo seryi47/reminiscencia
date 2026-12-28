@@ -1,3 +1,18 @@
+## 2026-12-28: APK 1.4.85, el reproductor no se queda parado ni miente (ADR-0060)
+
+- **La canción recién descargada suena a la primera.** La app le decía al servidor un identificador que no era el de su subida, y el audio no aparecía: es la causa de «no está guardada y no hay conexión». Además, la copia que ya tiene el teléfono se queda guardada como descarga de la canción publicada, así que no hay nada que volver a bajar.
+- **«Publicándose…» se quita sola** en cuanto contesta el servidor, sin cerrar la app, y la fila «Publicada» se va a los 30 segundos. Si algo falla a medias, la app lo repite sola, también después de cerrarla, y repetir no crea canciones dobles. Si no vuelve a abrirse, la publica el servidor con su título, su artista y su álbum: se guardan al empezar la subida, y antes solo tenía el nombre del fichero.
+- **Ninguna canción que falla bloquea a las demás.** Tocar otra canción de la misma lista cuyo audio fallaba, o un servidor que aceptaba la conexión y no contestaba, dejaban la app sin poder reproducir nada hasta cerrarla. En los últimos 5 segundos, con la siguiente rota, se quedaba en «Cargando audio…» para siempre. Ahora toda espera tiene un plazo y lo último que se toca es lo que manda.
+- **El aviso dice lo que pasa de verdad.** «No hay conexión» solo sale sin conexión. Si es la biblioteca la que falla, se vuelve a intentar varias veces antes de pasar a otra, y con la biblioteca caída ya no recorre la cola entera.
+- **Tras un corte de red, la canción sigue por donde iba.** Volvía a empezar desde el principio.
+- **En aleatorio, la lista y «Siguiente» siguen el mismo orden.** Al acabarse la lista, el botón vuelve a «Reproducir» y funciona. Al tocar una canción de otra lista, la barra cambia a la vez que el título.
+- **Sincronizar ya no borra la descarga de la canción que está sonando.**
+- **Una canción que ocupa poco también cuenta como guardada.** Una voz con pausas o algo grabado muy bajo se daba por cortado, y con «escuchar sin conexión» se borraba y se volvía a bajar en cada sincronización. Ahora se mira si el fichero termina bien.
+- **El mismo archivo subido dos veces ya no hace dos canciones.** La conversión en el teléfono da siempre el mismo fichero.
+- **Menos batería y menos ruido:** los datos de la canción se mandan a Android una vez por canción, no varias por segundo; los cortes de red normales ocupan una línea en el registro de errores.
+- **Publicar versiones, arreglado.** La 1.4.83 y la 1.4.84 llegaron a los teléfonos, pero no a la página de versiones de GitHub, y podían salir con las pruebas en rojo. Ahora la CI espera a que las pruebas de ese mismo commit estén en verde antes de publicar nada.
+- **Pruebas en Android de verdad** (`mobile/integration_test/`): 30 del reproductor contra una biblioteca que falla a propósito y 6 de subir, publicar y escuchar contra el servidor de verdad en local, pasadas en un teléfono. **Corrección:** las pruebas «contra el móvil real» que se anunciaron con la 1.4.84 se ejecutaron en el ordenador, no en el móvil.
+
 ## 2026-12-28: una canción no se publica hasta que suena (ADR-0059)
 
 - **Servidor: el audio, antes que la canción.** `POST /api/buzon/publish` escribía la canción en el catálogo y después buscaba su fichero; si no lo encontraba, contestaba que todo había ido bien. Con la APK no lo encontraba nunca (mandaba un `upload_id` que no era el de la subida) y la canción daba 404 hasta que pasaba el reconciliador: 98 y 218 segundos medidos. Ahora copia primero el audio, con la suma comprobada por R2, y solo entonces publica. La regla se comprueba en el único sitio donde se escribe el catálogo (`worker/src/catalog-commit.js`). Las APK ya instaladas quedan arregladas sin actualizarse.
@@ -8,6 +23,7 @@
 - **Web:** la fila pasa a «Publicada» en cuanto contesta el servidor; si falla, «Reintentar» funciona.
 - **Pruebas sobre el motor real de Cloudflare**, en local y sin tocar producción (`tests/worker-e2e/`, `scripts/servidor_local.mjs`): 13. Con el código anterior fallan 9.
 - **CI de la web en verde otra vez:** llevaba en rojo desde el 25 de diciembre por el patrón `/releases/*` de `wrangler.toml`.
+- **Corregida la duración de 6 canciones.** El 25 de diciembre se rehízo su audio, que estaba cortado, pero la ficha se quedó con la duración de antes. Comprobadas las 711 contra su audio.
 - **Una canción oculta ya no le llega a nadie (ADR-0061).** El servidor seguía entregando las canciones despublicadas y ni la web ni la app miran ese campo, así que las copias repetidas que se ocultaron el 25 de diciembre se seguían viendo. Ahora las quita el servidor. Antes se han vuelto a publicar las 17 que hacían falta: 14 a las que solo les quedaba esa copia, y 3 que eran la buena de su pareja.
 
 ## Sin publicar: buzon auto-create folder + pool de conversores + «Vaciar historial» (2026-12-14 / 2026-12-19)

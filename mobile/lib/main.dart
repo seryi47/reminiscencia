@@ -117,7 +117,7 @@ Future<void> _bootstrap(ErrorLog? errorLog) async {
       hasConnection: hasAnyConnection,
       authStore: authStore,
     ),
-    // Tras subir: se mira songs.json cada 20 s, solo en primer plano, hasta que aparece (máx. 10 min).
+    // Solo sin Worker: tras subir se mira songs.json, en primer plano, hasta que la canción aparece.
     published: HttpPublishedSongs(client: client),
     uploadsStore: UploadsStore(),
     // Con el Worker cableado (ADR-0052), tras cada canción subida se publica al instante en el catálogo R2.

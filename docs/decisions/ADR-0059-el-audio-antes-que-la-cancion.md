@@ -66,6 +66,15 @@ sustituyen a los suyos durante 24 h; pone la duración, el artista y el álbum q
 publica subidas por trozos a medias; y una repetida rechazada se marca (`duplicada.json`) en vez de reintentarse cada 5
 minutos. Lo que no tiene arreglo ya no ocupa sitio en el tope de 10 por pasada.
 
+**Los datos de la canción se guardan al firmar la subida.** `POST /api/upload/presign` admite `title`, `artist` y
+`album: { id, name }` y los deja en `entrada/<id>/manifiesto.json`, como `/api/subir`. Si la app se cierra entre subir y
+publicar, el reconciliador la publica con ellos; antes solo tenía el nombre del fichero, sin tildes ni signos
+(«KAROL-G-BbY-WOW»). Si el audio no llega, el manifiesto se borra al día siguiente.
+
+**El mismo fichero puede estar dos veces en el privado:** si el envío directo pareció fallar, el cliente lo repite por trozos. Se
+reconocen sin leerlos (en R2 el ETag de lo que se sube de una vez es el MD5 de su contenido) y se resuelven juntos: antes, de una
+repetida solo se marcaba una copia y el reconciliador publicaba la otra.
+
 ### Lo que se retira
 
 `/api/admin/rescate/{preparar,finalizar}` y los scripts `rescatar_subidas_atascadas*.py` (ponían audio sin comprobar que
@@ -78,7 +87,24 @@ fuera el de la canción; lo hace el reconciliador) y `/api/admin/rescate/descart
   «Reintentar».
 - **APK (1.4.85):** manda el `upload_id` y la clave de verdad; la copia que ya tiene en el teléfono se queda como descarga de
   la canción publicada, así que no hay nada que volver a bajar; si el servidor pide el fichero otra vez (424), lo reenvía
-  sola; la limpieza de restos no toca lo que se está usando; y el reproductor reintenta y dice lo que pasa de verdad.
+  sola; la limpieza de restos no toca lo que se está usando; y el reproductor reintenta y dice lo que pasa de verdad
+  (ADR-0060). La fila «Publicada» se quita sola a los 30 segundos, y lo que la 1.4.84 dejó a medias se publica solo al abrir la
+  app.
+- **`/api/upload/complete` solo se llama en las subidas por partes** (más de 100 MB). Con un solo PUT no hay nada que cerrar, y un
+  corte en esa petición hacía que el fichero se mandara dos veces.
+- **La conversión en el teléfono es repetible.** El mismo archivo da el mismo Opus, byte a byte (`opusArguments`): FFmpeg ponía
+  un número de serie al azar y el id, que sale del contenido, cambiaba en cada intento. Subirlo dos veces ya no hace dos
+  canciones.
+- **Lo que ocupa poco también cuenta como guardado.** La app daba por cortado todo audio de menos de 3500 bytes por segundo, y con
+  «escuchar sin conexión» lo borraba y lo volvía a bajar en cada sincronización: le pasaría a una voz con pausas o a algo grabado muy
+  bajo. Ahora, si no llega a ese tamaño, mira si el fichero termina en una página Ogg entera y con la marca de final
+  (`mobile/lib/opus_file.dart`). Lo encontró una prueba en un teléfono. De las 711 canciones públicas no le pasaba a ninguna: la que
+  menos ocupa son 4868 bytes por segundo.
+- **La duración que manda la app es la del fichero que sube**, leída de su última página Ogg, y no la que FFprobe calcula del original.
+  Con una duración mal apuntada, una descarga buena parece cortada. El 2026-12-28 se comparó la de las 711 canciones públicas con la de
+  su audio: seis no coincidían, porque el 25 de diciembre se rehízo su audio, que estaba cortado, y no su ficha. Corregidas.
+- **Un catálogo viejo no pisa a uno nuevo.** La copia del teléfono se escribe de una en una y solo avanza de versión, también si
+  dos lecturas llegan a la vez o si la app se cierra a media escritura.
 
 ## Cómo se comprueba
 

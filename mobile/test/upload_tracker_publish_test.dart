@@ -15,9 +15,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
 
-/// UploadTracker contra el Worker (ADR-0052): una canción recién subida se publica al instante vía
-/// `/api/buzon/publish`. 200 → `published`; 409 → duplicada → `failed` con mensaje claro; 412 → el cliente
-/// reintenta y acaba `published`; sin `workerCatalog` → cae al polling del catálogo antiguo.
+/// UploadTracker contra el Worker (ADR-0052 y ADR-0059): una canción recién subida se publica al instante vía
+/// `/api/buzon/publish`. 200 → `published`; 409 → ya estaba en la biblioteca, también `published`; 412 → el cliente
+/// reintenta y acaba `published`; sin `workerCatalog` → cae al polling del catálogo antiguo. Lo que pasa cuando algo falla
+/// (audio que no aparece, servidor caído, app cerrada a medias) está en upload_recovery_test.dart.
 
 class _Converter implements AudioConverter {
   _Converter();
@@ -117,8 +118,9 @@ void main() {
         );
       }
       if (req.url.path == '/api/buzon/publish') {
-        final body = jsonDecode(req.body);
-        expect(body['if_match'], workerVersion);
+        final body = jsonDecode(req.body) as Map;
+        // Añadir una canción vale sobre cualquier versión del catálogo (ADR-0059): sin if_match no hay 412 que reintentar.
+        expect(body.containsKey('if_match'), isFalse);
         final song = (body['songs'] as List).first as Map;
         expect(song['codec'], 'opus');
         expect(song['sha256'], isNotNull);

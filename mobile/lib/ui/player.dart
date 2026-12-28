@@ -272,19 +272,34 @@ class LikeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = paletteOf(context);
     return ListenableBuilder(
-      listenable: services.collections,
+      listenable: Listenable.merge([services.collections, services.library]),
       builder: (context, _) {
-        final liked = services.collections.isFavorite(songId);
+        // Puede sonar la copia de una subida. El «Me gusta» es de la canción pública, aunque siga sonando la copia; antes de
+        // publicarse no se puede marcar, igual que en su menú: la marca se perdería al publicarse.
+        final song = services.library.songOrNull(songId);
+        final id = song?.id ?? songId;
+        final pending = song?.provisional ?? false;
+        final liked = services.collections.isFavorite(id);
         return IconButton(
-          tooltip: liked ? 'Quitar de Me gusta' : 'Añadir a Me gusta',
+          tooltip: pending
+              ? 'Podrás marcarla cuando se publique'
+              : liked
+              ? 'Quitar de Me gusta'
+              : 'Añadir a Me gusta',
           isSelected: liked,
           iconSize: size,
-          onPressed: () => runWithNotice(context, () async {
-            await services.collections.toggleFavorite(songId);
-          }, failurePrefix: 'No se pudo cambiar «Me gusta»'),
+          onPressed: pending
+              ? null
+              : () => runWithNotice(context, () async {
+                  await services.collections.toggleFavorite(id);
+                }, failurePrefix: 'No se pudo cambiar «Me gusta»'),
           icon: Icon(
             liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-            color: liked ? palette.accent : palette.ink,
+            color: liked
+                ? palette.accent
+                : pending
+                ? palette.inkMuted
+                : palette.ink,
           ),
         );
       },

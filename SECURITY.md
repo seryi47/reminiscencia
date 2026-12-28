@@ -178,7 +178,7 @@ ADR-0015 retira el PIN con los modos paciente y cuidador. No hay ninguna contras
 
 | Workflow | Permisos declarados | Estado |
 |---|---|---|
-| `android.yml` | `contents: read` a nivel de workflow. El job de producción hace checkout con `persist-credentials: false`. Solo el job de publicación de la release (etiquetas `android-v*`) tiene `contents: write`. | Implementado. Es el modelo a seguir. |
+| `android.yml` | `contents: read` a nivel de workflow. El job de producción hace checkout con `persist-credentials: false` y tiene además `actions: read`, para mirar si las pruebas de ese commit en `main` están en verde antes de publicar en R2. Solo el job de publicación de la release (etiquetas `android-v*`) tiene `contents: write`. | Implementado. Es el modelo a seguir. |
 | `biblioteca.yml` | Sin bloque de permisos a nivel de workflow. `autorizar`: `issues: write`. `procesar`: `contents: read`, sin token y con `persist-credentials: false`. `publicar`: `contents: write` e `issues: write`; el token solo llega a los pasos que suben a `main` y responden. | Implementado (ADR-0010). Importación y publicación verificadas en GitHub el 2-nov-2026. |
 | `buzon.yml` | Sin bloque a nivel de workflow. `preparar`: `contents: read`, `persist-credentials: false`; los secretos van por paso (token de lectura solo en los pasos de permiso y de pendiente, claves de R2 solo en el de recoger, y el paso que ejecuta `buzon.py` sin ninguno). `publicar`: `contents: write` en otro runner; el token de escritura solo llega al paso que sube a `main`. Acciones fijadas por SHA. | Implementado (ADR-0014, ADR-0043, §3.11). |
 | `backend.yml` | Sin bloque `permissions`. Hereda el valor por defecto del repositorio. | Pendiente: declarar `contents: read`. |

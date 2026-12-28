@@ -81,9 +81,6 @@ void main() {
         expect(req.method, 'PUT');
         return http.Response('', 200);
       }
-      if (req.url.path == '/api/upload/complete') {
-        return http.Response(jsonEncode({'ok': true}), 200, headers: {'content-type': 'application/json'});
-      }
       if (req.url.path == '/api/subir') {
         return http.Response('{"error":"NUNCA SE DEBE LLAMAR"}', 500);
       }
@@ -98,14 +95,58 @@ void main() {
     final file = await _tempOpus(128);
     final result = await uploader.resend(file, 'y.opus');
     expect(result.outcome, UploadOutcome.uploaded);
-    expect(hits.contains('POST /api/upload/presign'), true);
-    expect(hits.contains('PUT /u'), true);
-    expect(hits.contains('POST /api/upload/complete'), true);
-    expect(hits.any((h) => h.endsWith('/api/subir')), false);
+    // Dónde ha quedado de verdad: el id lo pone el Worker al firmar. Con el de la app se publicaba una fila sin audio
+    // (ADR-0059).
+    expect(result.uploadId, 'x');
+    expect(result.r2Key, 'entrada/x/y.opus');
+    expect(hits, ['POST /api/upload/presign', 'PUT /u'], reason: 'con un solo PUT no hay nada que confirmar');
+  });
+
+  test('en varias partes (más de 100 MB): se envían todas y se cierra; si el cierre falla, por trozos', () async {
+    for (final closes in [true, false]) {
+      final hits = <String>[];
+      Object? closed;
+      final client = MockClient((req) async {
+        hits.add('${req.method} ${req.url.path}');
+        Object? reply;
+        switch (req.url.path) {
+          case '/api/upload/presign':
+            reply = {
+              'ok': true, 'mode': 'multipart', 'r2Key': 'entrada/x/y.opus', 's3UploadId': 's3-1', 'chunkBytes': 50,
+              'parts': [
+                for (final n in [1, 2, 3]) {'partNumber': n, 'uploadUrl': 'https://r2.example/$n'},
+              ],
+            };
+          case '/api/upload/complete':
+            closed = jsonDecode(req.body);
+            if (!closes) return http.Response('{"ok":false}', 502);
+            reply = {'ok': true};
+          case '/api/subir':
+            reply = {'ok': true, 'mensaje': 'ok'};
+          default:
+            return http.Response('', 200, headers: {'etag': '"e${req.url.path.substring(1)}"'});
+        }
+        return http.Response(jsonEncode(reply), 200, headers: {'content-type': 'application/json'});
+      });
+      final result = await SharedUploader(
+        client: client,
+        converter: _TinyConverter(),
+        hasConnection: () async => true,
+        authStore: _MemoryAuth('pa55w0rd-test'),
+      ).resend(await _tempOpus(128), 'y.opus');
+      expect(result.outcome, UploadOutcome.uploaded);
+      expect((closed! as Map)['s3UploadId'], 's3-1');
+      expect((closed! as Map)['parts'], [
+        for (final n in [1, 2, 3]) {'partNumber': n, 'etag': '"e$n"'},
+      ]);
+      expect(hits.where((hit) => hit.startsWith('PUT ')), hasLength(3));
+      expect(hits.any((hit) => hit.endsWith('/api/subir')), !closes);
+    }
   });
 
   test('503 en presign: fallback al flujo clásico /api/subir sin fallar la subida', () async {
     final hits = <String>[];
+    final uploadIds = <String>{};
     final client = MockClient((req) async {
       hits.add('${req.method} ${req.url.path}');
       if (req.url.path == '/api/upload/presign') {
@@ -113,6 +154,7 @@ void main() {
             headers: {'content-type': 'application/json'});
       }
       if (req.url.path == '/api/subir') {
+        uploadIds.add(req.headers['X-Subida-Id']!);
         return http.Response(jsonEncode({'ok': true, 'mensaje': 'guardado en buzón'}), 200,
             headers: {'content-type': 'application/json'});
       }
@@ -130,6 +172,8 @@ void main() {
     expect(hits.contains('POST /api/upload/presign'), true);
     expect(hits.any((h) => h.endsWith('/api/subir')), true,
         reason: 'tras el 503 debe caer al flujo chunked');
+    expect(result.uploadId, uploadIds.single, reason: 'por trozos manda el id con el que se han enviado');
+    expect(result.r2Key, isNull);
   });
 
   test('PUT a R2 con error de red: también cae al clásico', () async {
