@@ -20,7 +20,7 @@ Cuatro piezas, cada una con una sola responsabilidad:
 
 ```mermaid
 flowchart LR
-  subgraph GH["GitHub (repositorio privado)"]
+  subgraph GH["GitHub (repositorio público)"]
     MAIN["main: código y contrato de tests"]
     CI["CI: backend, web, web-e2e y android (tests y release APK)"]
   end
@@ -136,7 +136,7 @@ Las flechas continuas son flujos de datos o de control. La flecha de puntos es l
 - **Sin secretos ni usuarios en el navegador.** No hay contraseña de administración, PIN ni token en el navegador ni en la APK (ADR-0008, ADR-0015). Ningún código lee `ADMIN_PASSWORD`. El `AUTH_PASSWORD` del Worker nunca viaja al servidor desde el navegador salvo en el header `X-Auth` sobre HTTPS a su mismo origen.
 - **El Worker tiene secretos.** `AUTH_PASSWORD`, `R2_*` (vía binding), `GITHUB_TOKEN` (hoy sin uso en el camino caliente: la rama legacy de dispatch quedó en el código pero no se dispara en producción; se conserva para compat de clientes muy antiguos). El binding R2 no necesita claves en el entorno: `env.PUBLIC_BUCKET` y `env.PRIVATE_BUCKET` se usan directamente.
 - **Subida pública sin cuenta.** Cualquiera que abra la web o la APK y tenga la contraseña puede subir; la contraseña se comparte con los colaboradores. La subida solo escribe en `entrada/<id>/` del bucket privado y nunca sobrescribe. La publicación al catálogo exige el mismo `X-Auth`; el Worker rechaza sin él. La licencia la declara quien sube.
-- **Repositorio privado.** Comprobado con `gh` el 2026-11-02.
+- **Repositorio público** desde el 2026-11-05, con todo su historial. Nada personal ni secreto en el código, la documentación ni los mensajes de commit ([SECURITY.md](../../SECURITY.md), R3).
 - **Cabeceras del Worker.** `frontend/web/_headers` fija una política de contenido (CSP) que limita los scripts, las conexiones y el audio al mismo origen (más R2 y el Worker), y el tipo de contenido del audio. `frontend/web/vercel.json` conserva la misma CSP por si Vercel se reactiva.
 - **Acciones de GitHub.** Los workflows que quedan (`android.yml`, `backend.yml`, `web.yml`, `web-e2e.yml`, `migrar-audio-48k.yml`, `migrar-portadas.yml`, `regenerar-huellas.yml`) usan etiquetas de versión (por ejemplo `actions/checkout@v4`). Decidir si también se fijan por SHA está pendiente.
 

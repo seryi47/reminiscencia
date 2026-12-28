@@ -263,11 +263,12 @@ ADR-0015 retira las fotografías y los recuerdos. Persistencia: `js/cuidador/sub
 - Riesgo residual: `publicar` ejecuta scripts del checkout de `main` con permiso de escritura, pero no ejecuta nada del paquete (`scripts/aplicar_paquete.py`; ADR-0010).
 - Verificado también con la publicación real del 2-nov-2026 y, en `buzon.yml`, con la ejecución manual del 3-nov-2026.
 
-**R3. Publicación accidental del repositorio.**
+**R3. Repositorio público con su historial antiguo.**
 
-- Evidencia: el repositorio es privado, según la consulta a GitHub del 2 de noviembre de 2026. Si se hiciera público, serían visibles el catálogo con las 14 canciones, incluidas las 4 con `public: false`; sus ficheros de audio, versionados en `audio-library/audio/`; los archivos originales subidos al buzón, que siguen en el historial; y todo el historial de git, que no se ha revisado en busca de secretos.
-- Mitigación actual: repositorio privado.
-- Propuesta: no hacerlo público sin revisar el historial con un escáner de secretos, sin dictamen sobre la licencia de cada pista y sin decidir si el audio no publicado debe seguir versionado.
+- Evidencia: el repositorio es público desde el 2026-11-05 (comprobado con `gh` el 2026-12-28). Se ven el código, la documentación y todo el historial de git, con el audio que se guardó en él hasta ADR-0024 y los archivos que entonces se subían al buzón.
+- Secretos: ninguno. El 2026-12-28 se revisó el historial entero con `gitleaks`. Sus seis avisos son valores de prueba y la configuración de cliente de Firebase (`google-services.json`), que va dentro de cualquier APK. La contraseña del Worker tampoco está en ningún commit.
+- Riesgo residual: legal, por el audio del historial (R4). Quitarlo exige reescribir el historial o volver a hacer privado el repositorio, que entonces gastaría los minutos de GitHub Actions de la cuenta.
+- Propuesta: decisión del propietario. Mientras tanto, nada personal ni secreto en el código, la documentación ni los mensajes de commit.
 
 **R4. Publicación de pistas antes del dictamen sobre la licencia.**
 
@@ -344,14 +345,14 @@ ADR-0015 retira las fotografías y los recuerdos. Persistencia: `js/cuidador/sub
 12. Buzón: probar la cola compartida con `biblioteca.yml`; revisar la atribución cuando el evento no nombra archivos (R12). Subida desde la web (§3.12): probar en producción una subida de varios trozos. Hecho el 2026-11-03: la vía pública con «Licencia: …», la función real en Vercel con el token, que `autorizar` acepta la cuenta del token y que solo el manifiesto lanza el workflow (los `.part` están excluidos del filtro de `buzon.yml`).
 13. Licencias declaradas en el buzón: incluirlas en el dictamen de §5 A.4.
 14. Base `reminiscencia` de la versión anterior en los navegadores: decidir si se explica cómo borrarla (R5).
-15. Gestión por incidencias de GitHub: implementada para cuentas con permiso de escritura (§3.5). Pendiente: revisar el filtro de autor antes de hacer público el repositorio (ADR-0008).
+15. Gestión por incidencias de GitHub: retirada (ADR-0052). Ningún workflow se dispara al abrir una incidencia, así que el filtro de autor ya no hace falta.
 16. Workflows: la separación de procesado y escritura, y `persist-credentials: false` en el procesado, están hechos en `biblioteca.yml` (R1 y R2; importación verificada en GitHub el 2-nov-2026; falta la publicación). Pendiente: `permissions: contents: read` en `backend.yml`.
 17. Cabeceras y CSP en `vercel.json` (R9).
 18. Fuentes: resuelto. Figtree autoalojada en WOFF2 con su licencia (§3.8).
 19. `android:allowBackup`: no se declara, pero las reglas de copia excluyen el audio local (§3.10). Decidir si se declara de forma explícita.
 20. Copia de seguridad de la clave de firma de Android fuera del equipo (R11).
 21. Cifrado en reposo de IndexedDB: ya no aplica a los datos actuales (listas, «Me gusta» y audio local). Sí a la base antigua `reminiscencia` (R5).
-22. Antes de hacer público el repositorio: escaneo del historial, incluidos los archivos subidos al buzón, y decisión sobre el audio no publicado (R3).
+22. Repositorio público: el historial ya está escaneado y sin secretos. Falta decidir qué se hace con el audio que sigue en él (R3).
 
 **C. Documentación obsoleta (fuera de este fichero, sin modificar)**
 

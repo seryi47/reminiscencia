@@ -11,7 +11,7 @@ Estado a 2026-11-03, según `main`: web y APK sin usuarios y con el aspecto de S
 | Fase | Estado | Hecho | En curso | Pendiente |
 |---|---|---|---|---|
 | 0. Investigación | En curso | Bibliografía verificada (30 entradas numeradas). En `main`, RESEARCH, ALZHEIMER_RESEARCH (borrador), METHODOLOGY (borrador v0.1, sin protocolo aprobado) y SECURITY | Revisión sistemática | Revisión de aplicaciones existentes; dictamen legal sobre audio; texto completo de [B4]; 35 puntos en «Pendientes» de BIBLIOGRAPHY.md |
-| 1. Base del proyecto | Hecho | Estructura, ADR-0001 a 0003, pruebas en CI, repositorio privado | — | — |
+| 1. Base del proyecto | Hecho | Estructura, ADR-0001 a 0003, pruebas en CI, repositorio en GitHub (público desde el 2026-11-05) | — | — |
 | 2. Motor de audio | En curso | Experimento objetivo de compresión (cinco grabaciones, 2026-10-31) | — | Prueba perceptual MUSHRA; variantes en GitHub Releases; silencios, picos y calidad de señal |
 | 3. Servicio y administración | En curso | Catálogo; importación; publicación y despublicación por incidencias, probadas con incidencias reales; buzón de subida (`buzon.yml`, ADR-0014), probado por las vías privada y pública; subida desde la web y la APK por `/api/subir` (ADR-0017), probada en producción; administración retirada | — | Cola compartida del buzón con `biblioteca.yml`; borrado de canciones |
 | 4. Web pública | Implementada sin usuarios | Interfaz sin usuarios con el aspecto de Spotify (ADR-0015, DESIGN 3.0): listas y «Me gusta» en este navegador, uso sin conexión, «Subir canciones» para todos por `/api/subir` (ADR-0017), portadas y álbumes (ADR-0016) e «Importar desde Internet Archive» (incidencia, lista de bloqueo de 42 entradas); desplegada desde `main` | — | Lectores de pantalla y dispositivos reales; `added_at` en los datos públicos; llevar listas a otro navegador (DESIGN §15) |
@@ -30,7 +30,7 @@ Estado a 2026-11-03, según `main`: web y APK sin usuarios y con el aspecto de S
 - [x] Estructura de carpetas y control de versiones.
 - [x] Decisiones de stack documentadas (ADR-0001 a 0003).
 - [x] Núcleo de biblioteca, importación y transcodificación con pruebas.
-- [x] Repositorio privado en GitHub y primer push (github.com/seryi47/doctorado-reminiscencia, privado; hoy seryi47/reminiscencia).
+- [x] Repositorio en GitHub y primer push (nació como `seryi47/doctorado-reminiscencia`, privado; hoy es `seryi47/reminiscencia`, público desde el 2026-11-05).
 - [x] Verificación de la integración continua en GitHub Actions (Python 3.12 y 3.13, verde en el commit 891149c).
 - **Cierre:** pruebas en verde en local y en GitHub Actions.
 

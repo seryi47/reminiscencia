@@ -22,7 +22,7 @@
 | `frontend/web/data/songs.json`, `folders.json`, `catalog.json` | Estáticos de fallback. Ya no se regeneran; sirven como copia de emergencia si el Worker da 503 | Versionado | Sí, lo sirve el Worker como estático |
 | `releases/**/*.apk` y `SHA256SUMS.txt` | APK de la app Android | Excluidos por `.gitignore`; se adjuntan a la release | Como descarga de la release |
 
-El repositorio es privado (comprobado con `gh` el 2026-11-02). El Worker sirve `frontend/web` (ADR-0034), y además los endpoints del catálogo (ADR-0052). Lo que está en `audio-library/` fuera de `covers/` y los estáticos de `frontend/web/` no llega al público.
+El repositorio es público desde el 2026-11-05: todo lo que está versionado, y el historial, se puede ver y descargar en GitHub ([SECURITY.md](../../SECURITY.md), R3). El Worker sirve `frontend/web` (ADR-0034), y además los endpoints del catálogo (ADR-0052). La web no sirve lo que está en `audio-library/` fuera de `covers/`.
 
 ## 2. Cómo entra una canción (ADR-0052)
 
