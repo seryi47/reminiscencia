@@ -4,7 +4,7 @@
 // Rutas:
 //   GET  /api/catalogo/latest           → el catálogo actual con ETag W/"v<version>" y Cache-Control: no-store.
 //   POST /api/catalogo/edit             → aplica una acción declarativa (rename, move, delete, set_*, create_folder).
-//   POST /api/buzon/publish             → añade al catálogo las canciones publicadas por el buzón.
+//   POST /api/buzon/publish             → deja el audio en su sitio y añade las canciones al catálogo (ADR-0059).
 //   POST /api/catalogo/rollback         → vuelve a una versión anterior (lee snapshots/by-version/v<N>.json).
 //   GET  /api/catalogo/historial        → últimas N líneas de history/latest.jsonl (por defecto 100).
 //   GET  /api/catalogo/snapshot/latest  → descarga del catálogo actual como backup (Content-Disposition).
@@ -14,9 +14,12 @@
 import { isAuthorized } from './auth.js';
 import { CATALOG_KEY, emptyCatalog, readCatalog, readVersion, writeCatalog } from './catalog.js';
 import { ActionError, addBuzonSongs, applyAction } from './catalog-actions.js';
+import { audioMissing, checkIfMatch, commitCatalog, currentCatalog, newlyPublicWithoutAudio } from './catalog-commit.js';
 import { acquireLock, releaseLock } from './catalog-lock.js';
 import { appendEvent, readLatest } from './history.js';
+import { findSongByFingerprint } from './recognize-lookup.js';
 import { ensureDailySnapshot, ensureVersionSnapshot, readVersionSnapshot, VERSION_SNAPSHOT_PREFIX } from './snapshots.js';
+import { audioKey, isSha256, listUploads, markRejected, removeUpload, stageAudio } from './upload-audio.js';
 
 const jsonResponse = (status, payload, extraHeaders = {}) => new Response(JSON.stringify(payload), {
   status,
@@ -86,72 +89,36 @@ export async function handleCatalogPublic(request, env) {
   });
 }
 
-/** Núcleo común: autoriza, coge lock, lee catálogo, delega al mutator y escribe. */
-async function withLockedWrite(request, env, mutate) {
-  if (!env?.PUBLIC_BUCKET) return catalogBucketMissing();
-  if (!isAuthorized(request, env)) {
-    return jsonResponse(401, { ok: false, error: 'Falta o no coincide X-Auth.' });
-  }
-  let body;
-  try { body = await parseJsonBody(request); } catch (error) {
-    return jsonResponse(error.status, { ok: false, error: error.message });
-  }
-  const current = (await readCatalog(env.PUBLIC_BUCKET)) ?? emptyCatalog();
-  const expected = body.if_match;
-  if (expected !== undefined && expected !== null && expected !== current.version) {
-    return jsonResponse(412, { ok: false, error: `if_match no coincide (esperado ${expected}, actual ${current.version}).`, current_version: current.version });
-  }
-  const lock = await acquireLock(env.PUBLIC_BUCKET, actorOf(request));
-  if (!lock.ok) {
-    return jsonResponse(423, { ok: false, error: 'El catálogo lo está escribiendo otro ahora mismo; prueba en un momento.' }, {
-      'Retry-After': String(Math.max(1, lock.retryAfter ?? 1)),
-    });
-  }
+/** Respuesta de un ActionError: su código, su mensaje y lo que lleve en `extra` y `headers`. */
+const errorResponse = (error) => jsonResponse(error.status, { ok: false, error: error.message, ...error.extra }, error.headers);
+
+/** Entrada de una escritura: comprueba el binding y X-Auth y lee el JSON. Devuelve { body } o { response } si no pasa. */
+async function readWriteRequest(request, env) {
+  if (!env?.PUBLIC_BUCKET) return { response: catalogBucketMissing() };
+  if (!isAuthorized(request, env)) return { response: jsonResponse(401, { ok: false, error: 'Falta o no coincide X-Auth.' }) };
   try {
-    // Releemos tras tomar el lock por si otro acabó justo antes.
-    const latest = (await readCatalog(env.PUBLIC_BUCKET)) ?? emptyCatalog();
-    if (expected !== undefined && expected !== null && expected !== latest.version) {
-      return jsonResponse(412, { ok: false, error: `if_match no coincide (esperado ${expected}, actual ${latest.version}).`, current_version: latest.version });
-    }
-    let next;
-    let event;
-    try {
-      // 2026-12-23: `await` para admitir mutators async (p. ej. `addBuzonSongs` consulta la base D1 de huellas
-      // antes de aceptar una canción nueva, ADR-0048 ampliado). Los mutators sync siguen funcionando igual.
-      const applied = await mutate(latest, body);
-      next = applied.catalog;
-      event = applied.event;
-    } catch (error) {
-      if (error instanceof ActionError) return jsonResponse(error.status, { ok: false, error: error.message });
-      throw error;
-    }
-    const now = Date.now();
-    await ensureVersionSnapshot(env.PUBLIC_BUCKET, latest);
-    next.version = latest.version + 1;
-    next.updated_at = new Date(now).toISOString();
-    // Orden pensado para fallos a medias (ADR-0052, cierre de findings 2026-11-26):
-    //  (1) appendEvent PRIMERO con el version_after de la escritura que vamos a hacer:
-    //      si el isolate muere aquí, el historial deja una entrada "huérfana" (evento sin writeCatalog hecho)
-    //      — detectable con verificación de salud al comparar último evento con catalog.version.
-    //  (2) writeCatalog: materializa la versión nueva.
-    //  (3) ensureVersionSnapshot(next): garantiza que la versión nueva tenga snapshot propia (sin esto, rollback
-    //      a next.version solo existiría tras la SIGUIENTE edición — hueco de O(1) de rollback).
-    //  (4) ensureDailySnapshot(next) con la foto más reciente del día.
-    // Mal menor elegido: historial con transición registrada pero catálogo rezagado (recuperable al reaplicar),
-    // frente al orden antiguo (writeCatalog primero + appendEvent después) que podía dejar versiones sin registro.
-    const snapshotKeyDaily = await ensureDailySnapshot(env.PUBLIC_BUCKET, next, { now });
-    const { event: stored } = await appendEvent(env.PUBLIC_BUCKET, {
-      ...event,
-      by: actorOf(request),
-      version_before: latest.version,
-      version_after: next.version,
-      ...(snapshotKeyDaily ? { daily_snapshot: snapshotKeyDaily } : {}),
-    }, { now });
-    await writeCatalog(env.PUBLIC_BUCKET, next);
-    await ensureVersionSnapshot(env.PUBLIC_BUCKET, next);
-    return jsonResponse(200, { ok: true, version: next.version, event: stored }, { ETag: `W/"v${next.version}"` });
-  } finally {
-    await releaseLock(env.PUBLIC_BUCKET, lock.token);
+    return { body: await parseJsonBody(request) };
+  } catch (error) {
+    return { response: errorResponse(error) };
+  }
+}
+
+/** Autoriza, lee la petición y aplica `mutate(catálogo, cuerpo)` con commitCatalog. */
+async function withLockedWrite(request, env, mutate) {
+  const { body, response } = await readWriteRequest(request, env);
+  if (response) return response;
+  try {
+    // Antes de tomar el candado, para no molestar a quien esté escribiendo con una petición que ya va atrasada.
+    checkIfMatch(body.if_match, (await currentCatalog(env.PUBLIC_BUCKET)).version);
+    const { version, event } = await commitCatalog(env, {
+      actor: actorOf(request),
+      ifMatch: body.if_match,
+      mutate: (catalog) => mutate(catalog, body),
+    });
+    return jsonResponse(200, { ok: true, version, event }, { ETag: `W/"v${version}"` });
+  } catch (error) {
+    if (error instanceof ActionError) return errorResponse(error);
+    throw error;
   }
 }
 
@@ -164,218 +131,140 @@ export async function handleCatalogEdit(request, env) {
   });
 }
 
-/** POST /api/buzon/publish
+/** Lo que se espera por el candado del catálogo al publicar: la APK corta a los 15 s y copiar el audio lleva 1-2 s. */
+const PUBLISH_LOCK_WAIT_MS = 5000;
+
+/**
+ * POST /api/buzon/publish — publica canciones ya subidas al bucket privado (ADR-0059).
  *
- *  Historia del move privado→público (ADR-0052 ampliado 2026-12-25):
- *  - Original: la APK subía al PRIVADO (entrada/<uuid>/) por /api/subir o presigned, llamaba aquí para publicar al
- *    catálogo, y NADIE movía el audio al público. El catálogo apuntaba a `audio/<id>.opus` → 404 al reproducir.
- *  - Fix d6a1587 (24-dic): tras publish, iterar TODO el bucket privado, sha256 de cada fichero, matchear y mover.
- *    Problema: con 30+ huérfanas acumuladas (~100 MB) agotaba el CPU del Worker y las 8 subidas APK del 25-dic
- *    por la mañana quedaron con /audio/ 404 aunque el "fix" estaba presente.
- *  - Fix 189c5ab (25-dic): filtro por size antes del sha256. Mitigó pero sigue escaneando la lista completa.
- *  - Fix ACTUAL (25-dic p.m.): dos caminos, elegidos por canción:
- *      1) EXPLÍCITO: si la canción trae `upload_id`, `moveExplicitUploads` va DIRECTO a `entrada/<upload_id>/`,
- *         verifica sha256 y mueve. 1 LIST pequeña + 1 GET + 1 hash + 1 PUT + 1 DELETE por canción. O(1).
- *      2) FALLBACK: para canciones sin `upload_id` (clientes viejos o importación backend), se usa el barrido
- *         size-filter de `matchAndMoveOrphanedUploads`. También recoge huérfanas antiguas si coinciden.
+ * Orden: (1) plan sobre el catálogo actual (repetidas, id de cada una); (2) copia del audio a `audio/<id>.opus`, con la
+ * suma comprobada por R2; (3) escritura del catálogo, que se niega si falta algún audio; (4) limpieza del privado. Un 200
+ * significa que la canción está Y suena. Si el audio no aparece, 424 «audio_missing» y el catálogo no se toca: antes se
+ * publicaba igual y la canción daba 404 hasta que pasaba el reconciliador (ADR-0057 y ADR-0058).
  *
- *  El move va FUERA de withLockedWrite (el lock es solo para el catálogo). */
-export async function handleBuzonPublish(request, env) {
+ * Respuestas: 200 { version, event, songs: [{ id, title, artist, status }] }, una por canción y en su orden; 409
+ * { code: 'duplicate', existing }; 412, 423 y 503 se pueden repetir tal cual; 424 pide volver a subir el fichero.
+ */
+export async function handleBuzonPublish(request, env, { ctx } = {}) {
   if (request.method !== 'POST') return jsonResponse(405, { ok: false, error: 'Solo se admite POST.' });
-  // CRÍTICO: clonamos el request ANTES de que withLockedWrite consuma su stream (parseJsonBody lo lee entero).
-  // Si clonamos después, request.clone().json() devuelve null y el move privado→público queda inerte — ese era
-  // el bug real por el que ni d6a1587 (24-dic) ni 189c5ab (25-dic) funcionaban en producción pese a estar
-  // "desplegados". Observado el 25-dic p.m. con wrangler tail: cpuTime=40ms (se saltaba todo el bloque).
-  const requestBodyClone = request.clone();
-  const response = await withLockedWrite(request, env, (catalog, body) =>
-    addBuzonSongs(catalog, body?.songs, { db: env?.RECOGNIZE_DB }));
-  if (response.status === 200 && env?.PRIVATE_BUCKET && env?.PUBLIC_BUCKET) {
-    let payload;
-    try { payload = await response.clone().json(); } catch { payload = null; }
-    const added = payload?.event?.added ?? [];
-    let body;
-    try { body = await requestBodyClone.json(); } catch { body = null; }
-    const songsIn = Array.isArray(body?.songs) ? body.songs : [];
-
-    // 1) Explícito: canciones que traen `upload_id` (y opcionalmente `r2_key`). Mapeo directo al fichero.
-    //    Camino preferido para clientes modernos: no escanea nada, usa `get` strongly-consistent.
-    const explicit = [];
-    // 2) Fallback: resto de canciones, sin uploadId. Barrido size+sha contra el bucket privado.
-    const bySha = {};
-    const sizesWanted = new Set();
-
-    for (let i = 0; i < Math.min(added.length, songsIn.length); i += 1) {
-      const song = songsIn[i];
-      const songId = added[i].id;
-      const sha = typeof song?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(song.sha256) ? song.sha256 : null;
-      const upId = typeof song?.upload_id === 'string' && song.upload_id ? song.upload_id : null;
-      // r2_key es la key completa (entrada/<uuid>/<filename>). Si viene, va al GET directo (R2 strongly-consistent).
-      // Si no, moveExplicitUploads cae a list(), que en R2 es eventually consistent y puede fallar justo tras un PUT.
-      const r2Key = typeof song?.r2_key === 'string' && song.r2_key.startsWith('entrada/') ? song.r2_key : null;
-      if (upId && sha) {
-        explicit.push({ songId, uploadId: upId, expectedSha: sha, r2Key });
-        continue;  // explícito gana: no entra al fallback
-      }
-      if (sha) bySha[sha] = songId;
-      const size = song?.size_bytes;
-      if (Number.isInteger(size) && size > 0) sizesWanted.add(size);
-    }
-
-    // ADR-0058 (2026-12-25): el move EXPLÍCITO (con upload_id) es O(1) y rápido (<2 s), así que va
-    // SÍNCRONO antes de devolver la respuesta: el cliente ve 200 solo cuando el audio ya está en
-    // /audio/<id>.opus. Si el isolate se reciclara en waitUntil (causa raíz #2 del ADR-0058), el
-    // reconciliador periódico lo rescataría en &lt;5 min, pero preferimos no llegar ahí: el flujo
-    // moderno no debería dejar huérfanos NUNCA.
-    // El fallback por sha256 masivo (bySha) sigue en waitUntil porque puede escanear decenas de
-    // objetos y agotar el CPU del isolate si lo bloquea la respuesta. Si falla, el reconciliador
-    // también lo recoge.
-    if (explicit.length > 0) {
-      try { await moveExplicitUploads(env, explicit); }
-      catch (error) { console.error('move-explicit (sync):', error?.message ?? error); }
-    }
-    if (Object.keys(bySha).length > 0) {
-      const fallback = matchAndMoveOrphanedUploads(env, bySha, sizesWanted);
-      if (typeof env?.ctx?.waitUntil === 'function') env.ctx.waitUntil(fallback);
-      else await fallback;
-    }
-  }
-  return response;
-}
-
-/** Camino explícito (clientes modernos): para cada {songId, uploadId, expectedSha}, lista entrada/<uploadId>/
- *  (típicamente 1-2 objetos), encuentra el fichero de audio, verifica sha256==expectedSha y mueve a
- *  audio/<songId>.opus. Coste por canción: 1 LIST pequeña + 1 GET + 1 hash + 1 PUT + 1 DELETE.
- *  No escanea el bucket entero. Si el sha256 no coincide, NO mueve (protección: nunca asociamos fichero
- *  incorrecto a un songId por accidente, aunque el cliente mienta sobre uploadId). */
-async function moveExplicitUploads(env, items) {
-  const sha256Hex = async (bytes) => {
-    const digest = await crypto.subtle.digest('SHA-256', bytes);
-    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-  };
-  let ok = 0, mismatch = 0, missing = 0;
-  for (const { songId, uploadId, expectedSha, r2Key } of items) {
-    try {
-      // Preferencia 1: r2_key explícito del cliente → `get` directo (R2 es strongly-consistent para
-      //   get/head del mismo objeto tras un put).
-      // Preferencia 2: `list({prefix: entrada/<uploadId>/})` → eventually consistent, puede devolver
-      //   lista vacía si el PUT fue hace segundos. Lo usamos solo si el cliente no mandó r2_key.
-      let targetKey = r2Key;
-      let listingObjects = null;
-      if (!targetKey) {
-        const listing = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 20 });
-        listingObjects = listing.objects;
-        const target = listingObjects.find((o) => {
-          const tail = o.key.split('/').pop() ?? '';
-          return tail && tail !== 'manifiesto.json' && tail !== 'combined.opus' && !/^\d+\.part$/.test(tail);
-        });
-        if (!target) { missing += 1; console.warn(`move-explicit ${uploadId}: no hay fichero de audio.`); continue; }
-        targetKey = target.key;
-      }
-      // Fix 2026-12-25: tras un multipart presigned complete, R2 puede tardar unos cientos de ms en que `get`
-      // devuelva el objeto compuesto (aunque es strongly-consistent para get-after-put simple). Reintentamos
-      // 3 veces con 500/1000/2000 ms antes de rendirnos — el reconciler periódico ya rescata lo que caiga
-      // aquí, pero eso añade hasta 5 min de lag entre publicar canción y audio disponible, y el user ve 404
-      // + cooldown de 6 h en la APK. Con los reintentos la ventana baja a <4 s en el 99% de los casos.
-      let object = await env.PRIVATE_BUCKET.get(targetKey);
-      if (!object) {
-        for (const delayMs of [500, 1000, 2000]) {
-          await new Promise((r) => setTimeout(r, delayMs));
-          object = await env.PRIVATE_BUCKET.get(targetKey);
-          if (object) { console.log(`move-explicit ${uploadId}: get rescatado tras ${delayMs}ms`); break; }
-        }
-      }
-      if (!object) { missing += 1; console.warn(`move-explicit ${uploadId}: get ${targetKey} vacío tras 3 reintentos (fallback al reconciler).`); continue; }
-      const bytes = await object.arrayBuffer();
-      const sha = await sha256Hex(bytes);
-      if (sha !== expectedSha) {
-        mismatch += 1;
-        console.warn(`move-explicit ${uploadId}→${songId}: sha mismatch (${sha.slice(0, 12)}… vs ${expectedSha.slice(0, 12)}…); NO se mueve.`);
-        continue;
-      }
-      // Solo PUT si no existe (preserva rescates manuales previos).
-      const existing = await env.PUBLIC_BUCKET.head(`audio/${songId}.opus`);
-      if (!existing) {
-        await env.PUBLIC_BUCKET.put(`audio/${songId}.opus`, bytes, {
-          httpMetadata: { contentType: 'audio/ogg' },
-        });
-      }
-      // Limpia el prefijo privado. Si venía r2Key del cliente, list ahora puede estar al día y nos trae
-      // también manifiestos/partes residuales; si no, usamos lo que listamos antes.
-      if (!listingObjects) {
-        const cleanup = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 20 });
-        listingObjects = cleanup.objects;
-      }
-      await Promise.all(listingObjects.map((o) => env.PRIVATE_BUCKET.delete(o.key)));
-      ok += 1;
-    } catch (e) {
-      console.warn(`move-explicit ${uploadId}:`, e?.message ?? e);
-    }
-  }
-  if (items.length > 0) console.log(`move-explicit: ${ok}/${items.length} ok, ${mismatch} mismatch, ${missing} missing`);
-}
-
-/** Busca en `entrada/<uuid>/` del privado los ficheros cuyo sha256 coincida con un song_id recién publicado y
- *  los mueve a `audio/<song_id>.opus` del público. Robusto: no requiere upload_id del cliente. Si el fichero ya
- *  existe en el público (p. ej. el rescate manual lo hizo antes), no sobrescribe — solo limpia el privado.
- *
- *  Fix 2026-12-25: filtramos por `obj.size ∈ sizesWanted` antes de leer el objeto. Sin el filtro, con 30+
- *  huérfanas acumuladas el loop leía ~100 MB y calculaba sha256 de cada uno, reventando el budget de CPU del
- *  Worker; resultado: las 8 subidas APK del 25-dic por la mañana quedaron con catálogo OK pero audio 404.
- *  Con el filtro solo se procesan huérfanas cuyo tamaño es idéntico al del batch recién publicado (normalmente
- *  1-2 candidatas en vez de 30+). */
-async function matchAndMoveOrphanedUploads(env, bySha, sizesWanted) {
-  const sha256Hex = async (bytes) => {
-    const digest = await crypto.subtle.digest('SHA-256', bytes);
-    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const { body, response } = await readWriteRequest(request, env);
+  if (response) return response;
+  const songs = Array.isArray(body?.songs) ? body.songs : [];
+  // Lo que no hace falta para responder (borrar del privado) va después de la respuesta; si se pierde, lo recoge el
+  // reconciliador.
+  const later = async (work) => {
+    const safe = work.catch((error) => console.warn('publish: limpieza', error?.message ?? error));
+    if (ctx?.waitUntil) ctx.waitUntil(safe); else await safe;
   };
   try {
-    let cursor; const scanned = new Map(); // uploadId → [objetos]
-    do {
-      const batch = await env.PRIVATE_BUCKET.list({ prefix: 'entrada/', cursor, limit: 1000 });
-      for (const obj of batch.objects) {
-        const parts = obj.key.split('/');
-        if (parts.length < 3) continue;
-        const uploadId = parts[1];
-        const tail = parts[2];
-        if (tail === 'manifiesto.json' || /^\d+\.part$/.test(tail) || tail === 'combined.opus') continue;
-        // Filtro por tamaño: solo candidatas cuya `size` coincida con alguna del batch recién publicado.
-        // Si el tamaño no coincide, es matemáticamente imposible que su sha256 matchee. Ahorra lectura+hash.
-        if (sizesWanted && sizesWanted.size > 0 && Number.isInteger(obj.size) && !sizesWanted.has(obj.size)) continue;
-        if (!scanned.has(uploadId)) scanned.set(uploadId, []);
-        scanned.get(uploadId).push(obj);
-      }
-      cursor = batch.truncated ? batch.cursor : undefined;
-    } while (cursor);
-    for (const [uploadId, objs] of scanned) {
-      for (const obj of objs) {
-        try {
-          const object = await env.PRIVATE_BUCKET.get(obj.key);
-          if (!object) continue;
-          const bytes = await object.arrayBuffer();
-          const sha = await sha256Hex(bytes);
-          const songId = bySha[sha];
-          if (!songId) continue;
-          // Solo PUT si no existe ya (preserva rescates manuales previos).
-          const existing = await env.PUBLIC_BUCKET.head(`audio/${songId}.opus`);
-          if (!existing) {
-            await env.PUBLIC_BUCKET.put(`audio/${songId}.opus`, bytes, {
-              httpMetadata: { contentType: 'audio/ogg' },
-            });
-          }
-          // Limpia el prefijo privado tras move/match OK.
-          const toDelete = await env.PRIVATE_BUCKET.list({ prefix: `entrada/${uploadId}/`, limit: 20 });
-          await Promise.all(toDelete.objects.map((o) => env.PRIVATE_BUCKET.delete(o.key)));
-          delete bySha[sha];
-          break;
-        } catch (e) {
-          console.warn(`match-sha256 ${uploadId}/${obj.key}:`, e?.message ?? e);
-        }
-      }
-      if (Object.keys(bySha).length === 0) break;
-    }
+    const { version, event, placements, staged } = await publishSongs(request, env, body, songs);
+    await later(Promise.all(staged.map((found) => found?.upload && removeUpload(env.PRIVATE_BUCKET, found.upload))));
+    return jsonResponse(200, { ok: true, version, event, songs: placements }, { ETag: `W/"v${version}"` });
   } catch (error) {
-    console.error('matchAndMoveOrphanedUploads:', error?.message ?? error);
+    if (!(error instanceof ActionError)) {
+      // R2 o D1 han fallado a medias. Repetir la petición es seguro (publicar es repetible), así que se dice eso.
+      console.error('publish:', error?.stack ?? error);
+      return errorResponse(new ActionError(503, 'El servidor no ha podido guardar la canción; prueba en un momento.', { code: 'storage_unavailable' }, { 'Retry-After': '2' }));
+    }
+    if (error.extra?.code === 'duplicate' && songs.length === 1) {
+      await settleDuplicate(env, songs[0], error.extra).catch((failure) => console.warn('publish: repetida', failure?.message ?? failure));
+    }
+    return errorResponse(error);
   }
+}
+
+async function publishSongs(request, env, body, songs) {
+  // La consulta de huellas (hasta 20 lecturas de D1) se hace una vez, aunque el plan se repita con el candado puesto.
+  let fingerprint;
+  const options = { db: env.RECOGNIZE_DB, lookup: (query) => (fingerprint ??= findSongByFingerprint(query)) };
+  for (let attempt = 1; ; attempt += 1) {
+    const current = await currentCatalog(env.PUBLIC_BUCKET);
+    if (attempt === 1) checkIfMatch(body.if_match, current.version);
+    const plan = await planPublish(env, current, songs, options);
+    const staged = await stagePlan(env, plan, songs);
+    const missing = plan.placements.filter((_, index) => staged[index] === null);
+    // Puede que en este rato la haya publicado otro (el reconciliador, o la misma petición repetida): se mira de nuevo.
+    if (missing.length > 0 && attempt === 1) continue;
+    if (missing.length > 0) throw audioMissing(missing);
+    if (plan.unchanged) {
+      const added = plan.placements.map(({ id, title }) => ({ id, title }));
+      return { version: current.version, event: { ...plan.event, added, already_there: true }, placements: plan.placements, staged };
+    }
+    try {
+      // Con el candado puesto se vuelve a planificar sobre el catálogo que haya: no se comprueba if_match otra vez, porque
+      // añadir canciones vale sobre cualquier versión.
+      const { version, event, placements } = await commitCatalog(env, {
+        actor: actorOf(request),
+        lockWaitMs: PUBLISH_LOCK_WAIT_MS,
+        mutate: (latest) => addBuzonSongs(latest, songs, { ...options, ids: plan.placements.map((placement) => placement.id), adopted: plan.adopted }),
+      });
+      const sources = staged.map((found) => found.source).join(',');
+      console.log(`publish: ${placements.map((placement) => `${placement.id}:${placement.status}`).join(' ')} audio=${sources} v${version}`);
+      return { version, event, placements, staged };
+    } catch (error) {
+      if (attempt === 1 && error instanceof ActionError && error.extra?.code === 'audio_missing') continue;
+      throw error;
+    }
+  }
+}
+
+/** Plan de publicación: addBuzonSongs + qué canciones retiradas vuelven con el audio que llega, por no tener ya el suyo. */
+async function planPublish(env, catalog, songs, options) {
+  const plan = await addBuzonSongs(catalog, songs, options);
+  for (const [index, placement] of plan.placements.entries()) {
+    if (placement.status !== 'existing' && !isSha256(songs[index]?.sha256)) {
+      throw new ActionError(400, `buzon: a «${placement.title}» le falta el sha256 de su fichero (64 hexadecimales en minúsculas); sin él no se puede comprobar el audio.`);
+    }
+  }
+  const back = plan.placements.filter((placement) => placement.status === 'republished');
+  const heads = await Promise.all(back.map((placement) => env.PUBLIC_BUCKET.head(audioKey(placement.id))));
+  const adopted = new Set(back.filter((_, index) => !heads[index]).map((placement) => placement.id));
+  return { ...plan, adopted };
+}
+
+/** Audio de cada canción del plan en el bucket público. Devuelve, por canción, { source, upload } o null si no aparece. */
+async function stagePlan(env, plan, songs) {
+  let inventory;
+  const uploads = () => (inventory ??= listUploads(env.PRIVATE_BUCKET));
+  const staged = [];
+  for (const [index, placement] of plan.placements.entries()) {
+    const song = songs[index];
+    // Una canción retirada que conserva su audio vuelve con el suyo: el que llega no se usa.
+    if (placement.status === 'republished' && !plan.adopted.has(placement.id)) {
+      staged.push({ source: 'el-suyo', upload: null });
+      continue;
+    }
+    try {
+      staged.push(await stageAudio(env, {
+        songId: placement.id, sha256: song.sha256, sizeBytes: song.size_bytes, r2Key: song.r2_key, uploadId: song.upload_id,
+      }, uploads));
+    } catch (error) {
+      console.error(`publish: no se pudo copiar el audio de ${placement.id}:`, error?.message ?? error);
+      throw new ActionError(503, 'El almacén no responde ahora mismo; prueba en un momento.', { code: 'storage_unavailable' }, { 'Retry-After': '2' });
+    }
+  }
+  return staged;
+}
+
+/**
+ * Qué se hace con el fichero de una canción rechazada por repetida. Si el contenido es el mismo, ya está en la biblioteca:
+ * se comprueba que la publicada tiene su audio (si no, se le pone este) y se borra del privado. Si es otra grabación de la
+ * misma canción, se deja y se marca, para que el reconciliador no la publique con el nombre del fichero.
+ */
+async function settleDuplicate(env, song, { existing, same_content: sameContent }) {
+  if (!env.PRIVATE_BUCKET || !isSha256(song?.sha256)) return;
+  const all = await listUploads(env.PRIVATE_BUCKET);
+  const upload = all.get(/^entrada\/([^/]+)\//.exec(song.r2_key ?? '')?.[1]) ?? all.get(song.upload_id)
+    ?? [...all.values()].find((one) => one.size > 0 && one.size === song.size_bytes);
+  if (!upload) return;
+  if (!sameContent) {
+    await markRejected(env.PRIVATE_BUCKET, upload, existing);
+    return;
+  }
+  // El audio que ya tenga la canción no se pisa: puede ser una versión recomprimida o recortada de este mismo fichero.
+  const audible = await env.PUBLIC_BUCKET.head(audioKey(existing.id))
+    ?? await stageAudio(env, { songId: existing.id, sha256: song.sha256, sizeBytes: song.size_bytes, uploadId: upload.uploadId }, async () => all);
+  if (audible) await removeUpload(env.PRIVATE_BUCKET, upload);
 }
 
 /** POST /api/catalogo/rollback */
@@ -409,6 +298,9 @@ export async function handleCatalogRollback(request, env) {
       version: latest.version + 1,
       updated_at: new Date(now).toISOString(),
     };
+    // Una canción de aquella versión que hoy no tenga su audio vuelve oculta: pública daría 404 (ADR-0059).
+    const silent = await newlyPublicWithoutAudio(env.PUBLIC_BUCKET, latest, restored);
+    for (const song of silent) song.public = false;
     // Mismo orden que withLockedWrite (ADR-0052): appendEvent → writeCatalog → ensureVersionSnapshot(next).
     const snapshotKey = await ensureDailySnapshot(env.PUBLIC_BUCKET, restored, { now });
     const { event } = await appendEvent(env.PUBLIC_BUCKET, {
@@ -417,6 +309,7 @@ export async function handleCatalogRollback(request, env) {
       by: actorOf(request),
       version_before: latest.version,
       version_after: restored.version,
+      ...(silent.length > 0 ? { hidden_without_audio: silent.map((song) => song.id) } : {}),
       ...(snapshotKey ? { daily_snapshot: snapshotKey } : {}),
     }, { now });
     await writeCatalog(env.PUBLIC_BUCKET, restored);
@@ -708,7 +601,7 @@ export function isCatalogRoute(path) {
 }
 
 /** Despacha una ruta del catálogo al handler correspondiente. */
-export async function handleCatalogRoute(path, request, env) {
+export async function handleCatalogRoute(path, request, env, { ctx } = {}) {
   switch (path) {
     case '/api/catalogo/latest': return handleCatalogLatest(request, env);
     case '/api/catalogo/public.json': return handleCatalogPublic(request, env);
@@ -717,7 +610,7 @@ export async function handleCatalogRoute(path, request, env) {
     case '/api/catalogo/rollback': return handleCatalogRollback(request, env);
     case '/api/catalogo/historial': return handleCatalogHistorial(request, env);
     case '/api/catalogo/playlist-info': return handleCatalogPlaylistInfo(request, env);
-    case '/api/buzon/publish': return handleBuzonPublish(request, env);
+    case '/api/buzon/publish': return handleBuzonPublish(request, env, { ctx });
     case '/api/catalogo/snapshot/latest': return handleSnapshotLatest(request, env);
     case '/api/catalogo/feed.atom': return handleFeedAtom(request, env);
     default:
@@ -727,6 +620,3 @@ export async function handleCatalogRoute(path, request, env) {
 }
 
 export { CATALOG_KEY, VERSION_SNAPSHOT_PREFIX };
-
-// Exportados solo para pruebas (no se usan desde el Worker en producción).
-export const _testing = { moveExplicitUploads, matchAndMoveOrphanedUploads };

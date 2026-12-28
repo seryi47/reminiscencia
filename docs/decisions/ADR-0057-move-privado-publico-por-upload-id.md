@@ -1,7 +1,8 @@
 # ADR-0057: Move privado→público en el buzón por `upload_id` explícito
 
 **Fecha:** 2026-12-25 (tarde)
-**Estado:** Aceptado
+**Estado:** Sustituido por [ADR-0059](ADR-0059-el-audio-antes-que-la-cancion.md) (2026-12-28): mover el audio DESPUÉS de publicar dejaba
+canciones sin audio. Se conserva como registro; nada de este código sigue en el Worker.
 **Commits:** `189c5ab` (filtro por size) + `625c569` (uploadId explícito end-to-end) + `d81b47f` (fix body-clone + r2_key GET directo — el fix REAL)
 **Relacionados:** [[ADR-0052]] (catálogo en R2), [[ADR-0017]] (buzón)
 

@@ -51,6 +51,9 @@ const S = STATES;
 export const ACTIVE_STATES = Object.freeze([S.QUEUED, S.CONVERTING, S.SENDING, S.SAVED, S.PUBLISHING]);
 /** Estados en los que se espera a que la canción salga en /data/songs.json. */
 const WAITING_STATES = [S.SAVED, S.PUBLISHING];
+/** Respuestas de la publicación que se arreglan repitiendo la petición; sin código, no se llegó al servidor. */
+const TRANSIENT_STATUSES = [423, 429, 503, 504];
+const MAX_PUBLISH_ATTEMPTS = 3;
 
 export const INTERRUPTED_TEXT = 'La subida se interrumpió al cerrar la página.';
 export const LOST_FILE_TEXT = 'El archivo ya no está disponible. Vuelve a elegirlo.';
@@ -109,7 +112,8 @@ const FROM = Object.freeze({
   publishing: [S.SAVED],
   published: [S.SAVED, S.PUBLISHING, S.SLOW, S.ERROR],
   slow: [S.SAVED, S.PUBLISHING],
-  fail: [S.QUEUED, S.CONVERTING, S.SENDING],
+  // También después de subirla: si falla la publicación, la fila tiene que decirlo y dejar reintentar (ADR-0059).
+  fail: [S.QUEUED, S.CONVERTING, S.SENDING, S.SAVED, S.PUBLISHING, S.SLOW],
   retry: [S.ERROR],
 });
 
@@ -493,11 +497,10 @@ export function createUploadTracker(deps = {}) {
     currentIds = () => [],
     onCopy = () => {},
     onPublished = () => {},
-    // ADR-0052 cierre de causa raíz (2026-11-27): tras subir el Opus, el cliente debe llamar a POST
-    // /api/buzon/publish para que el Worker añada la canción al catálogo. Antes lo hacía buzon.yml, retirado.
-    // Si publishToCatalog es null, el tracker se comporta como antes (polling y, si nadie publica, SLOW).
-    // El contrato recibido es { bytes, sha256?, sizeBytes?, item: { title, serverName, album, artist },
-    // converted: { durationS, channels, bitrate } }.
+    // Publica en el catálogo lo que ya está subido (POST /api/buzon/publish; ADR-0052 y ADR-0059). Recibe { bytes, sha256,
+    // sizeBytes, storageUploadId, r2Key, item: { title, serverName, album, artist, channel }, converted: { durationS,
+    // channels, bitrate } } y devuelve { songId }: el id de la canción nueva o el de la que ya estaba. Si es null, solo se
+    // espera a que la canción aparezca en el catálogo.
     publishToCatalog = null,
     storage = null,
     now = () => Date.now(),
@@ -528,6 +531,7 @@ export function createUploadTracker(deps = {}) {
   const sending = new Set();
   let pollTimer = null;
   let polling = false;
+  let checkAgain = false;
   const pauseTimers = new Set();
   let disposed = false;
   let storedSignature = null;
@@ -663,12 +667,8 @@ export function createUploadTracker(deps = {}) {
       },
     });
     if (!current(entry, run)) return;
-    // ADR-0052 fix 2026-12-25 p.m.: `storageUploadId` = id bajo el que el audio quedó en el bucket privado del
-    // Worker (`entrada/<storageUploadId>/`). En presigned, es la 2ª parte del r2Key devuelto; en chunked clásico,
-    // es el `uploadId` del cliente (viaja en X-Subida-Id). Lo adjuntamos al payload de /api/buzon/publish como
-    // `upload_id` para que el Worker mueva el audio del privado al público en O(1), sin escanear el bucket entero.
-    // r2Key = key completa en el bucket (entrada/<uploadId>/<filename>). Cuando lo tenemos (flujo presigned), el
-    // Worker lo usa con `get` directo (strongly-consistent), evitando `list` que es eventually consistent.
+    // Dónde ha quedado el audio en el bucket privado: storageUploadId es la carpeta (`entrada/<storageUploadId>/`), que con
+    // URL firmada la elige el servidor (2ª parte de r2Key) y por trozos es el uploadId de aquí (X-Subida-Id).
     const isPresigned = result?.via === 'presigned' && typeof result?.r2Key === 'string';
     const storageUploadId = isPresigned
       ? (result.r2Key.split('/')[1] || null)
@@ -698,49 +698,12 @@ export function createUploadTracker(deps = {}) {
     entry.bytes = null;
     entry.knownIds = null;
     if (publishPayload) {
-      // Encolamos la publicación en FIFO: solo 1 en vuelo, con espaciado publishSpacingMs.
-      publishChain = publishChain
-        .then(async () => {
-          // 2026-12-14: antes se tragaba cualquier error del publish silenciosamente. Resultado: 191 entradas
-          // huérfanas en R2 privado (sin publicar al catálogo) tras el bug "folder_id = PLINZpJvQaDXA" del import
-          // de playlist YouTube. Ahora clasificamos:
-          //   - 409 duplicado: silencio OK (el app.js/APK capa superior ya lo mapea a success).
-          //   - 423/503/network: reintentos con backoff.
-          //   - resto: fail explícito → tracker marca la entrada ERROR/retryable y el audio en R2 no queda
-          //     indefinidamente huérfano. El user puede pulsar "Reintentar" desde la UI.
-          const transientStatuses = new Set([423, 503, 504, 429]);
-          const maxAttempts = 3;
-          let lastError;
-          for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-            try {
-              await publishToCatalog(publishPayload);
-              lastError = null;
-              break;
-            } catch (error) {
-              lastError = error;
-              const status = error?.status ?? error?.response?.status;
-              if (status === 409 || error?.name === 'BuzonDuplicateError') {
-                // Duplicado sha256: la canción ya está publicada, nada que reintentar.
-                lastError = null;
-                break;
-              }
-              const isTransient = transientStatuses.has(status) || !status; // sin status = error de red
-              if (!isTransient || attempt === maxAttempts) break;
-              // Backoff exponencial: 1s, 2s, 4s.
-              await new Promise((resolve) => setTimer(resolve, Math.min(4000, 1000 * (2 ** (attempt - 1)))));
-            }
-          }
-          if (lastError) {
-            console.warn('Reminiscencia: no se ha podido publicar al catálogo tras subir.', lastError);
-            // Despacha fail al entry para que el tracker lo marque como ERROR retryable (visible en UI + persistido).
-            // El audio en R2 privado queda esperando; al reintentar desde UI el cliente vuelve a llamar al publish.
-            const message = lastError?.message || 'No se ha podido publicar en el catálogo.';
-            dispatch(entry, { type: 'error', message, retryable: true });
-          }
-          if (publishSpacingMs > 0) {
-            await new Promise((resolve) => setTimer(resolve, publishSpacingMs));
-          }
-        });
+      // En fila: solo una publicación en vuelo, con publishSpacingMs entre una y otra.
+      entry.unpublished = true;
+      publishChain = publishChain.then(async () => {
+        await publish(entry, run, publishPayload);
+        if (publishSpacingMs > 0) await new Promise((resolve) => setTimer(resolve, publishSpacingMs));
+      });
     }
     const timer = setTimer(() => {
       pauseTimers.delete(timer);
@@ -748,6 +711,37 @@ export function createUploadTracker(deps = {}) {
     }, savedPauseMs);
     pauseTimers.add(timer);
     schedulePoll(pollMs);
+  }
+
+  /**
+   * Publica una subida que ya está en el servidor. Con el id que devuelve se la reconoce en el catálogo al momento. Si no
+   * se puede, la fila pasa a «Error» con Reintentar: antes se quedaba en «Publicándose…» para siempre (ADR-0059).
+   * Repetir es seguro: si la petición anterior llegó y solo se perdió la respuesta, el servidor contesta con la misma.
+   */
+  async function publish(entry, run, payload) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const placed = await publishToCatalog(payload);
+        entry.unpublished = false;
+        if (!current(entry, run)) return;
+        if (isText(placed?.songId)) entry.item = { ...entry.item, expectedId: placed.songId };
+        inBackground(check());
+        return;
+      } catch (error) {
+        const transient = !error?.status || TRANSIENT_STATUSES.includes(error.status);
+        if (transient && attempt < MAX_PUBLISH_ATTEMPTS) {
+          await new Promise((resolve) => setTimer(resolve, 1000 * attempt));
+          continue;
+        }
+        console.warn('Reminiscencia: no se ha podido publicar una canción ya subida.', error);
+        entry.unpublished = false;
+        if (!current(entry, run)) return;
+        // Reintentar la vuelve a subir: se conservan los bytes por si el navegador no guardó la copia local.
+        entry.bytes = payload.bytes;
+        dispatch(entry, { type: 'fail', message: error?.message || 'No se ha podido publicar en el catálogo.', retryable: true });
+        return;
+      }
+    }
   }
 
   function fail(entry, run, error) {
@@ -817,7 +811,12 @@ export function createUploadTracker(deps = {}) {
 
   /** Comprueba songs.json una vez. Las que esperan y ya están pasan a «Publicada»; las que pasan del plazo, a «tarde». */
   async function check() {
-    if (disposed || polling) return;
+    if (disposed) return;
+    if (polling) {
+      // Ya hay una lectura en marcha, quizá anterior a lo que se acaba de publicar: se repite en cuanto acabe.
+      checkAgain = true;
+      return;
+    }
     const watched = entries.filter((entry) => WAITING_STATES.includes(entry.item.state) || entry.item.state === S.SLOW);
     if (watched.length === 0) return;
     polling = true;
@@ -847,7 +846,8 @@ export function createUploadTracker(deps = {}) {
         .sort((a, b) => (a.item.savedAt ?? 0) - (b.item.savedAt ?? 0));
       for (const entry of ordered) {
         // El id sale del contenido: así se reconoce también la canción que el buzón ya tenía (duplicada).
-        let song = entry.item.expectedId ? songs.find((candidate) => candidate?.id === entry.item.expectedId) ?? null : null;
+        // Retirada (public: false) todavía no cuenta: es una canción borrada que se está volviendo a subir.
+        let song = entry.item.expectedId ? songs.find((candidate) => candidate?.id === entry.item.expectedId && candidate.public !== false) ?? null : null;
         let alreadyPresent = Boolean(song && (entry.item.knownIds ?? []).includes(song.id));
         if (!song) {
           song = findNewSong(songs, {
@@ -894,6 +894,11 @@ export function createUploadTracker(deps = {}) {
     }
     if (disposed) return;
     emit();
+    if (checkAgain) {
+      checkAgain = false;
+      await check();
+      return;
+    }
     if (entries.some((entry) => WAITING_STATES.includes(entry.item.state))) schedulePoll(pollMs);
     else if (entries.some((entry) => entry.item.state === S.SLOW)) schedulePoll(slowPollMs);
   }
@@ -918,7 +923,7 @@ export function createUploadTracker(deps = {}) {
       return;
     }
     if (disposed || !Array.isArray(songs)) return;
-    const byId = new Map(songs.filter((song) => song && typeof song.id === 'string').map((song) => [song.id, song]));
+    const byId = new Map(songs.filter((song) => song && typeof song.id === 'string' && song.public !== false).map((song) => [song.id, song]));
     const found = [];
     for (const entry of failed) {
       if (entry.item.state !== S.ERROR) continue;
@@ -1019,8 +1024,8 @@ export function createUploadTracker(deps = {}) {
       const entry = entries.find((candidate) => candidate.item.localId === localId);
       return entry ? { ...entry.item } : null;
     },
-    /** ¿Hay archivos convirtiéndose o subiéndose? (perderlos al cerrar la página sí importa). */
-    busy: () => entries.some((entry) => [S.QUEUED, S.CONVERTING, S.SENDING].includes(entry.item.state)),
+    /** ¿Hay archivos convirtiéndose, subiéndose o sin publicar aún? (perderlos al cerrar la página sí importa). */
+    busy: () => entries.some((entry) => entry.unpublished || [S.QUEUED, S.CONVERTING, S.SENDING].includes(entry.item.state)),
     /**
      * Vacía TODO el historial de subidas en este navegador. Útil cuando hay entries "fantasma" tras un rescate
      * manual del servidor (caso del 2026-12-14 con 191 entradas huérfanas: el servidor se limpió pero el tracker

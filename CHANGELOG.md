@@ -1,3 +1,14 @@
+## 2026-12-28: una canción no se publica hasta que suena (ADR-0059)
+
+- **Servidor: el audio, antes que la canción.** `POST /api/buzon/publish` escribía la canción en el catálogo y después buscaba su fichero; si no lo encontraba, contestaba que todo había ido bien. Con la APK no lo encontraba nunca (mandaba un `upload_id` que no era el de la subida) y la canción daba 404 hasta que pasaba el reconciliador: 98 y 218 segundos medidos. Ahora copia primero el audio, con la suma comprobada por R2, y solo entonces publica. La regla se comprueba en el único sitio donde se escribe el catálogo (`worker/src/catalog-commit.js`). Las APK ya instaladas quedan arregladas sin actualizarse.
+- **Ids que salen del contenido, otra vez.** `S` + 16 hexadecimales del sha256, como dice el modelo de datos. Con los ids al azar ninguna aplicación reconocía la canción que acababa de subir y la fila «Publicándose…» no se iba.
+- **Publicar se puede repetir.** Si se pierde la respuesta, la misma petición devuelve la misma canción. Respuestas nuevas: 424 (falta el audio), 503 (fallo del almacén) y, en el 409, qué canción es la que ya estaba.
+- **Reconciliador:** deja 10 minutos al cliente antes de publicar por su cuenta con el nombre del fichero, pone duración, artista y álbum, y no reintenta sin fin las repetidas.
+- **Retirado:** los scripts `rescatar_subidas_atascadas*.py` y los endpoints `/api/admin/rescate/{preparar,finalizar,descartar-basura}`. El último borraba casi cualquier subida reciente.
+- **Web:** la fila pasa a «Publicada» en cuanto contesta el servidor; si falla, «Reintentar» funciona.
+- **Pruebas sobre el motor real de Cloudflare**, en local y sin tocar producción (`tests/worker-e2e/`, `scripts/servidor_local.mjs`): 13. Con el código anterior fallan 9.
+- **CI de la web en verde otra vez:** llevaba en rojo desde el 25 de diciembre por el patrón `/releases/*` de `wrangler.toml`.
+
 ## Sin publicar: buzon auto-create folder + pool de conversores + «Vaciar historial» (2026-12-14 / 2026-12-19)
 
 - **Render.com añadido al pool de conversores como 2º upstream** (commit `a102f45`, 2026-12-19). Pool final: `[Mac convert.cometia.es, Render reminiscencia-convert.onrender.com, yttowav api.yttowav.org]`. Docker con yt-dlp + ffmpeg en Render free tier (750 h/mes = 24/7); el cron horario del Worker `/api/admin/convert-pool-health` mantiene despierto el servicio (free tier duerme a los 15 min sin tráfico). Primer upstream caído (p. ej. Mac apagado) → Render en &lt;5 s; cold start ~50 s solo si lleva &gt;1 h sin tocar (poco probable con el cron).

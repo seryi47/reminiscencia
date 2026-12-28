@@ -1,0 +1,417 @@
+// Regla de ADR-0059: una canción NUNCA aparece en el catálogo sin que su audio esté ya en `audio/<id>.opus`.
+//
+// Es la regresión del fallo que más veces ha vuelto («no está guardada y no hay conexión» justo después de descargar una
+// canción): el Worker escribía el catálogo primero y buscaba el audio después; si no lo encontraba, respondía 200 igual y
+// la canción daba 404 hasta el siguiente repaso (hasta 5 minutos). La APK 1.4.84 lo provocaba siempre, porque mandaba un
+// `upload_id` que no era el de la subida.
+//
+// `watchCatalog` mira el bucket en CADA escritura de catalog.json: da igual por dónde se publique (cliente nuevo, cliente
+// viejo, reconciliador o edición), si en ese instante falta el audio de una canción pública, la prueba falla.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { describe, test } from 'node:test';
+
+import { handleRequest } from '../../worker/src/index.js';
+import { reconcileOrphanedUploads } from '../../worker/src/reconciler.js';
+import { fakeR2 } from './r2-falso.mjs';
+
+const AUTH = 'pass_de_prueba_para_X_Auth_que_no_sale_a_logs';
+const MIN = 60 * 1000;
+
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const contentId = (bytes) => `S${sha256(bytes).slice(0, 16)}`;
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+
+/** Bytes deterministas: cada semilla, un «fichero» distinto. */
+function audio(seed, size = 20_000) {
+  const out = new Uint8Array(size);
+  let x = (seed * 2654435761) >>> 0;
+  for (let i = 0; i < size; i += 1) {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    out[i] = x >>> 24;
+  }
+  return out;
+}
+
+/** Apunta cada escritura del catálogo que deja pública una canción sin su audio. */
+function watchCatalog(publicBucket) {
+  const violations = [];
+  publicBucket.hooks.beforePut = async (key, bucket) => {
+    if (key !== 'catalog/VERSION.txt') return;
+    const catalog = JSON.parse(bucket.text('catalog/catalog.json'));
+    for (const song of catalog.songs) {
+      if (song.public !== false && !bucket.has(`audio/${song.id}.opus`)) violations.push(`v${catalog.version}: ${song.title}`);
+    }
+  };
+  return violations;
+}
+
+function setup({ songs = [], folders = [], env = {}, failOn = null } = {}) {
+  const publicBucket = fakeR2({ failOn });
+  const privateBucket = fakeR2();
+  publicBucket.seed('catalog/catalog.json', JSON.stringify({ version: 7, folders, songs, updated_at: ago(60 * MIN) }));
+  for (const song of songs) if (song.withAudio !== false) publicBucket.seed(`audio/${song.id}.opus`, audio(999));
+  const violations = watchCatalog(publicBucket);
+  const fullEnv = { AUTH_PASSWORD: AUTH, PRIVATE_BUCKET: privateBucket, PUBLIC_BUCKET: publicBucket, ALLOW_LOCALHOST: '1', ...env };
+  const post = async (path, body) => {
+    const response = await handleRequest(new Request(`https://reminiscencia-api.prueba.workers.dev${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH, 'X-Actor': 'prueba' },
+      body: JSON.stringify(body),
+    }), fullEnv);
+    return { status: response.status, data: await response.json(), headers: response.headers };
+  };
+  const catalog = () => JSON.parse(publicBucket.text('catalog/catalog.json'));
+  return { publicBucket, privateBucket, env: fullEnv, violations, catalog, post, publish: (song, extra = {}) => post('/api/buzon/publish', { songs: [].concat(song), ...extra }) };
+}
+
+/** Sube un fichero como el PUT firmado: un único objeto con su nombre. Devuelve los datos que manda el cliente. */
+async function upload(privateBucket, bytes, { uploadId, name = 'cancion.opus', at = ago(1000) }) {
+  const key = `entrada/${uploadId}/${name}`;
+  await privateBucket.put(key, bytes, { uploaded: at });
+  return { sha256: sha256(bytes), size_bytes: bytes.length, codec: 'opus', public: true, r2_key: key, upload_id: uploadId };
+}
+
+const entradas = (bucket) => [...bucket.objects.keys()].filter((key) => key.startsWith('entrada/'));
+
+describe('publicar: el audio va antes que la canción (ADR-0059)', () => {
+  test('cliente al día: responde 200 con el audio ya puesto, id sacado del contenido y sin restos en el privado', async () => {
+    const t = setup();
+    const bytes = audio(1);
+    const song = await upload(t.privateBucket, bytes, { uploadId: 'subida-1' });
+    const { status, data } = await t.publish({ title: 'BbY WOW', artist: 'KAROL G', duration_s: 180, ...song }, { if_match: 7 });
+    assert.equal(status, 200, JSON.stringify(data));
+    const id = contentId(bytes);
+    assert.equal(data.songs[0].id, id, 'S + 16 primeros hex del sha256 (DATABASE.md)');
+    assert.equal(data.songs[0].status, 'added');
+    assert.equal(data.event.added[0].id, id, 'los clientes de antes leen event.added[0].id');
+    assert.deepEqual([...t.publicBucket.objects.get(`audio/${id}.opus`).bytes], [...bytes]);
+    assert.equal(t.catalog().songs.find((s) => s.id === id).audio, `audio/${id}.opus`);
+    assert.deepEqual(entradas(t.privateBucket), []);
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('APK ≤1.4.84: con un upload_id que no es el de la subida, encuentra el audio por su contenido', async () => {
+    const t = setup();
+    // Otras subidas a medias, alguna del mismo tamaño exacto: no se puede confundir con ellas.
+    await upload(t.privateBucket, audio(50), { uploadId: 'otra-1' });
+    await upload(t.privateBucket, audio(51, 31_000), { uploadId: 'otra-2' });
+    const bytes = audio(2);
+    const { r2_key: _key, ...song } = await upload(t.privateBucket, bytes, { uploadId: 'id-del-servidor' });
+    const { status, data } = await t.publish({ title: 'Acho PR', artist: 'Bad Bunny', ...song, upload_id: '01a2-id-propio-de-la-app' });
+    assert.equal(status, 200, JSON.stringify(data));
+    const id = data.event.added[0].id;
+    assert.deepEqual([...t.publicBucket.objects.get(`audio/${id}.opus`).bytes], [...bytes], 'el audio está cuando responde 200');
+    assert.deepEqual(t.violations, []);
+    assert.deepEqual(entradas(t.privateBucket).map((key) => key.split('/')[1]).sort(), ['otra-1', 'otra-2'], 'las demás subidas no se tocan');
+  });
+
+  test('sin audio en ninguna parte: 424 y el catálogo se queda como estaba', async () => {
+    const t = setup();
+    const bytes = audio(3);
+    const { status, data } = await t.publish({ title: 'Fantasma', artist: 'X', sha256: sha256(bytes), size_bytes: bytes.length, upload_id: 'no-existe' });
+    assert.equal(status, 424);
+    assert.equal(data.code, 'audio_missing');
+    assert.equal(t.catalog().version, 7);
+    assert.equal(t.catalog().songs.length, 0);
+  });
+
+  test('el fichero subido no es el que dice el cliente: no se publica ni se asocia', async () => {
+    const t = setup();
+    const song = await upload(t.privateBucket, audio(4), { uploadId: 'cambiada' });
+    const other = audio(5);
+    const { status } = await t.publish({ title: 'Cambiada', artist: 'X', ...song, sha256: sha256(other) });
+    assert.equal(status, 424);
+    assert.equal(t.catalog().songs.length, 0);
+    assert.deepEqual([...t.publicBucket.objects.keys()].filter((key) => key.startsWith('audio/')), []);
+    assert.equal(entradas(t.privateBucket).length, 1, 'el fichero se conserva para investigarlo');
+  });
+
+  test('sin sha256 no se puede comprobar el audio: 400 claro', async () => {
+    const t = setup();
+    const { sha256: _sha, ...song } = await upload(t.privateBucket, audio(6), { uploadId: 'sin-suma' });
+    const { status, data } = await t.publish({ title: 'Sin suma', artist: 'X', ...song });
+    assert.equal(status, 400);
+    assert.match(data.error, /sha256/);
+    assert.equal(t.catalog().songs.length, 0);
+  });
+
+  test('subida por trozos (/api/subir): une los trozos en orden, también con más de 10', async () => {
+    const t = setup();
+    const bytes = audio(7, 24_000);
+    for (let i = 0; i < 12; i += 1) await t.privateBucket.put(`entrada/por-trozos/${i}.part`, bytes.slice(i * 2000, (i + 1) * 2000));
+    await t.privateBucket.put('entrada/por-trozos/manifiesto.json', JSON.stringify({ nombre: 'x.opus', partes: 12 }));
+    const { status, data } = await t.publish({ title: 'Por trozos', artist: 'X', sha256: sha256(bytes), size_bytes: bytes.length, upload_id: 'por-trozos' });
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.deepEqual([...t.publicBucket.objects.get(`audio/${data.songs[0].id}.opus`).bytes], [...bytes]);
+    assert.deepEqual(entradas(t.privateBucket), []);
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('subida por trozos a la que le falta uno: no se publica', async () => {
+    const t = setup();
+    const bytes = audio(8, 6000);
+    await t.privateBucket.put('entrada/a-medias/0.part', bytes.slice(0, 2000));
+    await t.privateBucket.put('entrada/a-medias/2.part', bytes.slice(4000));
+    const { status } = await t.publish({ title: 'A medias', artist: 'X', sha256: sha256(bytes), size_bytes: bytes.length, upload_id: 'a-medias' });
+    assert.equal(status, 424);
+    assert.equal(t.catalog().songs.length, 0);
+  });
+
+  test('la red corta la respuesta y el móvil repite: 200 con el mismo id, sin fila ni versión de más', async () => {
+    const t = setup();
+    const song = { title: 'Repetida', artist: 'X', ...await upload(t.privateBucket, audio(9), { uploadId: 'rep' }) };
+    const first = await t.publish(song, { if_match: 7 });
+    const second = await t.publish(song);
+    assert.deepEqual([first.status, second.status], [200, 200], JSON.stringify(second.data));
+    assert.equal(second.data.songs[0].id, first.data.songs[0].id);
+    assert.equal(second.data.songs[0].status, 'existing');
+    assert.equal(second.data.event.added[0].id, first.data.songs[0].id, 'la APK 1.4.84 saca de aquí el id');
+    assert.equal(second.data.version, first.data.version);
+    assert.equal(t.catalog().songs.length, 1);
+  });
+
+  test('dos envíos simultáneos de la misma canción: una sola fila y los dos acaban bien', async () => {
+    const t = setup();
+    const song = { title: 'A la vez', artist: 'X', ...await upload(t.privateBucket, audio(10), { uploadId: 'dos' }) };
+    const results = await Promise.all([t.publish(song), t.publish(song)]);
+    assert.deepEqual(results.map((r) => r.status), [200, 200], JSON.stringify(results.map((r) => r.data)));
+    assert.equal(results[0].data.songs[0].id, results[1].data.songs[0].id);
+    assert.equal(t.catalog().songs.length, 1);
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('la misma canción ya publicada hace tiempo: 409 con cuál es; si le faltaba el audio, queda reparada', async () => {
+    const bytes = audio(11);
+    const old = { id: 'S00000000000000aa', title: 'La de antes', artist: 'X', sha256: sha256(bytes), added_at: ago(48 * 60 * MIN), audio: 'audio/S00000000000000aa.opus', withAudio: false };
+    const t = setup({ songs: [old] });
+    const { status, data } = await t.publish({ title: 'Otra vez', artist: 'X', ...await upload(t.privateBucket, bytes, { uploadId: 'dup' }) });
+    assert.equal(status, 409);
+    assert.equal(data.code, 'duplicate');
+    assert.deepEqual(data.existing, { id: old.id, title: old.title, artist: old.artist });
+    assert.deepEqual([...t.publicBucket.objects.get(`audio/${old.id}.opus`).bytes], [...bytes], 'el 404 de esa canción se arregla');
+    assert.equal(t.catalog().version, 7);
+    assert.deepEqual(entradas(t.privateBucket), [], 'el fichero repetido no se queda ocupando sitio');
+  });
+
+  test('una canción de las antiguas (sin sha256 guardado) se reconoce por su id', async () => {
+    const bytes = audio(12);
+    const old = { id: contentId(bytes), title: 'De las antiguas', artist: 'Y', audio: `audio/${contentId(bytes)}.opus` };
+    const t = setup({ songs: [old] });
+    const { status, data } = await t.publish({ title: 'Con otro nombre', artist: 'Z', ...await upload(t.privateBucket, bytes, { uploadId: 'vieja' }) });
+    assert.equal(status, 409);
+    assert.equal(data.existing.id, old.id);
+    assert.equal(t.catalog().songs.length, 1);
+  });
+
+  test('repetida de una canción cuyo audio se recomprimió después: no se le cambia el audio', async () => {
+    const bytes = audio(21);
+    const old = { id: contentId(bytes), title: 'Pasada a 48k', artist: 'Y', audio: `audio/${contentId(bytes)}.opus` };
+    const t = setup({ songs: [old] });
+    const before = [...t.publicBucket.objects.get(`audio/${old.id}.opus`).bytes];
+    const { status } = await t.publish({ title: 'Pasada a 48k', artist: 'Y', ...await upload(t.privateBucket, bytes, { uploadId: 'orig48' }) });
+    assert.equal(status, 409);
+    assert.deepEqual([...t.publicBucket.objects.get(`audio/${old.id}.opus`).bytes], before);
+    assert.deepEqual(entradas(t.privateBucket), []);
+  });
+
+  test('volver a una versión con canciones que hoy no tienen audio: vuelven ocultas, no rotas', async () => {
+    const t = setup();
+    const row = (n, extra) => ({ id: `S00000000000000f${n}`, title: `De antes ${n}`, artist: 'X', ...extra });
+    t.publicBucket.seed('snapshots/by-version/v3.json', JSON.stringify({ version: 3, folders: [], songs: [row(1), row(2)], updated_at: ago(MIN) }));
+    t.publicBucket.seed('audio/S00000000000000f1.opus', audio(60));
+    const { status, data } = await t.post('/api/catalogo/rollback', { to_version: 3 });
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.deepEqual(t.catalog().songs.map((song) => [song.id, song.public !== false]), [['S00000000000000f1', true], ['S00000000000000f2', false]]);
+    assert.deepEqual(data.event.hidden_without_audio, ['S00000000000000f2']);
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('id del contenido ocupado por una canción recortada después: la nueva entra con otro id y no pisa su audio', async () => {
+    const bytes = audio(13);
+    const trimmed = { id: contentId(bytes), title: 'Recortada', artist: 'Y', sha256: sha256(audio(14)), audio: `audio/${contentId(bytes)}.opus?v=1`, added_at: ago(48 * 60 * MIN) };
+    const t = setup({ songs: [trimmed] });
+    const before = [...t.publicBucket.objects.get(`audio/${trimmed.id}.opus`).bytes];
+    const { status, data } = await t.publish({ title: 'La original entera', artist: 'Z', ...await upload(t.privateBucket, bytes, { uploadId: 'orig' }) });
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.notEqual(data.songs[0].id, trimmed.id);
+    assert.match(data.songs[0].id, /^S[0-9a-f]{16}$/);
+    assert.deepEqual([...t.publicBucket.objects.get(`audio/${trimmed.id}.opus`).bytes], before);
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('vuelve a publicarse una canción retirada: si su audio ya no estaba, se queda con el que llega', async () => {
+    const hidden = { id: 'S00000000000000bb', title: 'Retirada', artist: 'Y', duration_s: 180, sha256: sha256(audio(15)), public: false, audio: 'audio/S00000000000000bb.opus', withAudio: false };
+    const t = setup({ songs: [hidden] });
+    const bytes = audio(16);
+    const { status, data } = await t.publish({ title: 'Retirada', artist: 'Y', duration_s: 181, ...await upload(t.privateBucket, bytes, { uploadId: 'vuelve' }) });
+    assert.equal(status, 200, JSON.stringify(data));
+    assert.deepEqual([data.songs[0].id, data.songs[0].status], [hidden.id, 'republished']);
+    const row = t.catalog().songs[0];
+    assert.equal(row.public, true);
+    assert.equal(row.sha256, sha256(bytes), 'los datos de la fila son los del audio que suena');
+    assert.equal(row.size_bytes, bytes.length);
+    assert.equal(row.duration_s, 181);
+    assert.deepEqual([...t.publicBucket.objects.get(`audio/${hidden.id}.opus`).bytes], [...bytes]);
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('el almacén falla al copiar: 503 para que el cliente repita, y el catálogo no cambia', async () => {
+    let broken = true;
+    const t = setup({ failOn: (op, key) => broken && op === 'put' && key.startsWith('audio/') });
+    const song = { title: 'Con tropiezo', artist: 'X', ...await upload(t.privateBucket, audio(17), { uploadId: 'trop' }) };
+    const first = await t.publish(song);
+    assert.equal(first.status, 503, JSON.stringify(first.data));
+    assert.equal(t.catalog().songs.length, 0);
+    broken = false;
+    const second = await t.publish(song);
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('otro está escribiendo el catálogo: espera un momento en vez de fallar; si no acaba, 423', async () => {
+    const t = setup();
+    const lock = (ms) => t.publicBucket.seed('catalog/LOCK.json', JSON.stringify({ by: 'otro', until_ts: Date.now() + ms, token: 'suyo' }));
+    lock(700);
+    const quick = await t.publish({ title: 'Con cola', artist: 'X', ...await upload(t.privateBucket, audio(18), { uploadId: 'cola' }) });
+    assert.equal(quick.status, 200, JSON.stringify(quick.data));
+    lock(60_000);
+    const t0 = Date.now();
+    const busy = await t.publish({ title: 'Con mucha cola', artist: 'X', ...await upload(t.privateBucket, audio(19), { uploadId: 'cola2' }) });
+    assert.equal(busy.status, 423);
+    assert.ok(Number(busy.headers.get('Retry-After')) >= 1);
+    assert.ok(Date.now() - t0 < 9000, 'responde antes de los 15 s que espera la APK');
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('if_match atrasado: 412 antes de copiar nada', async () => {
+    const t = setup();
+    const { status, data } = await t.publish({ title: 'Atrasada', artist: 'X', ...await upload(t.privateBucket, audio(20), { uploadId: 'atr' }) }, { if_match: 3 });
+    assert.equal(status, 412);
+    assert.equal(data.current_version, 7);
+    assert.equal(entradas(t.privateBucket).length, 1);
+  });
+
+  test('volver a mostrar una canción cuyo audio no está: se rechaza y sigue oculta', async () => {
+    const songs = [
+      { id: 'S00000000000000c1', title: 'Sin audio', artist: 'X', public: false, withAudio: false },
+      { id: 'S00000000000000c2', title: 'Con audio', artist: 'X', public: false },
+    ];
+    const t = setup({ songs });
+    const edit = (id) => t.post('/api/catalogo/edit', { action: 'publish_song', params: { song_id: id } });
+    const bad = await edit('S00000000000000c1');
+    assert.equal(bad.status, 424);
+    assert.equal(bad.data.code, 'audio_missing');
+    assert.equal(t.catalog().version, 7);
+    assert.equal((await edit('S00000000000000c2')).status, 200);
+    assert.deepEqual(t.violations, []);
+  });
+});
+
+describe('reconciliador: misma regla y sin estorbar al cliente (ADR-0059)', () => {
+  test('publica lo que el cliente no llegó a publicar, con el audio puesto antes', async () => {
+    const t = setup();
+    const bytes = audio(30);
+    await upload(t.privateBucket, bytes, { uploadId: 'olvidada', name: 'Yung Beef - Metallica.opus', at: ago(20 * MIN) });
+    const summary = await reconcileOrphanedUploads(t.env);
+    assert.equal(summary.published, 1, JSON.stringify(summary));
+    assert.equal(t.catalog().songs[0].id, contentId(bytes));
+    assert.deepEqual(t.violations, []);
+    assert.deepEqual(entradas(t.privateBucket), []);
+  });
+
+  test('la duración sale del propio fichero: una canción sin ella no se puede comparar con las repetidas', async () => {
+    const t = setup();
+    const bytes = new Uint8Array(await readFile(new URL('../fixtures/tono-prueba.opus', import.meta.url)));
+    await upload(t.privateBucket, bytes, { uploadId: 'de-verdad', name: 'Tono.opus', at: ago(20 * MIN) });
+    await reconcileOrphanedUploads(t.env);
+    assert.equal(t.catalog().songs[0].duration_s, 10.01);
+  });
+
+  test('deja 10 minutos al cliente: así la canción entra con su título de verdad', async () => {
+    const t = setup();
+    await upload(t.privateBucket, audio(31), { uploadId: 'reciente', name: 'BbY-WOW-KAROL-G.opus', at: ago(3 * MIN) });
+    const summary = await reconcileOrphanedUploads(t.env);
+    assert.equal(summary.published, 0);
+    assert.equal(t.catalog().songs.length, 0);
+    assert.equal(entradas(t.privateBucket).length, 1);
+  });
+
+  test('si se adelantó al cliente, los datos buenos del cliente sustituyen a los del nombre del fichero', async () => {
+    const t = setup({ folders: [{ id: 'F0000000000000001', name: 'Álbum', parent_id: null }] });
+    const bytes = audio(32);
+    const song = await upload(t.privateBucket, bytes, { uploadId: 'adelantada', name: 'BbY-WOW-KAROL-G.opus', at: ago(20 * MIN) });
+    await reconcileOrphanedUploads(t.env);
+    const { status, data } = await t.publish({ title: 'BbY WOW', artist: 'KAROL G', duration_s: 200, gain_db: -3, folder_id: 'F0000000000000001', source: 'apk-buzon', ...song });
+    assert.equal(status, 200, JSON.stringify(data));
+    const rows = t.catalog().songs;
+    assert.equal(rows.length, 1);
+    assert.deepEqual([rows[0].id, rows[0].title, rows[0].artist, rows[0].duration_s, rows[0].folder_id, rows[0].source],
+      [contentId(bytes), 'BbY WOW', 'KAROL G', 200, 'F0000000000000001', 'apk-buzon']);
+    assert.equal(data.songs[0].id, contentId(bytes));
+    assert.deepEqual(t.violations, []);
+  });
+
+  test('una repetida rechazada (409) no vuelve a entrar con el nombre del fichero', async () => {
+    const existing = { id: 'S00000000000000d1', title: 'Titanium', artist: 'David Guetta', duration_s: 245, sha256: sha256(audio(33)), added_at: ago(48 * 60 * MIN) };
+    const t = setup({ songs: [existing] });
+    // Misma canción, otra grabación del fichero (otro sha256): el cliente recibe 409 por título y artista.
+    const { status, data } = await t.publish({ title: 'Titanium', artist: 'David Guetta', duration_s: 245, ...await upload(t.privateBucket, audio(34), { uploadId: 'repe', name: 'Titanium-David-Guetta.opus', at: ago(20 * MIN) }) });
+    assert.equal(status, 409);
+    assert.equal(data.existing.id, existing.id);
+    const summary = await reconcileOrphanedUploads(t.env);
+    assert.equal(summary.published, 0, JSON.stringify(summary));
+    assert.equal(t.catalog().songs.length, 1);
+    assert.ok(t.privateBucket.has('entrada/repe/Titanium-David-Guetta.opus'), 'no se borra nada que no esté publicado');
+  });
+
+  test('unos trozos sin manifiesto son una subida a medias: no se publica una canción cortada', async () => {
+    const t = setup();
+    await t.privateBucket.put('entrada/cortada/0.part', audio(35), { uploaded: ago(60 * MIN) });
+    const summary = await reconcileOrphanedUploads(t.env);
+    assert.equal(summary.published, 0, JSON.stringify(summary));
+    assert.equal(t.catalog().songs.length, 0);
+  });
+
+  test('las subidas que no se pueden resolver no taponan a las que sí', async () => {
+    const t = setup();
+    for (let i = 0; i < 12; i += 1) await upload(t.privateBucket, audio(100 + i, 500), { uploadId: `basura-${i}`, at: ago(300 * MIN) });
+    for (let i = 0; i < 12; i += 1) {
+      await upload(t.privateBucket, audio(200 + i), { uploadId: `rechazada-${i}`, at: ago(200 * MIN) });
+      await t.privateBucket.put(`entrada/rechazada-${i}/duplicada.json`, '{}', { uploaded: ago(200 * MIN) });
+    }
+    await upload(t.privateBucket, audio(40), { uploadId: 'buena', name: 'La buena.opus', at: ago(20 * MIN) });
+    const summary = await reconcileOrphanedUploads(t.env);
+    assert.equal(summary.published, 1, JSON.stringify(summary));
+    assert.equal(t.catalog().songs[0].title, 'La buena');
+  });
+
+  test('una canción que quedó sin audio de antes se repara en cuanto aparece su fichero', async () => {
+    const bytes = audio(41);
+    const broken = { id: 'S00000000000000e1', title: 'Rota', artist: 'X', sha256: sha256(bytes), size_bytes: bytes.length, withAudio: false };
+    const t = setup({ songs: [broken] });
+    await upload(t.privateBucket, bytes, { uploadId: 'cura', at: ago(3 * MIN) });
+    const summary = await reconcileOrphanedUploads(t.env);
+    assert.equal(summary.moved, 1, JSON.stringify(summary));
+    assert.deepEqual([...t.publicBucket.objects.get(`audio/${broken.id}.opus`).bytes], [...bytes]);
+    assert.deepEqual(entradas(t.privateBucket), []);
+  });
+
+  test('la página de salud cuenta lo pendiente aparte de lo rechazado por repetido, y pide contraseña', async () => {
+    const t = setup();
+    await upload(t.privateBucket, audio(42), { uploadId: 'pendiente', at: ago(3 * MIN) });
+    await upload(t.privateBucket, audio(43), { uploadId: 'repetida', at: ago(9 * MIN) });
+    await t.privateBucket.put('entrada/repetida/duplicada.json', '{}', { uploaded: ago(9 * MIN) });
+    const health = (headers) => handleRequest(new Request('https://reminiscencia-api.prueba.workers.dev/api/admin/salud-subidas', { headers }), t.env);
+    assert.equal((await health({})).status, 401);
+    const response = await health({ 'X-Auth': AUTH });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.entries_pending, 1);
+    assert.equal(body.entries_rejected, 1);
+    assert.deepEqual(body.entries.map(({ uploadId, bytes }) => [uploadId, bytes]), [['pendiente', 20_000]]);
+    assert.ok(body.oldest_age_sec >= 180 && body.oldest_age_sec < 240, String(body.oldest_age_sec));
+    assert.equal(body.last_reconcile, null);
+  });
+});

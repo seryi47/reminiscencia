@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { describe, test } from 'node:test';
 
 import { fakeR2 } from './r2-falso.mjs';
-import { reconcileOrphanedUploads, readReconcilerMetrics, _testing } from '../../worker/src/reconciler.js';
+import { reconcileOrphanedUploads, readReconcilerMetrics } from '../../worker/src/reconciler.js';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -123,6 +123,28 @@ describe('reconcileOrphanedUploads', () => {
     assert.ok(added, 'canción publicada con sha256 del upload');
     const audio = await pub.get(`audio/${added.id}.opus`);
     assert.ok(audio, 'audio público creado');
+  });
+
+  test('(2 bis) el álbum y el artista del manifiesto llegan a la canción; un id de álbum que no vale no la para', async () => {
+    const priv = fakeR2();
+    const pub = fakeR2();
+    await seedCatalog(pub, []);
+    const old = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const manifest = (album) => new TextEncoder().encode(JSON.stringify({ nombre: 'Pista.opus', partes: 1, artist: `Grupo ${album.name}`, album }));
+    const [good, odd] = [fillBytes(60000, 21), fillBytes(60000, 22)];
+    await seedUpload(priv, 'upload-album', '0.part', good, old);
+    await seed(priv, 'entrada/upload-album/manifiesto.json', manifest({ id: 'PLabc123', name: 'Mi playlist' }), old);
+    await seedUpload(priv, 'upload-raro', '0.part', odd, old);
+    await seed(priv, 'entrada/upload-raro/manifiesto.json', manifest({ id: 'x'.repeat(100), name: 'Otra' }), old);
+
+    const summary = await reconcileOrphanedUploads(makeEnv({ priv, pub }));
+    assert.equal(summary.published, 2, JSON.stringify(summary));
+    const cat = JSON.parse(await (await pub.get('catalog/catalog.json')).text());
+    const inAlbum = cat.songs.find((s) => s.sha256 === sha256(good));
+    assert.equal(inAlbum.folder_id, 'PLabc123');
+    assert.equal(inAlbum.artist, 'Grupo Mi playlist');
+    assert.equal(cat.folders.find((folder) => folder.id === 'PLabc123').name, 'Mi playlist');
+    assert.equal(cat.songs.find((s) => s.sha256 === sha256(odd)).folder_id, null);
   });
 
   test('(3) sin fila + presigned filename → publica con el nombre del fichero', async () => {

@@ -905,6 +905,13 @@ describe('catálogo en R2 (ADR-0052)', () => {
     return { call, publicBucket, privateBucket };
   };
   const seed = (bucket, catalog) => bucket.seed('catalog/catalog.json', JSON.stringify(catalog), { contentType: 'application/json; charset=utf-8' });
+  /** Sube un fichero al bucket privado (sin audio en el servidor no se publica nada; ADR-0059) y devuelve lo que manda el cliente. */
+  const uploaded = (bucket, name) => {
+    const bytes = new TextEncoder().encode(`OggS audio de prueba de ${name}`);
+    const uploadId = `subida-${name}`;
+    bucket.seed(`entrada/${uploadId}/${name}.opus`, bytes);
+    return { sha256: createHash('sha256').update(bytes).digest('hex'), size_bytes: bytes.length, upload_id: uploadId };
+  };
 
   test('GET /api/catalogo/latest sin catálogo subido devuelve 503', async () => {
     const { call } = callCat();
@@ -1004,10 +1011,10 @@ describe('catálogo en R2 (ADR-0052)', () => {
   });
 
   test('POST /api/buzon/publish añade canciones con ids nuevos y added_at ISO', async () => {
-    const { call, publicBucket } = callCat();
+    const { call, publicBucket, privateBucket } = callCat();
     seed(publicBucket, seededCatalog());
     const response = await call('/api/buzon/publish', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH }, body: JSON.stringify({
-      songs: [{ title: 'Nueva 1', artist: 'Buzón', duration_s: 120, size_bytes: 1024, sha256: 'sha_nueva_1', codec: 'opus' }],
+      songs: [{ title: 'Nueva 1', artist: 'Buzón', duration_s: 120, codec: 'opus', ...uploaded(privateBucket, 'nueva-1') }],
       if_match: 7,
     }) });
     assert.equal(response.status, 200);
@@ -1023,14 +1030,14 @@ describe('catálogo en R2 (ADR-0052)', () => {
   // Memoria entre importaciones (2026-12-23): tras publicar canciones con folder_id = playlist YouTube,
   // el catálogo debe recoger la entrada en `imported_playlists`; el endpoint playlist-info la devuelve.
   test('buzon.publish con folder_id = YouTube playlist ID crea/actualiza imported_playlists', async () => {
-    const { call, publicBucket } = callCat();
+    const { call, publicBucket, privateBucket } = callCat();
     seed(publicBucket, seededCatalog());
     const playlistId = 'PLtestfiesta_01';
     // Primer batch: dos canciones con el mismo playlist id.
     const r1 = await call('/api/buzon/publish', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH }, body: JSON.stringify({
       songs: [
-        { title: 'Pista A', artist: 'X', duration_s: 60, size_bytes: 500, sha256: 'sha_a', codec: 'opus', folder_id: playlistId, folder_name: 'Fiesta' },
-        { title: 'Pista B', artist: 'X', duration_s: 60, size_bytes: 500, sha256: 'sha_b', codec: 'opus', folder_id: playlistId, folder_name: 'Fiesta' },
+        { title: 'Pista A', artist: 'X', duration_s: 60, codec: 'opus', folder_id: playlistId, folder_name: 'Fiesta', ...uploaded(privateBucket, 'a') },
+        { title: 'Pista B', artist: 'X', duration_s: 60, codec: 'opus', folder_id: playlistId, folder_name: 'Fiesta', ...uploaded(privateBucket, 'b') },
       ],
       if_match: 7,
     }) });
@@ -1048,7 +1055,7 @@ describe('catálogo en R2 (ADR-0052)', () => {
     const firstImported = firstEntry.first_imported_at;
     const r2 = await call('/api/buzon/publish', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH }, body: JSON.stringify({
       songs: [
-        { title: 'Pista C', artist: 'X', duration_s: 60, size_bytes: 500, sha256: 'sha_c', codec: 'opus', folder_id: playlistId },
+        { title: 'Pista C', artist: 'X', duration_s: 60, codec: 'opus', folder_id: playlistId, ...uploaded(privateBucket, 'c') },
       ],
       if_match: 8,
     }) });
@@ -1060,7 +1067,7 @@ describe('catálogo en R2 (ADR-0052)', () => {
     assert.equal(entry2.first_imported_at, firstImported, 'first_imported_at NO cambia');
     // Un batch SIN playlist id no toca imported_playlists.
     const r3 = await call('/api/buzon/publish', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH }, body: JSON.stringify({
-      songs: [{ title: 'Solitaria', artist: 'Y', duration_s: 60, size_bytes: 500, sha256: 'sha_solitaria', codec: 'opus' }],
+      songs: [{ title: 'Solitaria', artist: 'Y', duration_s: 60, codec: 'opus', ...uploaded(privateBucket, 'solitaria') }],
       if_match: 9,
     }) });
     assert.equal(r3.status, 200);
@@ -1168,12 +1175,12 @@ describe('catálogo en R2 (ADR-0052)', () => {
 
   test('buzon.publish sin fingerprint ignora RECOGNIZE_DB y publica normal', async () => {
     const db = makeFingerprintDb({ songId: 'ignored', hashes: [] });
-    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    const { call, publicBucket, privateBucket } = callCat({ RECOGNIZE_DB: db });
     seed(publicBucket, seededCatalog());
     const response = await call('/api/buzon/publish', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },
       body: JSON.stringify({
-        songs: [{ title: 'Sin huella', artist: 'X', duration_s: 60, size_bytes: 500, sha256: 'sha_nueva_x', codec: 'opus' }],
+        songs: [{ title: 'Sin huella', artist: 'X', duration_s: 60, codec: 'opus', ...uploaded(privateBucket, 'sin-huella') }],
         if_match: 7,
       }),
     });
@@ -1216,7 +1223,7 @@ describe('catálogo en R2 (ADR-0052)', () => {
     // Solo 30 hashes alineados → <200 votos → no supera minVotes estricto.
     const hashes = Array.from({ length: 30 }, (_, i) => 500 + i);
     const db = makeFingerprintDb({ songId: 'S0000000000000011', hashes });
-    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    const { call, publicBucket, privateBucket } = callCat({ RECOGNIZE_DB: db });
     seed(publicBucket, seededCatalog());
     const response = await call('/api/buzon/publish', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },
@@ -1224,7 +1231,7 @@ describe('catálogo en R2 (ADR-0052)', () => {
         songs: [{
           title: 'Casi pero no',
           artist: 'X',
-          duration_s: 60, size_bytes: 500, sha256: 'sha_nueva_y', codec: 'opus',
+          duration_s: 60, codec: 'opus', ...uploaded(privateBucket, 'casi'),
           fingerprint: { hashes, offsets: hashes.map(() => 0) },
         }],
         if_match: 7,
@@ -1295,13 +1302,13 @@ describe('catálogo en R2 (ADR-0052)', () => {
     const seededId = 'S0000000000000010';
     const matchHashes = Array.from({ length: 400 }, (_, i) => 3000 + i);
     const { db, state } = makeCountingFingerprintDb({ songId: seededId, hashes: matchHashes });
-    const { call, publicBucket } = callCat({ RECOGNIZE_DB: db });
+    const { call, publicBucket, privateBucket } = callCat({ RECOGNIZE_DB: db });
     seed(publicBucket, seededCatalog());
     const songs = Array.from({ length: 10 }, (_, i) => ({
       title: `Batch ${i}`,
       artist: 'Alguien',
-      duration_s: 60, size_bytes: 500,
-      sha256: `sha_batch_${i.toString().padStart(2, '0')}`,
+      duration_s: 60,
+      ...uploaded(privateBucket, `batch-${i}`),
       codec: 'opus',
       // La #5 lleva una huella que, si el filtro estuviera activo, dispararía 409.
       fingerprint: {
@@ -1651,12 +1658,9 @@ describe('catálogo en R2 (ADR-0052)', () => {
     assert.match(dExc.error ?? '', /máximo es 500|demasiadas/i);
 
     // 500 con sha256 únicos → aceptado
-    const { call: callOk, publicBucket: bOk } = callCat();
+    const { call: callOk, publicBucket: bOk, privateBucket: pOk } = callCat();
     seed(bOk, seededCatalog());
-    const exact = Array.from({ length: 500 }, (_, i) => ({
-      ...mkSong(i),
-      sha256: i.toString(16).padStart(64, '0'),
-    }));
+    const exact = Array.from({ length: 500 }, (_, i) => ({ ...mkSong(i), ...uploaded(pOk, `cap-${i}`) }));
     const rOk = await callOk('/api/buzon/publish', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Auth': AUTH },

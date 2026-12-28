@@ -1,9 +1,9 @@
 // Acciones declarativas sobre el catálogo (ADR-0052). FUNCIONES PURAS: reciben un catálogo y devuelven uno nuevo + un
 // evento que describe el cambio. No tocan R2 ni esperan nada; su único trabajo es validar y aplicar.
 //
-// Un 'id' nuevo para canciones/folders se crea con `nextId('S' | 'F')` (16 hex aleatorios). Las validaciones son las
-// mínimas que mantienen la integridad referencial (no admite folder_id que no existe, no admite borrar un folder con
-// hijos, no admite subir dos canciones con el mismo sha256).
+// El id de una canción sale de su contenido (`songIdFor`: S + 16 primeros hex del sha256; ADR-0059); el de una carpeta es
+// aleatorio (`nextId('F')`). Las validaciones son las mínimas que mantienen la integridad referencial (no admite
+// folder_id que no existe, no admite borrar un folder con hijos, no admite subir dos canciones con el mismo sha256).
 //
 // Excepción puntual (ADR-0048 ampliado, 2026-12-23): `addBuzonSongs` es async porque, opcionalmente, consulta la base
 // D1 de huellas acústicas para rechazar una canción cuya GRABACIÓN ya está en la biblioteca con otros metadatos (una
@@ -16,7 +16,7 @@ import { isPossibleDuplicate } from '../../frontend/web/js/duplicates.js';
 
 const HEX = '0123456789abcdef';
 
-/** Genera `S` o `F` + 16 hex (compatible con el formato histórico del catálogo). */
+/** Genera `S` o `F` + 16 hex al azar. Para canciones solo es el recurso cuando no sirve el id del contenido (songIdFor). */
 export function nextId(kind) {
   const prefix = kind === 'S' ? 'S' : 'F';
   const bytes = new Uint8Array(8);
@@ -26,11 +26,23 @@ export function nextId(kind) {
   return prefix + hex;
 }
 
+/** Error con código HTTP. `extra` se añade al JSON de la respuesta y `headers`, a sus cabeceras. */
 class ActionError extends Error {
-  constructor(status, message) {
+  constructor(status, message, extra = {}, headers = {}) {
     super(message);
     this.status = status;
+    this.extra = extra;
+    this.headers = headers;
   }
+}
+
+/**
+ * Id de una canción según su contenido: `S` + los 16 primeros hexadecimales del sha256 del fichero subido. Es el formato
+ * de siempre (backend/sonidos/catalog.py, DATABASE.md) y el que calculan la web y la APK antes de subir; entre ADR-0052 y
+ * ADR-0059 el Worker lo generaba al azar, y ningún cliente reconocía su propia canción al verla publicada. Null sin sha256.
+ */
+export function songIdFor(sha256) {
+  return typeof sha256 === 'string' && /^[0-9a-f]{64}$/.test(sha256) ? `S${sha256.slice(0, 16)}` : null;
 }
 
 /** Devuelve una copia honda ligera (solo lo que vamos a tocar: arrays de folders/songs/imported_playlists). */
@@ -393,6 +405,36 @@ export function supportedActions() {
  * 500 da margen al batching de Spotify transfer (ADR-0044 habla de lotes hasta 300).  */
 const BUZON_MAX_SONGS_PER_CALL = 500;
 
+/** Una canción con el mismo contenido publicada hace menos que esto es un reintento (se perdió la respuesta), no un duplicado. */
+const RETRY_WINDOW_MS = 15 * 60 * 1000;
+
+/** Margen para que el cliente complete con sus datos una canción que publicó antes el reconciliador. Pasado un día, el
+ * título puede haberlo corregido alguien a mano y ya no se toca. */
+const ENRICH_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** Origen de las filas que publica el reconciliador con el nombre del fichero (reconciler.js), a falta de datos mejores. */
+export const RECONCILER_SOURCE = 'reconciler-orphan';
+
+const existingOf = (song) => ({ id: song.id, title: song.title, artist: song.artist ?? null });
+
+/** Rango de cordura de la ganancia, igual que loudness.py (GAIN_MIN_DB=-15, GAIN_MAX_DB=12; ADR-0046). */
+const validGain = (value) => Number.isFinite(value) && value >= -15 && value <= 12;
+
+/**
+ * La carpeta de una canción entrante (null si no lleva). Si no existe, se crea con el id exacto que viene: el import de
+ * playlists de YouTube manda folder_id = <id de la playlist> sin crearla antes, y rechazarlo hacía fallar TODAS sus
+ * publicaciones (2026-12-14). Si parece una playlist de YouTube, se marca como `youtube_playlist_id`.
+ */
+function ensureFolder(catalog, incoming) {
+  const folderId = incoming?.folder_id ?? null;
+  if (folderId === null || catalog.folders.some((folder) => folder.id === folderId)) return folderId;
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(folderId)) throw new ActionError(400, `buzon: folder_id inválido: ${folderId}.`);
+  const folder = { id: folderId, name: trimmed(incoming?.folder_name) || trimmed(incoming?.album) || folderId, parent_id: null };
+  if (/^(PL|OL|RD|UU|FL)/.test(folderId)) folder.youtube_playlist_id = folderId;
+  catalog.folders.push(folder);
+  return folderId;
+}
+
 /**
  * Añade canciones del buzón al catálogo. Rechaza duplicados por sha256 (histórico) y, si `opts.db` es la base D1 de
  * huellas y el cliente adjunta `incoming.fingerprint = {hashes, offsets}`, también por match acústico fichero-vs-fichero
@@ -408,6 +450,15 @@ const BUZON_MAX_SONGS_PER_CALL = 500;
  * teórico), el filtro se desactiva: el sha256 dedup sigue cazando re-subidas idénticas, y una paralelización con
  * cap (Promise.all + pLimit) tampoco resolvía la presión de subrequests. Si en el futuro hace falta filtrar batches,
  * el camino limpio es exigir que el cliente llame uno a uno (o abrir un endpoint dedicado con semántica aparte).
+ *
+ * Devuelve { catalog, event, placements, unchanged } (ADR-0059): placements[i] = { id, title, artist, status } de
+ * songs[i], con status «added» (fila nueva), «republished» (estaba retirada), «enriched» (la había puesto el
+ * reconciliador con el nombre del fichero) o «existing» (reintento: ya estaba, no hay nada que cambiar). `unchanged` es
+ * true si no hay nada que escribir. Los 409 llevan { code: 'duplicate', existing, same_content }.
+ *
+ * Opciones: `db` (base D1 de huellas), `lookup` (sustituye a findSongByFingerprint; para no repetir la consulta al
+ * replanificar), `ids` (id reservado para songs[i]) y `adopted` (Set de ids retirados que vuelven con el audio que llega,
+ * porque el suyo ya no estaba).
  */
 export async function addBuzonSongs(catalog, songs, opts = {}) {
   if (!Array.isArray(songs) || songs.length === 0) throw new ActionError(400, 'buzon: falta la lista de canciones.');
@@ -422,9 +473,26 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
   for (const s of next.songs) byId.set(s.id, s);
   const added = [];
   const republished = [];
+  const enriched = [];
+  const placements = [];
+  const place = (song, status) => placements.push({ id: song.id, title: song.title, artist: song.artist ?? null, status });
+  const republish = (song, incoming) => {
+    song.public = true;
+    if (opts?.adopted?.has(song.id)) {
+      // Su audio ya no estaba y se queda con el que llega: los datos de la fila tienen que ser los de ese fichero.
+      song.sha256 = incoming.sha256;
+      song.audio = `audio/${song.id}.opus?v=${incoming.sha256.slice(0, 8)}`;
+      song.size_bytes = Number.isInteger(incoming.size_bytes) ? incoming.size_bytes : null;
+      if (Number.isFinite(incoming.duration_s)) song.duration_s = incoming.duration_s;
+      if (validGain(incoming.gain_db)) song.gain_db = incoming.gain_db; else delete song.gain_db;
+      delete song.true_peak_db;
+    }
+    republished.push(song.id);
+    place(song, 'republished');
+  };
   // Ver nota en el JSDoc: el filtro acústico sólo corre con batches de 1 canción, para acotar subrequests a D1.
   const fingerprintFilterEnabled = songs.length === 1;
-  for (const incoming of songs) {
+  for (const [index, incoming] of songs.entries()) {
     // Fix 2026-12-25 (import YT «Los del Espacio»): aplicamos clean_song mínimo para no publicar títulos del tipo
     // «Los Del Espacio - LIT killah, Duki, Emilia, …» con artist="Desconocido". Antes lo hacía buzon.yml retirado
     // (ADR-0032), ahora lo hace el Worker. La limpieza solo rellena artist cuando viene vacío/"Desconocido" y
@@ -437,18 +505,39 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
     const title = trimmed(cleaned.title);
     const cleanedArtist = trimmed(cleaned.artist);
     if (!title) throw new ActionError(400, 'buzon: una canción no tiene título.');
-    if (incoming?.sha256 && bySha.has(incoming.sha256)) {
-      const existing = bySha.get(incoming.sha256);
+    const contentId = songIdFor(incoming?.sha256);
+    // Mismo contenido: por sha256 o, en las canciones de antes de ADR-0052 (que no lo guardan), por el id, que sale de él.
+    const byContentId = contentId ? byId.get(contentId) : null;
+    const existing = bySha.get(incoming?.sha256) ?? (byContentId && !byContentId.sha256 ? byContentId : null);
+    if (incoming?.sha256 && existing) {
       // ADR-0041 + fix 2026-11-27: si ya existía pero estaba unpublished (public:false), la REPUBLICAMOS en lugar
       // de rechazar con 409. El usuario está intentando subirla claramente con intención de verla; no hay por qué
       // obligarle a saber la diferencia entre unpublish y delete real.
       if (existing.public === false) {
-        existing.public = true;
-        republished.push(existing.id);
+        republish(existing, incoming);
         continue;
       }
-      // Si ya está publicada y es la misma sha256, el 409 sigue teniendo sentido: es un duplicado real innecesario.
-      throw new ActionError(409, `buzon: la canción ${title} ya estaba publicada (sha256 duplicado).`);
+      const ageMs = Date.now() - Date.parse(existing.added_at); // NaN (y ninguna de las dos ventanas) sin added_at.
+      if (existing.source === RECONCILER_SOURCE && ageMs < ENRICH_WINDOW_MS) {
+        // El reconciliador se adelantó y la publicó con el nombre del fichero: los datos del cliente son los buenos.
+        existing.title = title;
+        if (cleanedArtist) existing.artist = cleanedArtist;
+        if (Number.isFinite(incoming.duration_s)) existing.duration_s = incoming.duration_s;
+        if (validGain(incoming.gain_db)) existing.gain_db = incoming.gain_db;
+        if (incoming.folder_id) existing.folder_id = ensureFolder(next, incoming);
+        existing.source = incoming.source ?? 'buzon';
+        enriched.push(existing.id);
+        place(existing, 'enriched');
+        continue;
+      }
+      // Publicar es repetible: si al móvil se le cortó la respuesta y vuelve a pedirlo, la canción que acaba de entrar es
+      // la suya. Con un 409 la APK 1.4.84 se quedaba sin saber su id y la fila «Publicándose…» no se iba.
+      if (ageMs < RETRY_WINDOW_MS) {
+        place(existing, 'existing');
+        continue;
+      }
+      // Si lleva tiempo publicada, el 409 sigue teniendo sentido: es un duplicado real innecesario.
+      throw new ActionError(409, `buzon: la canción ${title} ya estaba publicada (sha256 duplicado).`, { code: 'duplicate', existing: existingOf(existing), same_content: true });
     }
     // Dedup «acústico» (ADR-0048 ampliado, 2026-12-23): si la petición trae huella y hay base D1, miramos si la
     // misma GRABACIÓN ya está en la biblioteca con OTROS metadatos (p. ej. renombrada, otro artista, sin sha256
@@ -457,23 +546,23 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
     const fingerprint = incoming?.fingerprint;
     if (fingerprintFilterEnabled && opts?.db && fingerprint && Array.isArray(fingerprint.hashes)
         && Array.isArray(fingerprint.offsets) && fingerprint.hashes.length > 0) {
-      const match = await findSongByFingerprint({
+      const match = await (opts.lookup ?? findSongByFingerprint)({
         db: opts.db,
         hashes: fingerprint.hashes,
         offsets: fingerprint.offsets,
       });
       if (match.matched && match.songId) {
-        const existing = byId.get(match.songId);
-        if (existing) {
+        const alike = byId.get(match.songId);
+        if (alike) {
           // Mismo comportamiento que sha256 duplicado: si estaba unpublished, republica; si ya está publicada, 409.
-          if (existing.public === false) {
-            existing.public = true;
-            republished.push(existing.id);
+          if (alike.public === false) {
+            republish(alike, incoming);
             continue;
           }
           throw new ActionError(409,
-            `buzon: la canción ${title} ya estaba en la biblioteca como «${existing.title}» `
-            + `(match acústico ${match.votes} votos, confianza ${(match.confidence ?? 0).toFixed(2)}).`);
+            `buzon: la canción ${title} ya estaba en la biblioteca como «${alike.title}» `
+            + `(match acústico ${match.votes} votos, confianza ${(match.confidence ?? 0).toFixed(2)}).`,
+            { code: 'duplicate', existing: existingOf(alike) });
         }
         // El id devuelto por el matcher no vive en el catálogo actual (la D1 lleva retraso respecto a R2). No
         // bloqueamos: dejamos que el flujo normal lo publique y el próximo `regenerar-huellas` la indexe.
@@ -500,7 +589,8 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
       if (dup) {
         throw new ActionError(409,
           `buzon: la canción «${title}» (${cleanedArtist}) ya estaba en la biblioteca como «${dup.title}» `
-          + `— ${dup.artist} (id ${dup.id}).`);
+          + `— ${dup.artist} (id ${dup.id}).`,
+          { code: 'duplicate', existing: existingOf(dup) });
       }
       const dupUnpublished = next.songs.find((existing) => existing.public === false
         && isPossibleDuplicate(candidateForDup, {
@@ -509,38 +599,20 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
           durationS: existing.duration_s,
         }));
       if (dupUnpublished) {
-        dupUnpublished.public = true;
-        republished.push(dupUnpublished.id);
+        republish(dupUnpublished, incoming);
         continue;
       }
     }
-    const folderId = incoming?.folder_id ?? null;
-    if (folderId !== null && !next.folders.some((f) => f.id === folderId)) {
-      // 2026-12-14: antes se rechazaba con 404. El flujo de import de playlists de YouTube envía
-      // folder_id = <YouTube playlist ID> aunque la carpeta todavía no exista en el catálogo (el
-      // cliente no la crea), haciendo que TODAS las publicaciones fallen. En lugar de rechazar,
-      // auto-creamos la carpeta aquí con el id exacto que viene; así las canciones se agrupan en su
-      // "álbum playlist" sin dependencia de que el cliente lo cree antes. Si parece un YouTube
-      // playlist ID (empieza por PL o similar), lo marcamos como `youtube_playlist_id`.
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(folderId)) {
-        throw new ActionError(400, `buzon: folder_id inválido: ${folderId}.`);
-      }
-      const folderName = trimmed(incoming?.folder_name) || trimmed(incoming?.album) || folderId;
-      const newFolder = { id: folderId, name: folderName, parent_id: null };
-      if (/^(PL|OL|RD|UU|FL)/.test(folderId)) newFolder.youtube_playlist_id = folderId;
-      next.folders.push(newFolder);
-    }
-    const newSongId = nextId('S');
+    const folderId = ensureFolder(next, incoming);
+    // El id sale del contenido. Si ya lo tiene otra (una canción que se recortó después: conserva el id y cambia de
+    // audio), uno al azar. El reservado manda para que, al replanificar, sea el mismo en el que ya está el audio.
+    let newSongId = opts?.ids?.[index] ?? contentId;
+    while (!newSongId || byId.has(newSongId)) newSongId = nextId('S');
     const song = {
       id: newSongId,
       title,
-      // 2026-12-24: por defecto `audio = "audio/<song_id>.opus"`, convención R2 pública. Antes NO se escribía
-      // este campo y el reproductor construía URLs vacías (`${audioBase}` + `null`) que fallaban en cascada
-      // mostrando «no está guardada y no hay conexión» a pesar de que el .opus SÍ estaba subido al bucket.
-      // Permite override explícito con `incoming.audio` (p. ej. subidas locales con ruta absoluta).
-      audio: typeof incoming?.audio === 'string' && incoming.audio
-        ? incoming.audio
-        : `audio/${newSongId}.opus`,
+      // Siempre `audio/<id>.opus`: es donde el Worker deja el audio antes de escribir esta fila (ADR-0059).
+      audio: `audio/${newSongId}.opus`,
       artist: cleanedArtist || 'Desconocido',
       year: Number.isInteger(incoming?.year) ? incoming.year : null,
       tags: Array.isArray(incoming?.tags) ? incoming.tags.filter((t) => typeof t === 'string') : [],
@@ -562,13 +634,12 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
     // Normalización de volumen (ADR-0046): si el cliente ya midió y manda `gain_db`, lo aceptamos aquí para
     // evitar tener que lanzar analizar_volumen.py después. Si no viene, lo rellenará ese script. Rango de cordura
     // igual al que valida loudness.py (GAIN_MIN_DB=-15, GAIN_MAX_DB=12).
-    if (Number.isFinite(incoming?.gain_db) && incoming.gain_db >= -15 && incoming.gain_db <= 12) {
-      song.gain_db = incoming.gain_db;
-    }
+    if (validGain(incoming?.gain_db)) song.gain_db = incoming.gain_db;
     next.songs.push(song);
     if (song.sha256) bySha.set(song.sha256, song);
     byId.set(song.id, song);
     added.push({ id: song.id, title: song.title });
+    place(song, 'added');
   }
   // Memoria entre importaciones (2026-12-23): si en este batch hay canciones NUEVAS cuyo `folder_id` es
   // un YouTube playlist ID, dejamos constancia en catalog.imported_playlists para que el cliente pueda
@@ -613,8 +684,13 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
       }
     }
   }
-  const event = { kind: 'buzon_publish', added, ...(republished.length ? { republished } : {}) };
-  return { catalog: next, event };
+  const event = {
+    kind: 'buzon_publish',
+    added,
+    ...(republished.length ? { republished } : {}),
+    ...(enriched.length ? { enriched } : {}),
+  };
+  return { catalog: next, event, placements, unchanged: placements.every((placement) => placement.status === 'existing') };
 }
 
 export { ActionError };

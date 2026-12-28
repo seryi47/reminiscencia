@@ -1,7 +1,8 @@
 # ADR-0058 — Reconciliador de subidas huérfanas en el Worker
 
 Fecha: 2026-12-25 (tarde).  
-Estado: aceptado, en producción con el Worker de esta misma fecha.  
+Estado: aceptado, en producción con el Worker de esta misma fecha. Desde [ADR-0059](ADR-0059-el-audio-antes-que-la-cancion.md)
+(2026-12-28) el audio va SIEMPRE antes que la fila, también aquí, y el move del publish (componente 3) ya no existe.  
 Reemplaza (como sucesor conceptual): la cadena de parches de ADR-0057 (move privado→público por upload_id).  
 Autor: Claude Opus 4.7.
 

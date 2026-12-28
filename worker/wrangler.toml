@@ -34,14 +34,12 @@ bucket_name = "reminiscencia-audio"
 
 # La web estática (ADR-0034): los ficheros de frontend/web, menos lo que no es web (frontend/web/.assetsignore: las
 # funciones de Vercel, server/, package.json, vercel.json…). Las cabeceras (CSP) van en frontend/web/_headers. Solo
-# /api/*, /audio/* y /releases/* pasan primero por el Worker; lo demás lo sirve Cloudflare directamente desde los ficheros.
-# (/releases/* añadido 2026-12-25: el handler `handleApkDownload` sirve el APK firmado desde el bucket público;
-# sin este patrón, Workers Assets intenta `frontend/web/releases/...`, no existe y devuelve 404 antes de llegar al Worker.
-# Esto bloqueaba toda la actualización desde R2 progressive publish — el user veía "Comprueba la conexión y vuelve a intentarlo".)
+# /api/* y /audio/* pasan primero por el Worker; lo demás lo sirve Cloudflare directamente desde los ficheros. Por eso las
+# APK se publican bajo /api/releases/… y no bajo /releases/…: ese patrón no llegaba al Worker en rutas de varios niveles.
 [assets]
 directory = "../frontend/web"
 binding = "ASSETS"
-run_worker_first = ["/api/*", "/audio/*", "/releases/*"]
+run_worker_first = ["/api/*", "/audio/*"]
 
 # Rate limit antiinundación por IP para /api/* (ADR-0046): 900 peticiones por minuto en un centro de datos. Es un tope
 # MUY generoso —una subida normal es ~1 petición por canción por el Worker (trozos de 32 MB)—, así que el uso real no lo
@@ -118,8 +116,9 @@ NTFY_TOPIC = "reminiscencia-pool-760ed6f11a4dca012c49"
 # - "0 * * * *"     (ADR-0054, 2026-12-19): check horario de salud de cada upstream del pool de
 #                   conversores. Si convert.cometia.es (o cualquier otro upstream) falla 3× seguidas
 #                   (≈3 h), ALERTA en logs del Worker (visible con `wrangler tail`).
-# - "*/5 * * * *"   (ADR-0058, 2026-12-25): reconciliador de subidas huérfanas en `entrada/*`.
-#                   Mueve audio sin fila + publica fila sin audio, idempotente, budget de 10 uploads
-#                   por tick. Snapshot del último run en `metrics/reconciler_last.json` y visible en
-#                   `/api/admin/salud-subidas`. Dispara manualmente con `/api/admin/reconciliar`.
+# - "*/5 * * * *"   (ADR-0058 y ADR-0059): reconciliador de subidas huérfanas en `entrada/*`. Pone el audio
+#                   que le falte a una canción y, pasados 10 min, publica lo que el cliente no llegó a
+#                   publicar (audio primero, canción después). Idempotente, 10 subidas por vez. Resumen en
+#                   `metrics/reconciler_last.json`, visible en `/api/admin/salud-subidas`; a mano, con
+#                   `/api/admin/reconciliar`.
 crons = ["0 3 * * SUN", "0 * * * *", "*/5 * * * *"]

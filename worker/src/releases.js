@@ -10,11 +10,8 @@
 // del usuario con arm64-v8a ve la actualización en cuanto ese job completa, sin esperar al resto de
 // arquitecturas. Progressive publish por arch, sin race conditions (cada arch escribe su propio fichero).
 
-// 2026-12-25: aceptamos tanto `/releases/android/...` como `/api/releases/android/...`. El primero intenta la
-// ruta "limpia" pero Cloudflare Workers Assets `run_worker_first=["/releases/*"]` NO captura rutas multinivel
-// como `/releases/android/<v>/<target>.apk`, así que el asset handler las intercepta antes del Worker. Fallback:
-// publicar bajo `/api/releases/...` que SÍ cuadra con el patrón `/api/*` ya existente. Dejamos ambos regex por
-// retrocompatibilidad; el manifest nuevo publica la ruta /api/... para que la 1.4.81 pueda descargarla.
+// La dirección pública es `/api/releases/android/...`: en el dominio propio, solo /api/* y /audio/* llegan al Worker (el
+// resto lo atiende Workers Assets, ver wrangler.toml). `/releases/android/...` se admite aquí por la dirección workers.dev.
 const APK_PATH = /^\/(?:api\/)?releases\/android\/(\d+\.\d+\.\d+)\/(universal|arm64-v8a|armeabi-v7a|x86_64)\.apk$/;
 const MANIFEST_PATH = /^\/api\/releases\/android\/latest-(universal|arm64-v8a|armeabi-v7a|x86_64)$/;
 const CONSOLIDATED_PATH = '/api/releases/android/latest';
@@ -50,7 +47,7 @@ const notFound = (text) => new Response(text, {
   headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
 });
 
-/** HEAD/GET /releases/android/<version>/<target>.apk → stream del bucket público. */
+/** HEAD/GET /api/releases/android/<version>/<target>.apk → stream del bucket público. */
 export async function handleApkDownload(request, env, pathname) {
   const key = apkKeyOf(pathname);
   if (!key) return null;

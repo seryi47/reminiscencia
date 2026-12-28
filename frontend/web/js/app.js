@@ -1486,12 +1486,12 @@ function createUploads({ authFetch = null } = {}) {
         putFetchImpl: globalThis.fetch.bind(globalThis),
       });
     },
-    // ADR-0052 cierre de causa raíz (2026-11-27): tras subir el Opus al bucket, publicamos al catálogo con
-    // POST /api/buzon/publish. Antes lo hacía buzon.yml (retirado). Si falla, el polling actual cubre.
+    // Tras subir el Opus al bucket privado se publica con POST /api/buzon/publish (ADR-0052 y ADR-0059): deja el audio en
+    // su sitio y añade la canción. Devuelve su id para reconocerla al momento.
     publishToCatalog: FEATURE_CATALOGO_R2 && typeof authFetch === 'function'
       ? async ({ bytes, sha256, sizeBytes, storageUploadId, r2Key, item, converted }) => {
           const hash = sha256 ?? (bytes ? await sha256HexWeb(bytes) : null);
-          if (!hash) return;
+          if (!hash) throw new Error('No se ha podido calcular la huella del archivo.');
           // ADR-0048 Fase B (2026-12-23): calculamos la huella acústica del Opus que acabamos de subir y la mandamos
           // al Worker. Si la misma GRABACIÓN ya está en la biblioteca (misma huella, otro sha256 por recompresión o
           // metadatos distintos), el Worker la rechaza con 409 o republica si estaba despublicada. Un fallo aquí no
@@ -1517,21 +1517,18 @@ function createUploads({ authFetch = null } = {}) {
             // `folder_name` con el título real de la playlist evita que la carpeta quede con nombre feo
             // (sería el id PL... sin más). Ver catalog-actions.js:addBuzonSongs.
             ...(item.album?.name ? { folder_name: item.album.name } : {}),
-            // ADR-0052 fix 2026-12-25 p.m.: `upload_id` = id REAL del audio en el bucket privado del Worker
-            // (`entrada/<upload_id>/`). Con él, el Worker hace el move privado→público en O(1) sin escanear el
-            // bucket (antes agotaba el CPU con 30+ huérfanas y dejaba canciones con /audio/<id>.opus en 404).
-            // r2_key = key completa; Worker lo usa con `get` directo (R2 strongly-consistent), evitando `list`
-            // que es eventually consistent y puede fallar justo tras el PUT presigned.
+            // Dónde está el audio en el bucket privado: `upload_id` (la carpeta, `entrada/<upload_id>/`) y `r2_key` (la clave
+            // completa, si subió por URL firmada). Con esto el Worker va directo; sin ello lo busca por su suma (ADR-0059).
             ...(storageUploadId ? { upload_id: storageUploadId } : {}),
             ...(r2Key ? { r2_key: r2Key } : {}),
             ...(fingerprint ? { fingerprint } : {}),
           };
           try {
-            await publishBuzon([payload]);
+            const { songs } = await publishBuzon([payload]);
+            return { songId: songs[0]?.id ?? null };
           } catch (error) {
-            // 409 = sha256 duplicado: la canción ya está en la biblioteca, no es un error que el usuario deba ver.
-            // El tracker la detectará como "ya estaba" en el próximo poll.
-            if (error?.name === 'BuzonDuplicateError' || error?.status === 409) return;
+            // 409: la canción ya está en la biblioteca (quizá con otro nombre). No es un error: se reconoce por su id.
+            if (error?.status === 409) return { songId: error.existing?.id ?? null };
             throw error;
           }
         }
@@ -1985,6 +1982,8 @@ async function start() {
         state.loadError = null;
         try { reconcilePublished(); } catch { /* UI se adapta sola en el siguiente ciclo */ }
         try { rebuildCatalog(); } catch { /* idem */ }
+        // Las subidas que esperaban a salir en el catálogo se dan por publicadas ya, sin esperar al sondeo.
+        uploads.checkNow();
         if (state.ready) { try { render(); } catch { /* idem */ } }
       },
       onError: () => { /* el backoff lo hace watchCatalog, no mostramos nada en UI */ },

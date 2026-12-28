@@ -308,7 +308,7 @@ class FakeUploadError extends Error {
   }
 }
 
-function setup({ songs = [{ id: 'S1', title: 'Tono de prueba' }], send, storage = fakeStorage(), convert } = {}) {
+function setup({ songs = [{ id: 'S1', title: 'Tono de prueba' }], send, storage = fakeStorage(), convert, publishToCatalog = null } = {}) {
   const timers = fakeTimers();
   const clock = { now: 1_000 };
   const server = { songs: [...songs], fetches: 0, fail: false };
@@ -340,6 +340,8 @@ function setup({ songs = [{ id: 'S1', title: 'Tono de prueba' }], send, storage 
     },
     currentIds: () => ['S1'],
     onPublished: (found, list) => calls.published.push({ found, list }),
+    publishToCatalog: publishToCatalog && ((payload) => publishToCatalog(payload, { server, calls })),
+    publishSpacingMs: 0,
     storage,
     now: () => clock.now,
     setTimer: timers.setTimer,
@@ -918,5 +920,155 @@ describe('identificadores de subida en orden (UUID v7, ADR-0030)', () => {
     const ids = Array.from({ length: 200 }, () => next());
     for (const id of ids) assert.match(id, V7);
     assert.equal(new Set(ids).size, 200);
+  });
+});
+
+// ADR-0059: tras subir el archivo hay que publicarlo. Antes, si la publicación fallaba, el gestor mandaba un evento que
+// la máquina de estados no conocía y la fila se quedaba en «Publicándose…» para siempre.
+describe('publicar lo que ya está subido', () => {
+  const ID = 'S00000000000000aa';
+  const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
+  /** La publicación va en su propia fila, fuera de idle(): unas vueltas al bucle bastan (nada espera a un reloj real). */
+  const publishing = async () => {
+    for (let turn = 0; turn < 5; turn += 1) {
+      await new Promise((resolve) => { setImmediate(resolve); });
+      await settle();
+    }
+  };
+
+  test('se da por publicada en cuanto responde el servidor, con el id que ha puesto él y sin esperar al sondeo', async () => {
+    const { tracker, calls } = setup({
+      publishToCatalog: async ({ item }, { server }) => {
+        server.songs.push({ id: ID, title: 'Otro título, limpio', public: true });
+        assert.equal(item.title, 'KAROL G - BbY WOW');
+        return { songId: ID };
+      },
+    });
+    tracker.add([{ name: 'KAROL G - BbY WOW.wav' }], { titleOf: () => 'KAROL G - BbY WOW' });
+    await publishing();
+    assert.deepEqual(states(tracker), [S.PUBLISHED]);
+    assert.equal(tracker.items()[0].songId, ID);
+    assert.equal(tracker.items()[0].alreadyPresent, false);
+    assert.equal(calls.published.length, 1);
+  });
+
+  test('si el servidor la rechaza, la fila lo dice, se puede reintentar y entonces entra', async () => {
+    let attempts = 0;
+    const { tracker, calls, storage } = setup({
+      publishToCatalog: async (_payload, { server }) => {
+        attempts += 1;
+        if (attempts === 1) throw httpError(424, 'El audio de «Tema» no ha llegado al servidor: no se publica. Vuelve a subirla.', { code: 'audio_missing' });
+        server.songs.push({ id: ID, title: 'Tema', public: true });
+        return { songId: ID };
+      },
+    });
+    const [key] = tracker.add([{ name: 'Tema.wav' }], { titleOf: () => 'Tema' });
+    await publishing();
+    assert.equal(attempts, 1, 'un rechazo del servidor no se repite solo');
+    assert.equal(statusText(tracker.items()[0]), 'Error: El audio de «Tema» no ha llegado al servidor: no se publica. Vuelve a subirla.');
+    assert.equal(JSON.parse(storage.getItem(STORAGE_KEY)).items[0].state, S.ERROR, 'al recargar sigue pudiéndose reintentar');
+    assert.equal(tracker.retry(key), true);
+    await publishing();
+    assert.equal(calls.send.length, 2, 'reintentar la vuelve a subir');
+    assert.equal(calls.convert, 1, 'sin convertirla otra vez');
+    assert.deepEqual(states(tracker), [S.PUBLISHED]);
+  });
+
+  test('sin copia local (el navegador no la guardó), reintentar usa los bytes que ya tenía', async () => {
+    let attempts = 0;
+    const timers = fakeTimers();
+    const sent = [];
+    const songs = [];
+    const tracker = createUploadTracker({
+      convert: async () => ({ bytes: new Uint8Array([4, 5, 6]), durationS: 1, channels: 1, bitrate: 32000 }),
+      saveCopy: async () => null,
+      send: async (bytes) => { sent.push([...bytes]); return { ok: true }; },
+      fetchSongs: async () => songs,
+      publishToCatalog: async () => {
+        attempts += 1;
+        if (attempts === 1) throw httpError(400, 'No vale.');
+        songs.push({ id: ID, title: 'Tema' });
+        return { songId: ID };
+      },
+      publishSpacingMs: 0, setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+    });
+    live.add(tracker);
+    const [key] = tracker.add([{ name: 'Tema.wav' }], { titleOf: () => 'Tema' });
+    await publishing();
+    assert.deepEqual(states(tracker), [S.ERROR]);
+    assert.equal(tracker.retry(key), true);
+    await publishing();
+    assert.deepEqual(sent, [[4, 5, 6], [4, 5, 6]]);
+    assert.deepEqual(states(tracker), [S.PUBLISHED]);
+  });
+
+  for (const [name, error] of [['el servidor está ocupado (503)', httpError(503, 'Prueba en un momento.')], ['se corta la red', new Error('Sin conexión')]]) {
+    test(`si ${name}, se repite sola y nadie ve un error`, async () => {
+      let attempts = 0;
+      const { tracker, timers, history } = setup({
+        publishToCatalog: async (_payload, { server }) => {
+          attempts += 1;
+          if (attempts === 1) throw error;
+          server.songs.push({ id: ID, title: 'Tema', public: true });
+          return { songId: ID };
+        },
+      });
+      tracker.add([{ name: 'Tema.wav' }], { titleOf: () => 'Tema' });
+      await publishing();
+      assert.equal(tracker.busy(), true, 'cerrar la página ahora la dejaría a medias');
+      timers.run(1000);
+      await publishing();
+      assert.equal(attempts, 2);
+      assert.equal(tracker.busy(), false);
+      assert.deepEqual(states(tracker), [S.PUBLISHED]);
+      assert.ok(!history.flat().some((text) => text.includes('Error')));
+    });
+  }
+
+  test('si no hay manera, a la tercera se dice', async () => {
+    let attempts = 0;
+    const { tracker, timers } = setup({ publishToCatalog: async () => { attempts += 1; throw httpError(503, 'El servidor no responde.'); } });
+    tracker.add([{ name: 'Tema.wav' }], { titleOf: () => 'Tema' });
+    await publishing();
+    timers.run(1000);
+    await publishing();
+    timers.run(2000);
+    await publishing();
+    assert.equal(attempts, 3);
+    assert.equal(statusText(tracker.items()[0]), 'Error: El servidor no responde.');
+    assert.equal(tracker.busy(), false);
+  });
+
+  test('ya estaba con otro nombre (409): se reconoce por el id que dice el servidor', async () => {
+    const { tracker } = setup({
+      songs: [{ id: ID, title: 'Titanium (feat. Sia)', public: true }],
+      publishToCatalog: async () => ({ songId: ID }),
+    });
+    tracker.add([{ name: 'Titanium.wav' }], { titleOf: () => 'Titanium' });
+    await publishing();
+    assert.deepEqual(states(tracker), [S.PUBLISHED]);
+    assert.equal(statusText(tracker.items()[0]), 'Ya estaba en la biblioteca');
+  });
+
+  test('una canción retirada que se vuelve a subir no cuenta como publicada hasta que lo está', async () => {
+    const contentId = await expectedSongId(new Uint8Array([1, 2, 3]));
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const { tracker, timers } = setup({
+      songs: [{ id: contentId, title: 'Tema', public: false }],
+      publishToCatalog: async (_payload, { server }) => {
+        await gate;
+        server.songs[0].public = true;
+        return { songId: contentId };
+      },
+    });
+    tracker.add([{ name: 'Tema.wav' }], { titleOf: () => 'Tema' });
+    await publishing();
+    timers.run(POLL_MS);
+    await publishing();
+    assert.deepEqual(states(tracker), [S.SAVED], 'sigue retirada: aún no está publicada');
+    release();
+    await publishing();
+    assert.deepEqual(states(tracker), [S.PUBLISHED]);
   });
 });

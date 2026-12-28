@@ -190,6 +190,8 @@ function retryAfterMs(response) {
  * - adjustBody(previous, latest): opcional, ajusta el cuerpo con los datos nuevos (por defecto cambia solo if_match).
  * - sleep(ms): para esperar Retry-After en 423 (inyectable en pruebas).
  * - maxRetries: reintentos ante 412 (por defecto 1) y 423 (por defecto 2).
+ * Devuelve { version, event, songs } (songs: solo al publicar; una por canción, { id, title, artist, status }). Los errores
+ * llevan `status` (sin él, no se llegó al servidor) y `code`; el 409, además, `existing` = la canción que ya estaba.
  */
 async function postWithIfMatch(path, {
   body,
@@ -216,7 +218,7 @@ async function postWithIfMatch(path, {
     }
     if (response.status === 401) throw Object.assign(new Error(AUTH_TEXT), { name: 'AuthError', status: 401 });
     if (response.status === 423) {
-      if (locks >= maxLockRetries) throw new Error('El catálogo está siendo editado por otra persona.');
+      if (locks >= maxLockRetries) throw Object.assign(new Error('El catálogo está siendo editado por otra persona.'), { status: 423 });
       locks += 1;
       await sleep(retryAfterMs(response));
       continue;
@@ -226,7 +228,7 @@ async function postWithIfMatch(path, {
       // la canción ya está publicada, el upload tracker debe tratarlo como éxito "ya estaba".
       let data = null;
       try { data = await response.json(); } catch { data = null; }
-      throw Object.assign(new Error(typeof data?.error === 'string' && data.error ? data.error : 'La canción ya está en la biblioteca.'), { name: 'BuzonDuplicateError', status: 409 });
+      throw Object.assign(new Error(typeof data?.error === 'string' && data.error ? data.error : 'La canción ya está en la biblioteca.'), { name: 'BuzonDuplicateError', status: 409, existing: data?.existing ?? null });
     }
     if (response.status === 412) {
       if (conflicts >= maxConflictRetries) {
@@ -241,9 +243,10 @@ async function postWithIfMatch(path, {
     let data = null;
     try { data = await response.json(); } catch { data = null; }
     if (!response.ok || data?.ok !== true) {
-      throw new Error(typeof data?.error === 'string' && data.error ? data.error : `El servidor no ha aceptado el cambio (código ${response.status}).`);
+      const message = typeof data?.error === 'string' && data.error ? data.error : `El servidor no ha aceptado el cambio (código ${response.status}).`;
+      throw Object.assign(new Error(message), { status: response.status, code: data?.code ?? null });
     }
-    return { version: Number.isInteger(data.version) ? data.version : null, event: data.event ?? null };
+    return { version: Number.isInteger(data.version) ? data.version : null, event: data.event ?? null, songs: Array.isArray(data.songs) ? data.songs : [] };
   }
 }
 

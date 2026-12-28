@@ -42,4 +42,28 @@ describe('sendBuzonPublish', () => {
     assert.equal(result.version, 13);
     assert.equal(calls, 2);
   });
+
+  test('devuelve las canciones con el id que les ha puesto el servidor', async () => {
+    const songs = [{ id: 'S00000000000000aa', title: 'Uno', artist: 'A', status: 'added' }];
+    const authorizedFetch = async () => new Response(JSON.stringify({ ok: true, version: 11, songs }), { status: 200 });
+    assert.deepEqual((await sendBuzonPublish({ songs: [{}], ifMatch: 10 }, { authorizedFetch })).songs, songs);
+  });
+
+  test('los errores llevan su código: quien publica sabe si repetir, volver a subir o dar la canción por puesta', async () => {
+    const existing = { id: 'S00000000000000bb', title: 'Otra', artist: 'B' };
+    const cases = [
+      [424, { error: 'El audio no ha llegado.', code: 'audio_missing' }, { status: 424, code: 'audio_missing', message: 'El audio no ha llegado.' }],
+      [503, { error: 'Prueba en un momento.', code: 'storage_unavailable' }, { status: 503, code: 'storage_unavailable' }],
+      [409, { error: 'Ya estaba.', code: 'duplicate', existing }, { status: 409, name: 'BuzonDuplicateError', existing }],
+      [423, { error: 'Ocupado.' }, { status: 423 }],
+    ];
+    for (const [status, body, expected] of cases) {
+      const authorizedFetch = async () => new Response(JSON.stringify({ ok: false, ...body }), { status });
+      await assert.rejects(sendBuzonPublish({ songs: [{}], ifMatch: 10 }, { authorizedFetch, sleep: async () => {} }), (error) => {
+        for (const [field, value] of Object.entries(expected)) assert.deepEqual(error[field], value, `${status}: ${field}`);
+        return true;
+      });
+    }
+    await assert.rejects(sendBuzonPublish({ songs: [{}], ifMatch: 10 }, { authorizedFetch: async () => { throw new TypeError('red'); } }), (error) => error.status === undefined);
+  });
 });

@@ -80,8 +80,26 @@ const fold = (text) => foldText(typeof text === 'string' ? text : '');
 
 const words = (text) => text.replace(SIGNS, ' ').split(' ').filter(Boolean);
 
+/**
+ * Recuerda lo ya normalizado: comparar una canción con toda la biblioteca pide los mismos textos una y otra vez, y en el
+ * Worker esa CPU está contada (dos pasadas a 715 canciones, en frío: de 19 ms a 10). Al llenarse se vacía.
+ */
+function remembering(normalize, max = 10_000) {
+  const seen = new Map();
+  return (text) => {
+    if (typeof text !== 'string') return normalize(text);
+    let value = seen.get(text);
+    if (value === undefined) {
+      value = normalize(text);
+      if (seen.size >= max) seen.clear();
+      seen.set(text, value);
+    }
+    return value;
+  };
+}
+
 /** Título comparable: sin mayúsculas, acentos, signos, etiquetas como «(Official Video)» ni featuring. */
-export function normalizeDuplicateTitle(title) {
+export const normalizeDuplicateTitle = remembering((title) => {
   const grouped = fold(title).replace(GROUP, (_, inner) => {
     const parts = words(inner);
     if (parts.length === 0) return ' ';
@@ -93,12 +111,10 @@ export function normalizeDuplicateTitle(title) {
   const parts = words(grouped);
   const cut = parts.findIndex((word, index) => index > 0 && FEATURING.has(word));
   return (cut === -1 ? parts : parts.slice(0, cut)).join(' ');
-}
+});
 
 /** Artista comparable: sin mayúsculas, acentos ni signos, con espacios simples. */
-export function normalizeDuplicateArtist(artist) {
-  return words(fold(artist)).join(' ');
-}
+export const normalizeDuplicateArtist = remembering((artist) => words(fold(artist)).join(' '));
 
 const _CREDIT_SIGNS_RE = new RegExp(`\\s*[${CREDIT_SIGNS.map((s) => s.replace(/[\\.*+?()|[\]{}]/g, '\\$&')).join('')}]\\s*`, 'g');
 const _CREDIT_WORDS_RE = new RegExp(`\\s+(?:${CREDIT_WORDS.join('|')})\\s+`, 'g');

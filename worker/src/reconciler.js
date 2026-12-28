@@ -1,187 +1,90 @@
-// Reconciliador de subidas huérfanas (ADR-0058, 2026-12-25).
+// Reconciliador de subidas huérfanas (ADR-0058 y ADR-0059).
 //
-// Problema: durante diciembre de 2026 las subidas desde la APK quedaban sistemáticamente huérfanas
-// (audio en `entrada/<uploadId>/` del privado, sin fila en el catálogo o sin `audio/<id>.opus` en el
-// público). Cada vez que se parcheaba una causa raíz concreta (body-clone perdido, waitUntil reciclado,
-// APK que no reintenta tras crash, flujo legacy /api/subir que delegaba el publish al cliente…) aparecía
-// otra, porque la arquitectura asumía que el cliente era responsable de llevar la subida hasta el final.
+// Lo normal es que publique el cliente (POST /api/buzon/publish deja el audio y la canción en el mismo paso). Esto es la red
+// de seguridad, cada 5 minutos, para lo que el cliente no llegó a terminar: la app se cerró entre subir y publicar, se fue
+// la red, o quedó de antes una canción sin su audio.
 //
-// Este reconciliador CIERRA EL BUCLE de forma periódica desde el Worker, sin depender del cliente:
+//   1) Lista `entrada/*` del bucket privado, por subida.
+//   2) Para cada una con más de `ageMinSec`:
+//        a) Si su contenido es el de una canción del catálogo: se asegura de que tenga su audio y la limpia.
+//        b) Si no, y lleva más de `publishAfterSec`: la publica con el título del manifiesto o del nombre del fichero.
+//           Antes no, para que la publique el cliente, que es quien sabe el título, el artista y la duración de verdad.
+//        c) Si es una repetida de otra, la marca (`duplicada.json`) y no vuelve a intentarlo.
+//        d) Lo que no se sabe qué es se deja como está: aquí no se borra nada que no esté ya publicado.
+//   3) Guarda el resumen en `metrics/reconciler_last.json` (GET /api/admin/salud-subidas).
 //
-//   1) Lista `entrada/*` del bucket privado y agrupa por uploadId.
-//   2) Para cada upload con edad ≥ ageMinSec:
-//        a) Determina el fichero de audio real (presigned, combined.opus, o combina chunks).
-//        b) Calcula sha256.
-//        c) Si matchea una canción del catálogo sin audio público → MUEVE (idempotente).
-//        d) Si NO matchea y hay título inferible → PUBLICA vía addBuzonSongs y luego mueve.
-//        e) Si no es publicable ni matcheable y lleva > ageMaxHours → se deja intacto (no borra).
-//   3) Persiste el resumen en `metrics/reconciler_last.json` para observabilidad.
+// Cumple la misma regla que el cliente (ADR-0059): primero el audio en `audio/<id>.opus` y después la canción, con
+// commitCatalog, que se niega a escribir una canción pública sin audio.
 //
-// El reconciliador es idempotente, seguro (nunca sobrescribe audio público existente) y tiene un
-// presupuesto duro de MAX_UPLOADS_PER_RUN por ejecución para no agotar el CPU del Worker (30 s de
-// scheduled handler). El cron dispara cada 5 min, así que el throughput agregado es amplio (12 ×
-// MAX_UPLOADS_PER_RUN por hora).
+// Es idempotente. El tope MAX_UPLOADS_PER_RUN cuenta solo las subidas que se leen enteras (CPU del hash), así que las que
+// no tienen arreglo (restos de menos de 10 KB, repetidas, trozos sueltos) no tapan a las demás.
 
-import { readCatalog, writeCatalog } from './catalog.js';
-import { addBuzonSongs } from './catalog-actions.js';
-import { acquireLock, releaseLock } from './catalog-lock.js';
-import { ensureDailySnapshot, ensureVersionSnapshot } from './snapshots.js';
-import { appendEvent } from './history.js';
+import { ActionError, addBuzonSongs, RECONCILER_SOURCE, songIdFor } from './catalog-actions.js';
+import { commitCatalog, currentCatalog } from './catalog-commit.js';
+import { audioKey, listUploads, markRejected, opusDuration, putPublicAudio, readUpload, removeUpload, sha256Hex } from './upload-audio.js';
 
 const METRICS_KEY = 'metrics/reconciler_last.json';
 const MAX_UPLOADS_PER_RUN = 10;
 const DEFAULT_AGE_MIN_SEC = 90;
+const DEFAULT_PUBLISH_AFTER_SEC = 10 * 60;
 const DEFAULT_AGE_MAX_HOURS = 24;
 // Umbral de bytes para considerar que un upload es publicable. Por debajo es basura (prueba truncada,
 // cancelación). No borra — solo se salta.
 const MIN_PUBLISHABLE_BYTES = 10 * 1024;
+/** Espera por el candado: a diferencia de un cliente, aquí no hay nadie mirando. */
+const LOCK_WAIT_MS = 8000;
 
-async function sha256Hex(bytes) {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-/** Agrupa entrada/* por uploadId. Devuelve Map<uploadId, { hasManifest, parts: [{key,size,index}], presigned, combined, oldest }>. */
-async function groupEntradas(bucket) {
-  const map = new Map();
-  let cursor;
-  do {
-    const batch = await bucket.list({ prefix: 'entrada/', cursor, limit: 1000 });
-    for (const obj of batch.objects) {
-      const parts = obj.key.split('/');
-      if (parts.length < 3) continue;
-      const uploadId = parts[1];
-      const tail = parts[2];
-      const entry = map.get(uploadId) ?? {
-        uploadId,
-        hasManifest: false,
-        manifestKey: null,
-        parts: [],
-        presigned: null,
-        combined: null,
-        oldest: obj.uploaded ?? null,
-      };
-      // oldest = el objeto más viejo del uploadId (indica cuándo empezó la subida).
-      if (obj.uploaded && (!entry.oldest || new Date(obj.uploaded) < new Date(entry.oldest))) {
-        entry.oldest = obj.uploaded;
-      }
-      if (tail === 'manifiesto.json') {
-        entry.hasManifest = true;
-        entry.manifestKey = obj.key;
-      } else if (/^\d+\.part$/.test(tail)) {
-        entry.parts.push({ key: obj.key, size: obj.size, index: parseInt(tail, 10) });
-      } else if (tail === 'combined.opus') {
-        entry.combined = { key: obj.key, size: obj.size };
-      } else {
-        // Presigned PUT directo (ADR-0054): un único fichero con el nombre original.
-        entry.presigned = { key: obj.key, size: obj.size, filename: tail };
-      }
-      map.set(uploadId, entry);
-    }
-    cursor = batch.truncated ? batch.cursor : undefined;
-  } while (cursor);
-  return map;
-}
-
-/** Devuelve los bytes del audio real del upload, o null si falta algo esencial. */
-async function readUploadBytes(bucket, entry) {
-  if (entry.combined) {
-    const obj = await bucket.get(entry.combined.key);
-    if (!obj) return null;
-    return new Uint8Array(await obj.arrayBuffer());
-  }
-  if (entry.presigned) {
-    const obj = await bucket.get(entry.presigned.key);
-    if (!obj) return null;
-    return new Uint8Array(await obj.arrayBuffer());
-  }
-  if (entry.parts.length > 0) {
-    entry.parts.sort((a, b) => a.index - b.index);
-    const buffers = [];
-    let total = 0;
-    for (const p of entry.parts) {
-      const obj = await bucket.get(p.key);
-      if (!obj) return null;
-      const buf = new Uint8Array(await obj.arrayBuffer());
-      buffers.push(buf);
-      total += buf.length;
-    }
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const b of buffers) { out.set(b, off); off += b.length; }
-    return out;
-  }
-  return null;
-}
-
-/** Lee el manifiesto si existe. Formato legacy: { nombre: "Canción.opus", partes: N, title?, artist?, ... }. */
-async function readManifest(bucket, entry) {
-  if (!entry.manifestKey) return null;
-  const obj = await bucket.get(entry.manifestKey);
+/** Lee el manifiesto si existe: { nombre: "Canción.opus", partes: N, artist?, album?: { id, name } } (upload-core.js). */
+async function readManifest(bucket, upload) {
+  if (!upload.manifestKey) return null;
+  const obj = await bucket.get(upload.manifestKey);
   if (!obj) return null;
   try { return JSON.parse(await obj.text()); } catch { return null; }
 }
 
-/** Devuelve un título razonable para publicar un upload sin fila en catálogo. */
-function inferTitle(entry, manifest) {
-  const fromManifest = typeof manifest?.nombre === 'string' ? manifest.nombre.replace(/\.(opus|ogg|oga)$/i, '').trim() : '';
-  if (fromManifest) return fromManifest;
-  if (entry.presigned?.filename) return entry.presigned.filename.replace(/\.(opus|ogg|oga)$/i, '').trim();
-  return '';
+/** Título razonable para publicar una subida de la que el cliente no llegó a decir nada más; '' si no hay de dónde sacarlo. */
+function inferTitle(upload, manifest) {
+  const name = typeof manifest?.nombre === 'string' && manifest.nombre.trim() ? manifest.nombre : upload.filename ?? '';
+  return name.replace(/\.(opus|ogg|oga)$/i, '').trim();
 }
 
-/** Elimina TODO entrada/<uploadId>/ tras un move/publish exitoso. */
-async function cleanupPrefix(bucket, uploadId) {
-  const listing = await bucket.list({ prefix: `entrada/${uploadId}/`, limit: 100 });
-  await Promise.all(listing.objects.map((o) => bucket.delete(o.key)));
-}
+/** El álbum del manifiesto, si su id vale como carpeta del catálogo (el manifiesto admite ids más largos). */
+const albumOf = (manifest) => (/^[A-Za-z0-9_-]{1,64}$/.test(manifest?.album?.id ?? '') ? manifest.album : null);
 
-/** Añade una canción al catálogo con lock (reutiliza el flujo oficial), sin romper el historial. */
-async function publishSingleSong(env, song, actor) {
-  const current = (await readCatalog(env.PUBLIC_BUCKET));
-  if (!current) throw new Error('catalog-not-migrated');
-  const lock = await acquireLock(env.PUBLIC_BUCKET, actor);
-  if (!lock.ok) throw new Error('catalog-locked');
-  try {
-    const latest = (await readCatalog(env.PUBLIC_BUCKET)) ?? current;
-    const { catalog: next, event } = await addBuzonSongs(latest, [song], { db: env?.RECOGNIZE_DB });
-    const now = Date.now();
-    await ensureVersionSnapshot(env.PUBLIC_BUCKET, latest);
-    next.version = latest.version + 1;
-    next.updated_at = new Date(now).toISOString();
-    const snapshotKey = await ensureDailySnapshot(env.PUBLIC_BUCKET, next, { now });
-    const { event: stored } = await appendEvent(env.PUBLIC_BUCKET, {
-      ...event,
-      by: actor,
-      version_before: latest.version,
-      version_after: next.version,
-      ...(snapshotKey ? { daily_snapshot: snapshotKey } : {}),
-    }, { now });
-    await writeCatalog(env.PUBLIC_BUCKET, next);
-    await ensureVersionSnapshot(env.PUBLIC_BUCKET, next);
-    return { version: next.version, event: stored, added: event?.added ?? [] };
-  } finally {
-    await releaseLock(env.PUBLIC_BUCKET, lock.token);
+/** El manifiesto llega con el último trozo: sin él, o si no cuadran, la subida está a medias. */
+const isComplete = (upload, manifest) => !upload.byParts || manifest?.partes === upload.pieces.length;
+
+/** Publica una subida que no es de ninguna canción del catálogo. Devuelve su colocación: { id, title, status }. */
+async function publishUpload(env, { upload, manifest, title, bytes, sha, actor }) {
+  const song = {
+    title,
+    artist: manifest?.artist ?? null,
+    folder_id: albumOf(manifest)?.id ?? null,
+    folder_name: albumOf(manifest)?.name ?? null,
+    sha256: sha,
+    size_bytes: bytes.length,
+    duration_s: opusDuration(bytes),
+    source: RECONCILER_SOURCE,
+    public: true,
+  };
+  const plan = await addBuzonSongs(await currentCatalog(env.PUBLIC_BUCKET), [song]);
+  const { id, status } = plan.placements[0];
+  const adopted = new Set();
+  if (status !== 'republished' || !(await env.PUBLIC_BUCKET.head(audioKey(id)))) {
+    if (!(await putPublicAudio(env, id, bytes, sha))) throw new Error(`la suma de ${upload.uploadId} no cuadra al copiarla`);
+    if (status === 'republished') adopted.add(id);
   }
-}
-
-/** Mueve los bytes a audio/<songId>.opus solo si no existe ya. Idempotente. Devuelve `movedBytes` (0 si ya estaba). */
-async function moveToPublic(env, songId, bytes) {
-  const existing = await env.PUBLIC_BUCKET.head(`audio/${songId}.opus`);
-  if (existing) return 0;
-  await env.PUBLIC_BUCKET.put(`audio/${songId}.opus`, bytes, {
-    httpMetadata: { contentType: 'audio/ogg' },
+  const { placements } = await commitCatalog(env, {
+    actor,
+    lockWaitMs: LOCK_WAIT_MS,
+    mutate: (latest) => addBuzonSongs(latest, [song], { ids: [id], adopted }),
   });
-  return bytes.length;
+  return placements[0];
 }
 
 /**
- * Pasa una vez por `entrada/*` y resuelve cada upload que pueda:
- * - Matcheando por sha256 contra el catálogo si ya hay fila (move-to-existing).
- * - Publicando una nueva fila + moviendo si no hay fila (publish-and-move).
- * - Dejando intacto lo que no sea procesable.
- *
- * Devuelve el resumen con los contadores por tipo.
+ * Pasa una vez por `entrada/*` y resuelve cada subida que pueda. Devuelve el resumen con los contadores por tipo
+ * (`eligible`: las que tienen edad suficiente; `waiting`: las que se dejan para el cliente; `stale`: sin arreglo, >24 h).
  */
 export async function reconcileOrphanedUploads(env, opts = {}) {
   if (!env?.PRIVATE_BUCKET || !env?.PUBLIC_BUCKET) {
@@ -189,11 +92,11 @@ export async function reconcileOrphanedUploads(env, opts = {}) {
   }
   const now = opts.now ?? Date.now();
   const ageMinSec = opts.ageMinSec ?? DEFAULT_AGE_MIN_SEC;
+  const publishAfterSec = opts.publishAfterSec ?? DEFAULT_PUBLISH_AFTER_SEC;
   const ageMaxHours = opts.ageMaxHours ?? DEFAULT_AGE_MAX_HOURS;
   const maxUploads = opts.maxUploads ?? MAX_UPLOADS_PER_RUN;
   const actor = opts.actor ?? 'reconciler';
 
-  const grouped = await groupEntradas(env.PRIVATE_BUCKET);
   const summary = {
     ok: true,
     at: new Date(now).toISOString(),
@@ -201,97 +104,84 @@ export async function reconcileOrphanedUploads(env, opts = {}) {
     eligible: 0,
     moved: 0,
     published: 0,
+    waiting: 0,
+    rejected: 0,
     stale: 0,
     skipped_young: 0,
     errors: 0,
     details: [],
   };
 
-  // Catálogo una vez por run; se refresca entre publishes (addBuzonSongs toma lock).
-  let catalog = await readCatalog(env.PUBLIC_BUCKET);
-  const bySha = new Map();
-  if (catalog?.songs) {
-    for (const s of catalog.songs) if (s.sha256) bySha.set(s.sha256, s);
-  }
-
-  const toProcess = [];
-  for (const entry of grouped.values()) {
+  const pending = [];
+  for (const upload of (await listUploads(env.PRIVATE_BUCKET)).values()) {
     summary.scanned += 1;
-    if (!entry.oldest) continue;
-    const ageSec = (now - new Date(entry.oldest).getTime()) / 1000;
+    if (upload.oldest === null) continue;
+    const ageSec = (now - upload.oldest) / 1000;
     if (ageSec < ageMinSec) { summary.skipped_young += 1; continue; }
+    if (upload.rejected) { summary.rejected += 1; continue; }
     summary.eligible += 1;
-    toProcess.push({ entry, ageSec });
+    pending.push({ upload, ageSec });
   }
-  // Ordenamos por edad descendente: los más viejos primero (menos probable que estén aún en vuelo).
-  toProcess.sort((a, b) => b.ageSec - a.ageSec);
+  // Las más viejas primero (menos probable que estén aún en vuelo).
+  pending.sort((a, b) => b.ageSec - a.ageSec);
 
-  for (const { entry, ageSec } of toProcess.slice(0, maxUploads)) {
-    const uploadId = entry.uploadId;
+  const songs = pending.length > 0 ? (await currentCatalog(env.PUBLIC_BUCKET)).songs : [];
+  const bySha = new Map(songs.filter((song) => song.sha256).map((song) => [song.sha256, song]));
+  const byId = new Map(songs.map((song) => [song.id, song]));
+
+  let read = 0;
+  for (const { upload, ageSec } of pending) {
+    const { uploadId } = upload;
+    const note = (outcome, extra = {}) => summary.details.push({ uploadId, outcome, ...extra });
+    const giveUp = (reason, extra = {}) => {
+      if (ageSec <= ageMaxHours * 3600) { note(`skip-${reason}`, extra); return; }
+      summary.stale += 1;
+      note(`stale-${reason}`, { ...extra, ageHours: Math.round(ageSec / 3600) });
+    };
     try {
-      const bytes = await readUploadBytes(env.PRIVATE_BUCKET, entry);
-      if (!bytes || bytes.length < MIN_PUBLISHABLE_BYTES) {
-        if (ageSec > ageMaxHours * 3600) {
-          summary.stale += 1;
-          summary.details.push({ uploadId, outcome: 'stale-tiny', bytes: bytes?.length ?? 0, ageHours: Math.round(ageSec / 3600) });
-        } else {
-          summary.details.push({ uploadId, outcome: 'skip-tiny', bytes: bytes?.length ?? 0 });
-        }
-        continue;
-      }
+      if (upload.size < MIN_PUBLISHABLE_BYTES) { giveUp('tiny', { bytes: upload.size }); continue; }
+      const manifest = await readManifest(env.PRIVATE_BUCKET, upload);
+      if (!isComplete(upload, manifest)) { giveUp('incomplete', { bytes: upload.size }); continue; }
+      if (read >= maxUploads) break;
+      read += 1;
+      const bytes = await readUpload(env.PRIVATE_BUCKET, upload);
+      if (!bytes) { giveUp('incomplete', { bytes: upload.size }); continue; }
       const sha = await sha256Hex(bytes);
 
-      // 1) Match contra el catálogo (fila existente sin audio público).
-      const existing = bySha.get(sha);
+      // (a) Es el audio de una canción que ya está.
+      const sameId = byId.get(songIdFor(sha));
+      const existing = bySha.get(sha) ?? (sameId && !sameId.sha256 ? sameId : null);
       if (existing) {
-        const moved = await moveToPublic(env, existing.id, bytes);
-        if (moved > 0) {
-          summary.moved += 1;
-          summary.details.push({ uploadId, outcome: 'moved-to-existing', songId: existing.id, bytes: moved });
+        if (await env.PUBLIC_BUCKET.head(audioKey(existing.id))) {
+          note('already-public', { songId: existing.id });
         } else {
-          summary.details.push({ uploadId, outcome: 'already-public', songId: existing.id });
+          if (!(await putPublicAudio(env, existing.id, bytes, sha))) throw new Error('la suma no cuadra al copiarla');
+          summary.moved += 1;
+          note('moved-to-existing', { songId: existing.id, bytes: bytes.length });
         }
-        await cleanupPrefix(env.PRIVATE_BUCKET, uploadId);
+        await removeUpload(env.PRIVATE_BUCKET, upload);
         continue;
       }
 
-      // 2) Sin fila: intenta publicar desde manifiesto/filename.
-      const manifest = await readManifest(env.PRIVATE_BUCKET, entry);
-      const title = inferTitle(entry, manifest);
-      if (!title) {
-        if (ageSec > ageMaxHours * 3600) {
-          summary.stale += 1;
-          summary.details.push({ uploadId, outcome: 'stale-no-title', ageHours: Math.round(ageSec / 3600) });
-        } else {
-          summary.details.push({ uploadId, outcome: 'skip-no-title' });
-        }
-        continue;
-      }
-      const songPayload = {
-        title,
-        artist: manifest?.artist ?? null,
-        folder_id: manifest?.folder_id ?? null,
-        folder_name: manifest?.folder_name ?? manifest?.album ?? null,
-        sha256: sha,
-        size_bytes: bytes.length,
-        source: 'reconciler-orphan',
-        public: true,
-      };
-      const published = await publishSingleSong(env, songPayload, actor);
-      const added = published.added[0];
-      if (!added?.id) {
-        summary.errors += 1;
-        summary.details.push({ uploadId, outcome: 'publish-empty', title });
-        continue;
-      }
-      await moveToPublic(env, added.id, bytes);
-      await cleanupPrefix(env.PRIVATE_BUCKET, uploadId);
-      bySha.set(sha, { id: added.id, sha256: sha });
+      // (b) No es de ninguna: se le deja tiempo al cliente y, si no aparece, se publica.
+      if (ageSec < publishAfterSec) { summary.waiting += 1; note('waiting-client'); continue; }
+      const title = inferTitle(upload, manifest);
+      if (!title) { giveUp('no-title'); continue; }
+      const placed = await publishUpload(env, { upload, manifest, title, bytes, sha, actor });
+      await removeUpload(env.PRIVATE_BUCKET, upload);
+      bySha.set(sha, { id: placed.id, sha256: sha });
       summary.published += 1;
-      summary.details.push({ uploadId, outcome: 'published-and-moved', songId: added.id, title, bytes: bytes.length });
+      note('published-and-moved', { songId: placed.id, title, bytes: bytes.length });
     } catch (error) {
+      if (error instanceof ActionError && error.extra?.code === 'duplicate') {
+        // (c) Otra grabación de una canción que ya está.
+        await markRejected(env.PRIVATE_BUCKET, upload, error.extra.existing).catch(() => {});
+        summary.rejected += 1;
+        note('duplicate', { songId: error.extra.existing?.id });
+        continue;
+      }
       summary.errors += 1;
-      summary.details.push({ uploadId, outcome: 'error', error: error?.message ?? String(error) });
+      note('error', { error: error?.message ?? String(error) });
       console.error(`reconciler ${uploadId}:`, error?.message ?? error);
     }
   }
@@ -315,12 +205,3 @@ export async function readReconcilerMetrics(bucket) {
   if (!obj) return null;
   try { return JSON.parse(await obj.text()); } catch { return null; }
 }
-
-export const _testing = {
-  groupEntradas,
-  readUploadBytes,
-  inferTitle,
-  MAX_UPLOADS_PER_RUN,
-  DEFAULT_AGE_MIN_SEC,
-  MIN_PUBLISHABLE_BYTES,
-};

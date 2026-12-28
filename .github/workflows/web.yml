@@ -6,21 +6,25 @@ on:
     paths:
       - "frontend/web/**"
       - "tests/web-unit/**"
+      - "tests/worker-e2e/**"
       - "tests/fixtures/**"
       - "tests/contrato/**"
       - "worker/**"
       - "scripts/migrar_portadas_r2.mjs"
       - "scripts/smoke_produccion.mjs"
+      - "scripts/servidor_local.mjs"
       - ".github/workflows/web.yml"
   pull_request:
     paths:
       - "frontend/web/**"
       - "tests/web-unit/**"
+      - "tests/worker-e2e/**"
       - "tests/fixtures/**"
       - "tests/contrato/**"
       - "worker/**"
       - "scripts/migrar_portadas_r2.mjs"
       - "scripts/smoke_produccion.mjs"
+      - "scripts/servidor_local.mjs"
       - ".github/workflows/web.yml"
 
 # Solo lectura: este flujo solo comprueba la web, no escribe nada en el repositorio.
@@ -51,8 +55,14 @@ jobs:
           node --check frontend/web/sw.js
           find frontend/web/server frontend/web/api worker/src -name '*.js' -print0 | xargs -0 -r -n1 node --check
           node --check scripts/smoke_produccion.mjs
+          node --check scripts/servidor_local.mjs
 
       # También las del Worker de Cloudflare (tests/web-unit/worker.test.mjs, ADR-0029; el audio, ADR-0031) y las del
       # comprobador de producción contra un servidor local (tests/web-unit/smoke-produccion.test.mjs).
       - name: Ejecutar pruebas de la web
         run: node --test "tests/web-unit/*.test.mjs"
+
+      # Publicar canciones de punta a punta con el Worker sobre workerd y R2 de Miniflare (ADR-0059): ninguna canción puede
+      # verse en el catálogo antes de que suene. En local, sin credenciales y sin tocar producción.
+      - name: Ejecutar pruebas del Worker sobre el motor real
+        run: node --test "tests/worker-e2e/*.test.mjs"

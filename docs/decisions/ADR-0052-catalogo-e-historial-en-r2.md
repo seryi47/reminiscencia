@@ -361,4 +361,8 @@ Tras el día grande (6 forks de implementación + 5 de aceleración + limpieza f
 
 **Herramientas permanentes**: los 3 endpoints admin añadidos por el rescate (`entradas-pendientes`, `rescate/preparar`, `rescate/finalizar` en `worker/src/rescate.js`) quedan como forma de recuperar manualmente cualquier upload que vuelva a quedar huérfano. Autenticados con `X-Auth`.
 
+> **2026-12-28 (ADR-0059):** los scripts de rescate y los endpoints `rescate/preparar` y `rescate/finalizar` se retiraron: ponían el
+> audio sin comprobar que fuera el de la canción. Lo hace solo el reconciliador (ADR-0058). Queda `entradas-pendientes`, y
+> `rescate/descartar` para borrar una subida concreta.
+
 **Recomendación futura**: retirar entero `/api/subir` del Worker cuando se confirme que ninguna APK anterior a 1.4.31 sigue en uso. El camino presigned + `/api/buzon/publish` es suficiente desde 1.4.31. Esto también permitirá borrar el secreto `GITHUB_TOKEN` del Worker.

@@ -64,6 +64,7 @@ import {
 import { handlePushRoute, isPushRoute } from './push-api.js';
 import { handleRescateRoute, isRescateRoute } from './rescate.js';
 import { reconcileOrphanedUploads, readReconcilerMetrics } from './reconciler.js';
+import { listUploads } from './upload-audio.js';
 import { isAuthorized as isAuthorizedForHealth } from './auth.js';
 import { handleStorageReport } from './storage-report.js';
 import { handleAuditoria, isAuditoriaRoute } from './auditoria.js';
@@ -590,9 +591,9 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   const audio = await handleAudioRequest(request, env.PUBLIC_BUCKET);
   if (audio) return finish(audio, origin, AUDIO_EXPOSE_HEADERS, trace);
   // Distribución de APKs por R2 (25-dic-2026). Para acelerar el ciclo "tag → APK publicada":
-  //   /releases/android/<version>/<target>.apk   — binario firmado, cache inmutable
-  //   /api/releases/android/latest-<target>      — manifest arch-específico (progressive publish)
-  //   /api/releases/android/latest               — consolidado de los 4 manifests
+  //   /api/releases/android/<version>/<target>.apk — binario firmado, cache inmutable
+  //   /api/releases/android/latest-<target>        — manifest arch-específico (progressive publish)
+  //   /api/releases/android/latest                 — consolidado de los 4 manifests
   if (apkKeyOf(path)) {
     return finish(await handleApkDownload(request, env, path), origin, [], trace);
   }
@@ -645,7 +646,7 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   if (isCatalogRoute(path)) {
     // Expone ETag para que un cliente cross-origin (p. ej. reminiscencia.netlify.app) pueda leerlo y mandar
     // If-None-Match en la siguiente carga; sin esto la respuesta 304 nunca llega a reusar su catálogo local.
-    const catalogResponse = await handleCatalogRoute(path, request, env);
+    const catalogResponse = await handleCatalogRoute(path, request, env, { ctx });
     // Enganche push FCM (ADR-0052): si la ruta era una escritura y devolvió 200 con nueva versión, avisamos
     // al topic. Fire-and-forget con ctx.waitUntil para no retrasar la respuesta; si FCM falla, la APK refresca
     // igualmente al próximo `GET /latest` o por long-poll.
@@ -655,7 +656,8 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
         try {
           const clone = catalogResponse.clone();
           const data = await clone.json();
-          if (Number.isInteger(data?.version)) {
+          // Un reintento de algo ya publicado no cambia el catálogo: no hay de qué avisar.
+          if (Number.isInteger(data?.version) && !data.event?.already_there) {
             await notifyCatalogChange(env, data.version, data.event);
           }
         } catch (err) {
@@ -730,29 +732,13 @@ async function handleHealthUploads(request, env) {
       status: 500, headers: { 'Content-Type': 'application/json; charset=utf-8' },
     });
   }
-  // Cuenta rápida de huérfanos ahora mismo (sin leer sus bytes).
+  // Lo que hay subido y sin publicar ahora mismo (sin leer sus bytes). Las repetidas ya resueltas van aparte.
   const now = Date.now();
-  const byUpload = new Map();
-  let cursor;
-  do {
-    const batch = await env.PRIVATE_BUCKET.list({ prefix: 'entrada/', cursor, limit: 1000 });
-    for (const obj of batch.objects) {
-      const parts = obj.key.split('/');
-      if (parts.length < 3) continue;
-      const uploadId = parts[1];
-      const prev = byUpload.get(uploadId) ?? { uploadId, bytes: 0, oldest: obj.uploaded };
-      prev.bytes += obj.size ?? 0;
-      if (obj.uploaded && (!prev.oldest || new Date(obj.uploaded) < new Date(prev.oldest))) {
-        prev.oldest = obj.uploaded;
-      }
-      byUpload.set(uploadId, prev);
-    }
-    cursor = batch.truncated ? batch.cursor : undefined;
-  } while (cursor);
-  const entries = [...byUpload.values()].map((e) => ({
-    uploadId: e.uploadId,
-    bytes: e.bytes,
-    ageSec: e.oldest ? Math.round((now - new Date(e.oldest).getTime()) / 1000) : null,
+  const uploads = [...(await listUploads(env.PRIVATE_BUCKET)).values()];
+  const entries = uploads.filter((upload) => !upload.rejected).map((upload) => ({
+    uploadId: upload.uploadId,
+    bytes: upload.size,
+    ageSec: upload.oldest === null ? null : Math.round((now - upload.oldest) / 1000),
   }));
   entries.sort((a, b) => (b.ageSec ?? 0) - (a.ageSec ?? 0));
   const oldest = entries[0]?.ageSec ?? 0;
@@ -761,6 +747,7 @@ async function handleHealthUploads(request, env) {
     ok: true,
     at: new Date(now).toISOString(),
     entries_pending: entries.length,
+    entries_rejected: uploads.length - entries.length,
     oldest_age_sec: oldest,
     entries: entries.slice(0, 50),
     last_reconcile: lastRun,
