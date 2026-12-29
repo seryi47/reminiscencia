@@ -31,6 +31,9 @@ class FakeLetterBox extends ChangeNotifier implements LetterBox {
   List<Letter> get opened => _sealed ? const [] : [letter];
 
   @override
+  Letter? saved(String id) => _sealed ? null : letter;
+
+  @override
   Future<SealedLetter?> check() async {
     checks += 1;
     return waiting;
@@ -68,6 +71,9 @@ Letter _letter() => Letter(
 );
 
 const _greeting = '¡Tienes una carta! Toca el buzón para abrirla.';
+const _again = 'Tu carta está aquí guardada. Toca el buzón para leerla otra vez.';
+const _hint = 'Tu carta se queda en el buzón de Inicio. Ábrela cuando quieras.';
+final _mini = find.byKey(const Key('mini-mailbox'));
 final _mailbox = find.byKey(const Key('letter-open'));
 final _paper = find.byKey(const Key('letter-paper'));
 final _gift = find.byKey(const Key('letter-gift'));
@@ -175,6 +181,64 @@ void main() {
   );
 
   testWidgets(
+    'en Inicio hay un buzón pequeño: si la cierra deprisa, la abre y la lee desde ahí las veces que quiera',
+    (tester) async {
+      final letters = FakeLetterBox(_letter());
+      final env = buildTestServices(songs: songs, settings: calm);
+      await pumpApp(tester, _with(env.services, letters));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Cerrar'));
+      await tester.pumpAndSettle();
+      expect(find.text(_hint), findsOneWidget);
+      expect(find.byTooltip('Tu buzón: tienes una carta'), findsOneWidget);
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+
+      // Sin abrir: es la primera vez, también desde aquí.
+      await tester.tap(_mini);
+      await tester.pumpAndSettle();
+      expect(find.text(_greeting), findsOneWidget);
+      await tester.tap(_mailbox);
+      await tester.pumpAndSettle();
+      expect(find.text('Una carta de prueba.'), findsOneWidget);
+      await tester.tap(find.byTooltip('Cerrar'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Tu buzón'), findsOneWidget);
+
+      // Ya leída se abre igual, con su sobre y su sonido, y el regalo sigue dentro.
+      for (var times = 2; times <= 3; times += 1) {
+        await tester.tap(_mini);
+        await tester.pumpAndSettle();
+        expect(find.text(_again), findsOneWidget);
+        expect(_paper, findsNothing);
+        await tester.tap(_mailbox);
+        await tester.pumpAndSettle();
+        expect(letters.sounds, times);
+        expect(find.text('Una carta de prueba.'), findsOneWidget);
+        if (times == 2) {
+          await tester.tap(find.byTooltip('Cerrar'));
+          await tester.pumpAndSettle();
+        }
+      }
+      await tester.ensureVisible(_gift);
+      await tester.pumpAndSettle();
+      await tester.tap(_gift);
+      await tester.pumpAndSettle();
+      expect(env.playback.nowPlaying.value.songId, 'S4');
+      expect(find.text('Tu lista'), findsWidgets);
+    },
+  );
+
+  testWidgets('sin cartas no hay buzón en Inicio, ni aviso', (tester) async {
+    final env = buildTestServices(songs: songs, settings: calm);
+    await pumpApp(tester, _with(env.services, _NoLetters()));
+    await tester.pumpAndSettle();
+    expect(_mini, findsNothing);
+    expect(find.text(_hint), findsNothing);
+    expect(find.byTooltip('Ajustes'), findsOneWidget);
+  });
+
+  testWidgets(
     'si no llega, el sobre vuelve al buzón, dice qué pasa y se puede probar otra vez',
     (tester) async {
       final letters = FakeLetterBox(_letter())
@@ -229,6 +293,16 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     }
   });
+}
+
+class _NoLetters extends FakeLetterBox {
+  _NoLetters() : super(_letter());
+
+  @override
+  SealedLetter? get waiting => null;
+
+  @override
+  List<Letter> get opened => const [];
 }
 
 AppServices _with(AppServices services, LetterBox letters) => AppServices(

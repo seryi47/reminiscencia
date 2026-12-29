@@ -115,6 +115,16 @@ void main() {
     expect(offline.opened.single.id, 'uno');
   });
 
+  test('la ya abierta se puede volver a abrir desde el buzón, sin pedirla otra vez', () async {
+    final letters = box();
+    final letter = await letters.open((await letters.check())!);
+    requests.clear();
+    expect(await letters.open(letter.sealed), same(letter));
+    expect(requests, isEmpty, reason: 'el servidor solo la da una vez');
+    expect(letters.saved('uno'), same(letter));
+    expect(letters.saved('otra'), isNull);
+  });
+
   test('si no se puede abrir, dice por qué y sigue esperando', () async {
     http.Response? next;
     final letters = box(

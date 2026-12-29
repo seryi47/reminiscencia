@@ -1,7 +1,7 @@
 # ADR-0062: una carta para una sola persona
 
 **Fecha:** 2026-12-29
-**Estado:** Aceptado. La web ya la tiene; la APK, desde la 1.4.87.
+**Estado:** Aceptado. La web ya la tiene; la APK, desde la 1.4.87, y el buzón de Inicio, desde la 1.4.88.
 **Relacionados:** ADR-0015 (sin usuarios), ADR-0024 (bucket privado), ADR-0052 (el Worker, único escritor)
 
 ## Para qué
@@ -25,7 +25,10 @@ el catálogo y la APK son públicos.
 - **Las canciones van en una lista de su teléfono o de su navegador**, con la foto de portada si la hay. Es suya: la puede cambiar o
   borrar, y nadie más la ve.
 - **En la app sale sola una vez.** Al abrirla, después del aviso de versión nueva; si se cierra sin abrir la carta, vuelve a salir la
-  próxima vez. Una vez leída se queda guardada en el teléfono y se puede releer desde «Tu biblioteca».
+  próxima vez. Una vez leída se queda guardada en el teléfono.
+- **Y se queda en un buzón pequeño, en la cabecera de Inicio** (`MiniMailbox`), para leerla con calma si se cerró deprisa. Con una
+  carta sin abrir, el sobre asoma y el buzón da saltos; ya leída, se abre igual que la primera vez, con su escena y su sonido, sin
+  pedírsela al servidor. Sin cartas no hay buzón. En «Tu biblioteca» están todas, y ahí se va directamente al papel.
 - **Otra carta no necesita otra versión de la app.** Se guarda con `PUT /api/sobre` y se quita con `DELETE /api/sobre?id=…`, con
   `X-Auth`; `GET /api/sobre` con `X-Auth` dice si ya la han abierto. No tiene pantalla: los campos están en la cabecera de
   `letters.js`.

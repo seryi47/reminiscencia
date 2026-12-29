@@ -25,8 +25,8 @@ const TextStyle _text = TextStyle(
 );
 
 /// Abre una carta (ADR-0062) a pantalla completa, como en Animal Crossing: hay correo en el buzón, se toca, el sobre sale volando y se
-/// abre. Una ya leída sale directamente. Igual que la web: js/views/letter.js, y las medidas y los tiempos, en css/app.css («Cartas»).
-/// Devuelve el id de la lista si se ha abierto su regalo.
+/// abre. Con [letter] sale directamente en su papel. Igual que la web: js/views/letter.js, y las medidas y los tiempos, en css/app.css
+/// («Cartas»). Devuelve el id de la lista si se ha abierto su regalo.
 Future<String?> openLetterPage(
   BuildContext context,
   AppServices services, {
@@ -39,6 +39,24 @@ Future<String?> openLetterPage(
         LetterPage(services: services, sealed: sealed, letter: letter),
   ),
 );
+
+/// Lo mismo y, si se abre su regalo, la lista.
+Future<void> _openLetter(
+  BuildContext context,
+  AppServices services, {
+  SealedLetter? sealed,
+  Letter? letter,
+}) async {
+  final list = await openLetterPage(
+    context,
+    services,
+    sealed: sealed,
+    letter: letter,
+  );
+  if (list != null && context.mounted) {
+    await openCollection(context, services, PlaylistRef(list));
+  }
+}
 
 /// Cuánto lleva algo que empieza en [from] y acaba en [to] (ms), de 0 a 1, cuando van [now].
 double _span(double now, num from, num to, [Curve curve = Curves.ease]) =>
@@ -62,6 +80,9 @@ class _Pose {
 
   /// En grados.
   final double turn;
+
+  /// Donde el buzón toca el suelo: se dobla y salta desde ahí.
+  static const feet = Alignment(0, 0.88);
 
   static const hop = [
     (0.0, _Pose()),
@@ -163,7 +184,13 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
     if (_started) return;
     _started = true;
     if (!_calm) unawaited(_idle.repeat());
-    if (_letter == null) _say('¡Tienes una carta! Toca el buzón para abrirla.');
+    if (widget.sealed case final sealed? when _letter == null) {
+      _say(
+        widget.services.letters!.saved(sealed.id) == null
+            ? '¡Tienes una carta! Toca el buzón para abrirla.'
+            : 'Tu carta está aquí guardada. Toca el buzón para leerla otra vez.',
+      );
+    }
   }
 
   @override
@@ -311,7 +338,7 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
         Positioned(
           left: (width - mailbox) / 2,
           bottom: height * 0.27,
-          child: _mailbox(Size(mailbox, mailbox * 380 / 320)),
+          child: _mailbox(mailbox),
         ),
         Positioned(
           left: (width - flying) / 2,
@@ -341,7 +368,7 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _mailbox(Size size) => Semantics(
+  Widget _mailbox(double width) => Semantics(
     container: true,
     button: true,
     label: 'Abrir la carta',
@@ -349,62 +376,22 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
       key: const Key('letter-open'),
       behavior: HitTestBehavior.opaque,
       onTap: _openMailbox,
-      child: SizedBox.fromSize(
-        size: size,
-        child: AnimatedBuilder(
-          animation: Listenable.merge([_idle, _opening]),
-          builder: (context, _) {
-            final now = _ms(_opening);
-            final leaving = _span(now, 0, 200, Curves.easeIn);
-            final slot = Size(size.width * 0.4, size.height * 0.285);
-            final envelope = slot.width * 0.84;
-            return Transform(
-              alignment: const Alignment(0, 0.88),
-              transform: now > 0
-                  ? _Pose.at(_Pose.squash, now / 450, size.height)
-                  : _Pose.at(_Pose.hop, _idle.value, size.height),
-              child: Stack(
-                children: [
-                  Image.asset(
-                    'assets/carta/buzon.webp',
-                    width: size.width,
-                    height: size.height,
-                    excludeFromSemantics: true,
-                  ),
-                  // Justo encima de la ranura: el sobre asoma y lo de abajo no se ve.
-                  Positioned(
-                    left: size.width * 0.3,
-                    top: size.height * 0.06,
-                    width: slot.width,
-                    height: slot.height,
-                    child: ClipRect(
-                      child: Stack(
-                        children: [
-                          Positioned(
-                            left: slot.width * 0.08,
-                            bottom:
-                                slot.height * -0.26 +
-                                leaving * envelope * 2 / 3 * 0.7,
-                            child: Transform.rotate(
-                              angle: -5 * math.pi / 180,
-                              child: Opacity(
-                                opacity: 1 - leaving,
-                                child: CustomPaint(
-                                  size: Size(envelope, envelope * 2 / 3),
-                                  painter: const _EnvelopePainter(),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
+      child: AnimatedBuilder(
+        animation: Listenable.merge([_idle, _opening]),
+        builder: (context, _) {
+          final now = _ms(_opening);
+          final height = width * _Mailbox.aspect;
+          return Transform(
+            alignment: _Pose.feet,
+            transform: now > 0
+                ? _Pose.at(_Pose.squash, now / 450, height)
+                : _Pose.at(_Pose.hop, _idle.value, height),
+            child: _Mailbox(
+              width: width,
+              leaving: _span(now, 0, 200, Curves.easeIn),
+            ),
+          );
+        },
       ),
     ),
   );
@@ -699,6 +686,69 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
   );
 }
 
+/// El buzón. Con [mail], el sobre asoma por la ranura y, de 0 a 1 ([leaving]), sale de ella.
+class _Mailbox extends StatelessWidget {
+  const _Mailbox({required this.width, this.mail = true, this.leaving = 0});
+
+  /// Su alto, en partes de su ancho.
+  static const double aspect = 380 / 320;
+
+  final double width;
+  final bool mail;
+  final double leaving;
+
+  @override
+  Widget build(BuildContext context) {
+    final height = width * aspect;
+    final slot = Size(width * 0.4, height * 0.285);
+    final envelope = slot.width * 0.84;
+    return SizedBox(
+      width: width,
+      height: height,
+      child: Stack(
+        children: [
+          Image.asset(
+            'assets/carta/buzon.webp',
+            width: width,
+            height: height,
+            filterQuality: FilterQuality.medium,
+            excludeFromSemantics: true,
+          ),
+          if (mail)
+            // Justo encima de la ranura: el sobre asoma y lo de abajo no se ve.
+            Positioned(
+              left: width * 0.3,
+              top: height * 0.06,
+              width: slot.width,
+              height: slot.height,
+              child: ClipRect(
+                child: Stack(
+                  children: [
+                    Positioned(
+                      left: slot.width * 0.08,
+                      bottom:
+                          slot.height * -0.26 + leaving * envelope * 2 / 3 * 0.7,
+                      child: Transform.rotate(
+                        angle: -5 * math.pi / 180,
+                        child: Opacity(
+                          opacity: 1 - leaving,
+                          child: CustomPaint(
+                            size: Size(envelope, envelope * 2 / 3),
+                            painter: const _EnvelopePainter(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// La isla del fondo: ocupa todo el alto y se repite a lo ancho. Mientras se carga el dibujo se ven sus colores.
 class _Island extends StatelessWidget {
   const _Island();
@@ -942,7 +992,7 @@ class _EnvelopePainter extends CustomPainter {
       old.shadow != shadow;
 }
 
-/// Las cartas en «Tu biblioteca»: la que hay sin abrir y las ya leídas.
+/// Las cartas en «Tu biblioteca»: la que hay sin abrir y las ya leídas, que salen directamente en su papel.
 class LettersPanel extends StatelessWidget {
   const LettersPanel({super.key, required this.services});
 
@@ -964,7 +1014,7 @@ class LettersPanel extends StatelessWidget {
                 Icons.mail_rounded,
                 waiting.to,
                 'Una carta sin abrir',
-                () => openLetterPage(context, services, sealed: waiting),
+                () => _openLetter(context, services, sealed: waiting),
               ),
             for (final letter in letters.opened)
               _row(
@@ -972,7 +1022,7 @@ class LettersPanel extends StatelessWidget {
                 Icons.drafts_rounded,
                 letter.to,
                 letter.from.isEmpty ? 'Carta' : 'Carta · ${letter.from}',
-                () => openLetterPage(context, services, letter: letter),
+                () => _openLetter(context, services, letter: letter),
               ),
           ],
         );
@@ -985,16 +1035,85 @@ class LettersPanel extends StatelessWidget {
     IconData icon,
     String title,
     String subtitle,
-    Future<String?> Function() open,
+    VoidCallback open,
   ) => ListTile(
     leading: Icon(icon, color: const Color(0xFFF7DFB4), size: 32),
     title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
     subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
-    onTap: () async {
-      final list = await open();
-      if (list != null && context.mounted) {
-        await openCollection(context, services, PlaylistRef(list));
-      }
-    },
+    onTap: open,
+  );
+}
+
+/// El buzón de Inicio, pequeño: está ahí mientras el teléfono tenga alguna carta. Con una sin abrir, el sobre asoma y da saltos. Al
+/// tocarlo se abre como la primera vez, para leerla con calma y las veces que haga falta. Si hay varias, es la última: las demás están
+/// en «Tu biblioteca».
+class MiniMailbox extends StatelessWidget {
+  const MiniMailbox({super.key, required this.services});
+
+  final AppServices services;
+
+  @override
+  Widget build(BuildContext context) {
+    final letters = services.letters;
+    if (letters == null) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: letters,
+      builder: (context, _) {
+        final waiting = letters.waiting;
+        final sealed = waiting ?? letters.opened.firstOrNull?.sealed;
+        if (sealed == null) return const SizedBox.shrink();
+        final mailbox = _Mailbox(width: 36, mail: waiting != null);
+        return IconButton(
+          key: const Key('mini-mailbox'),
+          tooltip: waiting == null ? 'Tu buzón' : 'Tu buzón: tienes una carta',
+          padding: EdgeInsets.zero,
+          onPressed: () => _openLetter(context, services, sealed: sealed),
+          icon: Badge(
+            isLabelVisible: waiting != null,
+            smallSize: 10,
+            backgroundColor: const Color(0xFFFF7F8E),
+            child: waiting == null || MediaQuery.disableAnimationsOf(context)
+                ? mailbox
+                : _Hopping(height: 36 * _Mailbox.aspect, child: mailbox),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Da un salto de vez en cuando.
+class _Hopping extends StatefulWidget {
+  const _Hopping({required this.height, required this.child});
+
+  final double height;
+  final Widget child;
+
+  @override
+  State<_Hopping> createState() => _HoppingState();
+}
+
+class _HoppingState extends State<_Hopping>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _clock = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2400),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _clock.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _clock,
+    builder: (_, child) => Transform(
+      alignment: _Pose.feet,
+      transform: _Pose.at(_Pose.hop, _clock.value, widget.height),
+      child: child,
+    ),
+    child: widget.child,
   );
 }

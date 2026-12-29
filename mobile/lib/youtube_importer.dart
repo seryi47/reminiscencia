@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_error.dart';
+import 'arriving_audio.dart';
 import 'library_store.dart';
 
 const int kYoutubeMaxPlaylistItems = 200;
@@ -113,6 +114,7 @@ class YoutubeImportProgress {
     this.bytesTotal,
     this.bytesPerSecond,
     this.etaSeconds,
+    this.audio,
   });
 
   final int index;
@@ -136,6 +138,9 @@ class YoutubeImportProgress {
 
   /// Segundos estimados para terminar. null si no hay total conocido o velocidad medida.
   final int? etaSeconds;
+
+  /// La canción, en cuanto ha llegado bastante para escucharla sin que se pare; lo demás sigue llegando.
+  final ArrivingAudio? audio;
 
   String get message => '${index + 1} de $total: $phase «$title»';
 }
@@ -448,6 +453,28 @@ class YoutubeImporter {
     }
   }
 
+  /// Cuándo se abrió la app: el importador se crea con ella.
+  final int _openedAt = DateTime.now().microsecondsSinceEpoch;
+
+  /// Borra lo que dejó a medias una sesión anterior, si el sistema cerró la app: cada canción son unos 40 MB. Lo de esta sesión no
+  /// se toca, aunque ya se esté bajando algo.
+  Future<void> deleteLeftovers() async {
+    try {
+      await for (final entity in (await _tempDir()).list()) {
+        final name = RegExp(r'^youtube-import-(\d+)-\d+$').firstMatch(
+          entity.uri.pathSegments.lastWhere((part) => part.isNotEmpty),
+        );
+        if (entity is Directory &&
+            name != null &&
+            int.parse(name[1]!) < _openedAt) {
+          await _deleteQuietly(entity);
+        }
+      }
+    } catch (_) {
+      // Sin carpeta temporal no hay restos.
+    }
+  }
+
   /// Borra los WAV temporales después de que la cola normal haya terminado.
   Future<void> cleanup(Iterable<YoutubeImportedAudio> audios) async {
     final directories = <String>{
@@ -570,12 +597,7 @@ class YoutubeImporter {
         //     de YouTube), salvo que Spotify diga que el tema dura de verdad menos de 90 s.
         final expected = track.expectedDurationS;
         final actual = await _wavDurationS(file);
-        final genuinelyShort = expected != null && expected < kYoutubeMinDurationS;
-        final tooShort = actual != null &&
-            ((expected != null &&
-                    expected >= kYoutubeDurationCheckFloorS &&
-                    actual < expected * kYoutubeMinDurationRatio) ||
-                (actual < kYoutubeMinDurationS && !genuinelyShort));
+        final tooShort = actual != null && _tooShort(actual, expected);
         if (tooShort) {
           await _deleteQuietly(file);
           final message =
@@ -617,6 +639,16 @@ class YoutubeImporter {
       }
     }
     throw lastError;
+  }
+
+  /// Una descarga que no puede ser la canción entera (ADR-0046): mucho más corta que lo esperado o, si no se sabe, por debajo del
+  /// suelo de 90 s.
+  static bool _tooShort(double actual, double? expected) {
+    final genuinelyShort = expected != null && expected < kYoutubeMinDurationS;
+    return (expected != null &&
+            expected >= kYoutubeDurationCheckFloorS &&
+            actual < expected * kYoutubeMinDurationRatio) ||
+        (actual < kYoutubeMinDurationS && !genuinelyShort);
   }
 
   Future<File> _convertOneUrl(
@@ -890,26 +922,38 @@ class YoutubeImporter {
     final safeTitle = _safeTitle(track.title);
     final output = File('${directory.path}/$index-$safeTitle.wav');
     // La descarga es reanudable: si el WAV (grande) se corta en móvil, _downloadWav pide el resto con Range.
-    await _downloadWav(
-      _resolveDownload(downloadCandidate, activeJobId, base: activeBase),
-      output,
-      headers: _converterHeaders(base: activeBase),
-      cancellation: cancellation,
-      onBytes: (received, totalBytes, bytesPerSecond, etaSeconds) {
-        onProgress?.call(
-          YoutubeImportProgress(
-            index: index,
-            total: total,
-            title: track.title,
-            phase: 'descargando WAV',
-            bytesReceived: received,
-            bytesTotal: totalBytes,
-            bytesPerSecond: bytesPerSecond,
-            etaSeconds: etaSeconds,
-          ),
-        );
-      },
-    );
+    ArrivingAudio? arriving;
+    try {
+      await _downloadWav(
+        _resolveDownload(downloadCandidate, activeJobId, base: activeBase),
+        output,
+        headers: _converterHeaders(base: activeBase),
+        cancellation: cancellation,
+        onBytes: (received, totalBytes, bytesPerSecond, etaSeconds) {
+          onProgress?.call(
+            YoutubeImportProgress(
+              index: index,
+              total: total,
+              title: track.title,
+              phase: 'descargando WAV',
+              bytesReceived: received,
+              bytesTotal: totalBytes,
+              bytesPerSecond: bytesPerSecond,
+              etaSeconds: etaSeconds,
+              audio: arriving,
+            ),
+          );
+        },
+        onArriving: (audio) {
+          if (_tooShort(audio.duration.inMilliseconds / 1000, track.expectedDurationS)) return;
+          arriving = audio;
+        },
+      );
+      arriving?.finish();
+    } catch (error) {
+      arriving?.fail(error);
+      rethrow;
+    }
     await _removePendingJob(videoId);
     return output;
   }
@@ -1312,12 +1356,15 @@ class YoutubeImporter {
     Map<String, String> headers = const {},
     YoutubeImportCancellation? cancellation,
     _WavBytesCallback? onBytes,
+    void Function(ArrivingAudio audio)? onArriving,
   }) async {
     const maxAttempts = 6;
     var have = 0;
     var lastHave = -1;
     int? expected;
     final prefix = <int>[];
+    ArrivingAudio? arriving;
+    WavLayout? layout;
     var consecutiveTimeouts = 0;
     // Mediciones para velocidad y ETA (ventana móvil de 2 s).
     final speedStopwatch = Stopwatch()..start();
@@ -1402,7 +1449,9 @@ class YoutubeImporter {
             kYoutubeDownloadTimeout,
           )) {
             cancellation?.throwIfCancelled();
-            if (prefix.length < 12) prefix.addAll(chunk.take(12 - prefix.length));
+            if (prefix.length < _wavHeadBytes) {
+              prefix.addAll(chunk.take(_wavHeadBytes - prefix.length));
+            }
             sink.add(chunk);
             have += chunk.length;
             if (have > kYoutubeMaxWavBytes) {
@@ -1410,11 +1459,34 @@ class YoutubeImporter {
                 'El WAV supera el tamaño máximo permitido.',
               );
             }
+            var playable = false;
+            if (arriving != null) {
+              arriving.arrived();
+            } else if (onArriving != null && expected != null) {
+              layout ??= WavLayout.parse(prefix);
+              if (layout != null &&
+                  enoughToPlay(
+                    received: have - layout.dataStart,
+                    total: expected - layout.dataStart,
+                    byteRate: layout.byteRate,
+                    elapsed: speedStopwatch.elapsed,
+                  )) {
+                arriving = ArrivingAudio(
+                  file: output,
+                  total: expected,
+                  duration: Duration(
+                    milliseconds: (layout.secondsIn(expected) * 1000).round(),
+                  ),
+                );
+                onArriving(arriving);
+                playable = true;
+              }
+            }
             // Throttled: emite bytes recibidos + velocidad + ETA cada ~500 ms. Calcula velocidad
             // con una ventana móvil de ~2 s. Sin este callback, antes se veía solo "Descargando…"
             // fijo hasta terminar (2026-12-20).
             final nowMs = speedStopwatch.elapsedMilliseconds;
-            if (nowMs - lastEmitMs >= emitEveryMs) {
+            if (playable || nowMs - lastEmitMs >= emitEveryMs) {
               int? bps;
               int? eta;
               final windowElapsed = nowMs - (lastEmitMs == 0 ? 0 : lastEmitMs);
@@ -1465,54 +1537,22 @@ class YoutubeImporter {
     return int.tryParse(header.substring(slash + 1).trim());
   }
 
-  /// Duración REAL del WAV en segundos, calculada a partir de los bytes realmente presentes (no del tamaño que declara la
-  /// cabecera RIFF, que yttowav puede falsear al transmitir). Lee la cabecera para sacar el `byteRate` del trozo `fmt ` y la
-  /// posición del trozo `data`, y hace `duración = (bytes_de_archivo − inicio_de_data) / byteRate`. Devuelve null si no se
-  /// puede leer (en cuyo caso no se valida, para no rechazar por no poder medir). ADR-0046.
+  /// Lo que se lee del principio de un WAV: la cabecera cabe de sobra.
+  static const int _wavHeadBytes = 65536;
+
+  /// Duración REAL del WAV en segundos: los bytes de audio que hay de verdad en el fichero, no los que declara la cabecera (yttowav
+  /// los falsea a veces), entre los que ocupa un segundo. Null si no se puede leer: lo que no se puede medir no se rechaza
+  /// (ADR-0046).
   static Future<double?> _wavDurationS(File file) async {
-    RandomAccessFile? handle;
     try {
       final length = await file.length();
-      if (length <= 44) return null;
-      handle = await file.open();
-      // La cabecera (RIFF/WAVE + fmt + data y algún trozo auxiliar) cabe de sobra en los primeros KB.
-      final head = await handle.read(min(length, 65536));
-      if (head.length < 12 ||
-          String.fromCharCodes(head.sublist(0, 4)) != 'RIFF' ||
-          String.fromCharCodes(head.sublist(8, 12)) != 'WAVE') {
-        return null;
-      }
-      int? byteRate;
-      int? dataStart;
-      var offset = 12;
-      while (offset + 8 <= head.length) {
-        final id = String.fromCharCodes(head.sublist(offset, offset + 4));
-        final size = head[offset + 4] |
-            (head[offset + 5] << 8) |
-            (head[offset + 6] << 16) |
-            (head[offset + 7] << 24);
-        final body = offset + 8;
-        if (id == 'fmt ' && body + 16 <= head.length) {
-          // byteRate = bytes 8-11 del cuerpo de `fmt ` (little-endian) = sampleRate * canales * bytesPorMuestra.
-          byteRate = head[body + 8] |
-              (head[body + 9] << 8) |
-              (head[body + 10] << 16) |
-              (head[body + 11] << 24);
-        } else if (id == 'data') {
-          dataStart = body;
-          break; // `data` suele ser el último trozo; su contenido es el resto del archivo
-        }
-        if (size <= 0) break;
-        offset = body + size + (size.isOdd ? 1 : 0); // los trozos se alinean a bytes pares
-      }
-      if (byteRate == null || byteRate <= 0 || dataStart == null) return null;
-      final dataBytes = length - dataStart;
-      if (dataBytes <= 0) return null;
-      return dataBytes / byteRate;
+      final head = await file
+          .openRead(0, _wavHeadBytes)
+          .fold(<int>[], (all, bytes) => all..addAll(bytes));
+      final seconds = WavLayout.parse(head)?.secondsIn(length) ?? 0;
+      return seconds > 0 ? seconds : null;
     } catch (_) {
       return null;
-    } finally {
-      await handle?.close();
     }
   }
 

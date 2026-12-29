@@ -8,6 +8,7 @@ import 'cards.dart';
 import 'collection_page.dart';
 import 'collection_ref.dart';
 import 'common.dart';
+import 'letter_page.dart';
 import 'settings_page.dart';
 
 /// Saludo según la hora: «Buenos días» de 6 a 13, «Buenas tardes» de 13 a 21 y «Buenas noches» el resto.
@@ -45,6 +46,7 @@ class HomePage extends StatelessWidget {
                   ),
                 ),
               ),
+              MiniMailbox(services: services),
               _OfflineButton(services: services),
               IconButton(
                 tooltip: 'Ajustes',

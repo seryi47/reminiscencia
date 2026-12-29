@@ -1,8 +1,16 @@
+## 2026-12-29: APK 1.4.88, el buzón se queda en Inicio y «Escuchar» suena con cualquier vídeo de YouTube
+
+- **Un buzón pequeño en Inicio, arriba, mientras el teléfono tenga una carta** (ADR-0062). La carta sigue saliendo sola al abrir la app, pero si se cierra deprisa ya no hay que buscarla: el buzón da saltos con el sobre asomando y se abre desde ahí. Una vez leída sigue dentro, para volver a abrirla entera, con su sobre y su sonido, las veces que haga falta. Sin cartas, no hay buzón.
+- **«Escuchar» de YouTube suena solo con cualquier vídeo** (ADR-0021). YouTube solo deja leer el audio directo de 1 de cada 8; con los demás, la app avisaba de que sonaría al publicarse y no sonaba. Ahora suena la propia descarga mientras llega, a los 12-16 segundos, y después sigue con el resto de la biblioteca, como en la web. El botón pone «Preparando…» mientras tanto.
+- **La descarga empieza al tocar.** Antes esperaba primero la respuesta de YouTube, que tarda unos 10 segundos en decir que no.
+- **Manda lo último que pones.** Si mientras se prepara tocas otra canción, la de YouTube no la interrumpe.
+- **Lo que baja se borra del teléfono en cuanto deja de hacer falta**, también si la app se cierra a medias: son unos 40 MB por canción.
+
 ## 2026-12-29: APK 1.4.87, una carta para una sola persona (web y APK, ADR-0062) y «Escuchar» de YouTube entero
 
 - **Una carta dentro de la aplicación, solo para quien es.** Sale un buzón junto al mar con correo dentro; al tocarlo, el sobre sale volando, se abre y aparece la carta en su papel, como en Animal Crossing. Puede llevar un regalo, que al abrirlo le crea su propia lista de canciones. El contenido está en el servidor, en privado: ni en el repositorio, ni en el catálogo, ni en la APK.
 - **En la web se llega con su enlace; en la app sale sola al abrirla**, una vez. Después se queda guardada en «Tu biblioteca», para volver a leerla.
-- **«Escuchar» de YouTube suena entero en la app.** Se cortaba a los 30 segundos, más o menos: el reproductor recibía solo el primer trozo del audio y para él la canción acababa ahí. Pasaba desde que existe el botón.
+- **«Escuchar» de YouTube suena entero en la app** con los vídeos de los que YouTube deja leer el audio (los demás, desde la 1.4.88). Se cortaba a los 30 segundos, más o menos: el reproductor recibía solo el primer trozo del audio y para él la canción acababa ahí. Pasaba desde que existe el botón.
 - **Y al acabar ya no se para:** sigue con el resto de la biblioteca, como en la web.
 
 ## 2026-12-29: «Escuchar» de YouTube sin ventana de vídeo, y las descargas llegan enteras (web)

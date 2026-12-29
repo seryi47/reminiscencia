@@ -55,7 +55,7 @@ class _HomeShellState extends State<HomeShell> {
   static const _resumeCheckInterval = Duration(minutes: 15);
   bool _greeting = false;
 
-  /// La carta que ya ha salido sola: no vuelve a salir hasta abrir la app otra vez. En «Tu biblioteca» sigue estando.
+  /// La carta que ya ha salido sola: no vuelve a salir hasta abrir la app otra vez. En el buzón de Inicio sigue estando.
   String? _letterShown;
 
   /// Al arrancar: si hay una APK más nueva publicada (ADR-0047), lo ofrece una vez. Silencioso si no hay red o no hay
@@ -105,8 +105,22 @@ class _HomeShellState extends State<HomeShell> {
   Future<void> _showLetter(SealedLetter? sealed) async {
     if (sealed == null || sealed.id == _letterShown || !mounted) return;
     _letterShown = sealed.id;
+    final letters = widget.services.letters!;
     final list = await openLetterPage(context, widget.services, sealed: sealed);
-    if (list == null || !mounted) return;
+    if (!mounted) return;
+    if (list == null) {
+      // Por si la ha cerrado deprisa, sin abrirla o sin acabar de leerla: que sepa dónde está.
+      if (letters.waiting?.id == sealed.id || letters.saved(sealed.id) != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Tu carta se queda en el buzón de Inicio. Ábrela cuando quieras.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
     // La lista de la carta se abre en «Tu biblioteca», donde se queda.
     setState(() => _tab = AppTab.library);
     final navigator = _navigators[AppTab.library]!.currentState!;

@@ -1690,6 +1690,44 @@ void main() {
       });
     });
 
+    test('el que se está bajando lo pide el reproductor directamente a este teléfono', () async {
+      final uri = Uri.parse('http://127.0.0.1:4000/audio.wav');
+      await handler.playStream(
+        id: 'v',
+        title: 'Vídeo',
+        artist: 'Canal',
+        uri: uri,
+        arriving: true,
+        duration: const Duration(seconds: 200),
+        next: songs,
+      );
+      expect(player.loads.single.sources.first, isA<UriAudioSource>());
+      expect(player.loads.single.uriAt(0), uri);
+      expect(handler.queue.value.first.id, 'yt-v');
+      expect(handler.queue.value.first.duration, const Duration(seconds: 200));
+      expect(player.playing, isTrue);
+    });
+
+    test('playOrders cuenta lo que se pone y cerrar, no lo que se hace con lo que ya hay', () async {
+      var orders = handler.playOrders;
+      await handler.playAt(songs, 0);
+      expect(handler.playOrders, ++orders);
+      await handler.pause();
+      await handler.play();
+      await handler.playNext();
+      await handler.seek(const Duration(seconds: 5));
+      expect(handler.playOrders, orders);
+      await watch();
+      expect(handler.playOrders, ++orders);
+      await handler.stop();
+      expect(handler.playOrders, ++orders);
+
+      // Una que no se puede poner es una sola orden, aunque por dentro también cierre el reproductor.
+      player.failingIndexes.add(0);
+      await expectLater(watch(), throwsA(isA<AppException>()));
+      expect(handler.playOrders, ++orders);
+    });
+
     test('uno que llega después de su plazo no suena sin canción en pantalla', () async {
       handler = build(stallTimeout: const Duration(milliseconds: 40));
       await handler.playAt(songs, 0);

@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../app_error.dart';
+import '../arriving_audio.dart';
 import '../duplicates.dart';
 import '../local_audio.dart';
+import '../playback.dart';
 import '../services.dart';
 import '../shared_upload.dart';
 import '../theme.dart';
@@ -13,6 +15,7 @@ import '../upload_tracker.dart';
 import '../youtube_foreground.dart' as fg;
 import '../youtube_importer.dart';
 import '../youtube_imports_store.dart';
+import '../youtube_stream.dart';
 import 'common.dart';
 
 /// Wrapper que permite silenciar WakeLock en tests (no hay plugin nativo disponible).
@@ -57,6 +60,21 @@ class YoutubeDownload {
   final String? phase;
 }
 
+/// Una canción que se ha pedido escuchar y todavía no suena.
+class _Listening {
+  _Listening(this.id, this.orders) {
+    done.future.ignore(); // el error lo recoge quien espere, aunque llegue antes de que se ponga a esperar
+  }
+
+  final String id;
+
+  /// [PlaybackPort.playOrders] al pedirla: si cambia, se ha puesto otra cosa y esta ya no suena.
+  int orders;
+
+  /// Se completa cuando empieza a sonar o cuando ya no va a hacerlo; con error, si el reproductor no ha podido.
+  final Completer<void> done = Completer<void>();
+}
+
 /// Estado de la tarjeta tras enviar la canción: «En cola» solo si algo llegó a la web; si no, el motivo real.
 YoutubeDownload downloadAfterUpload(SharedUploadResult sent) {
   if (sent.uploaded == 0) {
@@ -97,6 +115,9 @@ class YoutubeDownloads extends ChangeNotifier {
   // Ids que el usuario canceló a propósito: terminan en «idle», sin aviso de error y sin reanudarse.
   final Set<String> _userCancelled = {};
   bool _restored = false;
+  // La última que se ha pedido escuchar y aún no suena, y las que se están bajando y ya se pueden escuchar (vídeo → audio).
+  _Listening? _listening;
+  final Map<String, ArrivingAudio> _arriving = {};
 
   // Tope del historial en memoria del singleton: las tarjetas terminadas (en cola, error, idle) más antiguas se
   // descartan cuando se superan, para que el mapa no crezca sin límite en una sesión larga con muchas descargas.
@@ -123,6 +144,147 @@ class YoutubeDownloads extends ChangeNotifier {
           state == YoutubeDownloadState.idle;
       if (terminal && !_pending.containsKey(id)) _byId.remove(id);
     }
+  }
+
+  /// ¿Se está preparando para escucharla? Deja de estarlo si entretanto se pone otra cosa.
+  bool isPreparing(AppServices services, String id) =>
+      _listening?.id == id &&
+      _listening?.orders == services.playback.playOrders;
+
+  /// «Escuchar» (ADR-0021): la pone en cuanto se puede y después sigue con la biblioteca. Mientras tanto se descarga, como con
+  /// «Descargar». Si ya está en la biblioteca suena desde ahí. Si no, lo que antes esté listo: el audio directo de YouTube, que
+  /// tarda un segundo pero casi nunca lo deja, o el de la propia descarga, en cuanto ha llegado bastante. No interrumpe lo que el
+  /// usuario ponga mientras tanto. Lanza AppException si el reproductor no puede con ella; si falla la descarga, lo dice [of].
+  Future<void> listen(AppServices services, YoutubeSearchResult result) async {
+    final id = result.id;
+    final playback = services.playback;
+    if (isPreparing(services, id)) return;
+    if (playback.nowPlaying.value.songId == youtubeSongId(id)) {
+      if (!playback.nowPlaying.value.playing) await playback.togglePlayPause();
+      return;
+    }
+    _forget(_listening);
+    final listening = _Listening(id, playback.playOrders);
+    _listening = listening;
+    notifyListeners();
+    final audio = _arriving[id];
+    if (audio != null) {
+      unawaited(_playArriving(services, result, audio));
+    } else if (of(id).state == YoutubeDownloadState.queued) {
+      if (!await _playSong(services, id)) {
+        // Se descargó, pero ya no se sabe cuál es: se empieza de nuevo.
+        _byId.remove(id);
+        unawaited(start(services, result));
+      }
+    } else {
+      // A la vez: YouTube tarda unos 10 segundos en decir que no lo deja, y con la descarga ya en marcha no se pierden.
+      unawaited(start(services, result));
+      unawaited(_playDirect(services, result));
+    }
+    await listening.done.future;
+  }
+
+  /// La canción [id] está lista. Devuelve su espera, para ponerla, o null si no se quería escuchar o si ya se ha puesto otra cosa.
+  _Listening? _take(AppServices services, String id) {
+    final wanted = isPreparing(services, id);
+    if (_listening?.id != id) return null;
+    final listening = _listening!;
+    _listening = null;
+    if (!wanted) _forget(listening);
+    notifyListeners();
+    return wanted ? listening : null;
+  }
+
+  void _forget(_Listening? listening) {
+    if (identical(_listening, listening)) _listening = null;
+    if (listening != null && !listening.done.isCompleted) {
+      listening.done.complete();
+    }
+  }
+
+  /// La pone con [play] si se sigue queriendo escuchar. Devuelve si ha llegado a pedírselo al reproductor.
+  Future<bool> _play(
+    AppServices services,
+    String id,
+    Future<void> Function() play,
+  ) async {
+    final listening = _take(services, id);
+    if (listening == null) return false;
+    try {
+      await play();
+      listening.done.complete();
+    } catch (error, stack) {
+      listening.done.completeError(error, stack);
+    }
+    return true;
+  }
+
+  Future<void> _playDirect(
+    AppServices services,
+    YoutubeSearchResult result,
+  ) async {
+    final YoutubeStream? stream;
+    try {
+      stream = await services.streamResolver?.resolve(result.id);
+    } catch (_) {
+      return; // YouTube no lo deja: sonará el de la descarga
+    }
+    if (stream == null) return;
+    final listening = _take(services, result.id);
+    if (listening == null) return;
+    final playing = services.playback.playStream(
+      id: result.id,
+      title: result.title,
+      artist: result.artist,
+      uri: stream.uri,
+      headers: stream.headers,
+      duration: result.durationS > 0
+          ? Duration(seconds: result.durationS)
+          : stream.duration,
+      next: services.library.songs,
+    );
+    listening.orders = services.playback.playOrders; // esta orden es suya
+    try {
+      await playing;
+      listening.done.complete();
+    } catch (error, stack) {
+      if (_listening != null ||
+          of(result.id).state != YoutubeDownloadState.running) {
+        listening.done.completeError(error, stack);
+        return;
+      }
+      // La dirección no ha servido: vuelve a esperar a la descarga, que puede haber llegado ya.
+      _listening = listening;
+      notifyListeners();
+      final audio = _arriving[result.id];
+      if (audio != null) await _playArriving(services, result, audio);
+    }
+  }
+
+  Future<void> _playArriving(
+    AppServices services,
+    YoutubeSearchResult result,
+    ArrivingAudio audio,
+  ) => _play(
+    services,
+    result.id,
+    () async => services.playback.playStream(
+      id: result.id,
+      title: result.title,
+      artist: result.artist,
+      uri: await audio.serve(),
+      arriving: true,
+      duration: audio.duration,
+      next: services.library.songs,
+    ),
+  );
+
+  /// La pone desde la biblioteca, si la descarga ya ha llegado a ella (aunque aún se esté publicando).
+  Future<bool> _playSong(AppServices services, String id) async {
+    final uploads = services.library.uploads.entries;
+    final entry = uploads.where((e) => e.source?.youtubeVideoId == id).lastOrNull;
+    if (entry == null) return false;
+    return _play(services, id, () => services.library.playUpload(entry.key));
   }
 
   /// Cancela una descarga en curso a petición del usuario: deja de sondear y descargar, la quita de pendientes y la
@@ -208,6 +370,7 @@ class YoutubeDownloads extends ChangeNotifier {
   Future<void> restore(AppServices services) async {
     if (_restored) return;
     _restored = true;
+    await services.youtube?.deleteLeftovers();
     List<PendingYoutubeImport> pending;
     try {
       pending = await _store.read();
@@ -328,6 +491,11 @@ class YoutubeDownloads extends ChangeNotifier {
         expectedDurationS: result.durationS > 0 ? result.durationS.toDouble() : null,
         cancellation: cancellation,
         onProgress: (progress) {
+          final audio = progress.audio;
+          if (audio != null && _arriving[result.id] != audio) {
+            _arriving[result.id] = audio;
+            unawaited(_playArriving(services, result, audio));
+          }
           if (of(result.id).state == YoutubeDownloadState.running) {
             _set(
               result.id,
@@ -362,6 +530,8 @@ class YoutubeDownloads extends ChangeNotifier {
       _pending.remove(result.id);
       unawaited(_savePending());
       _set(result.id, downloadAfterUpload(sent));
+      // Si no se ha podido poner mientras llegaba, ya está en la biblioteca.
+      await _playSong(services, result.id);
     } catch (error) {
       if (_suspended.remove(result.id)) {
         // Pausada por segundo plano: se CONSERVA en _pending (y en disco) para reanudarla entera al volver a primer
@@ -388,11 +558,40 @@ class YoutubeDownloads extends ChangeNotifier {
       }
     } finally {
       _cancellations.remove(result.id);
-      if (imported != null) await importer.cleanup(imported);
+      _forget(_take(services, result.id)); // ya no va a llegar nada más
+      await _discard(services, importer, result.id, imported);
       // Libera el WakeLock cuando esta descarga termina. Si hay otras en curso el contador
       // interno las sigue manteniendo activo.
       await _releaseWakeLock();
     }
+  }
+
+  /// Borra lo descargado, que ya está subido o no sirve. Si es lo que está en el reproductor, cuando deje de estarlo.
+  Future<void> _discard(
+    AppServices services,
+    YoutubeImporter importer,
+    String id,
+    List<YoutubeImportedAudio>? imported,
+  ) async {
+    final audio = _arriving.remove(id);
+    Future<void> delete() async {
+      await audio?.close();
+      if (imported != null) await importer.cleanup(imported);
+    }
+
+    final playback = services.playback;
+    // Al cerrar el reproductor avisa de que no hay canción antes de vaciar la cola, y de que la ha vaciado ya no avisa.
+    bool inUse() =>
+        playback.nowPlaying.value.songId != null &&
+        playback.queueSongIds.contains(youtubeSongId(id));
+    if (audio == null || !inUse()) return delete();
+    void check() {
+      if (inUse()) return;
+      playback.nowPlaying.removeListener(check);
+      unawaited(delete());
+    }
+
+    playback.nowPlaying.addListener(check);
   }
 }
 
@@ -428,7 +627,6 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
   List<YoutubeSearchResult>? _results;
   String? _error;
   bool _loading = false;
-  String? _listeningId;
 
   String? get _text => youtubeSearchQuery(widget.query);
 
@@ -509,46 +707,10 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
   }
 
   Future<void> _listen(YoutubeSearchResult result) async {
-    final services = widget.services;
-    setState(() => _listeningId = result.id);
     try {
-      var streamed = false;
-      final resolver = services.streamResolver;
-      if (resolver != null) {
-        try {
-          final stream = await resolver.resolve(result.id);
-          await services.playback.playStream(
-            id: result.id,
-            title: result.title,
-            artist: result.artist,
-            uri: stream.uri,
-            headers: stream.headers,
-            duration: result.durationS > 0
-                ? Duration(seconds: result.durationS)
-                : stream.duration,
-            // Al acabar no se para: sigue con la biblioteca, como una canción encontrada buscando.
-            next: services.library.songs,
-          );
-          streamed = true;
-        } catch (_) {
-          // YouTube no deja sacar el audio directo de algunos vídeos (p.ej. los bot-protegidos).
-          // Antes se caía al reproductor embebido WebView (dock), pero el user no lo quiere ver
-          // (2026-12-20). El flujo nuevo: iniciar descarga y avisar; sonará cuando esté publicada.
-        }
-      }
-      // La descarga arranca siempre (independiente de si pudimos escuchar directo o no), como pidió
-      // el diseño del buscador. Si el stream directo falló, el aviso informa al user.
-      unawaited(youtubeDownloads.start(services, result));
-      if (!streamed) {
-        _notify(
-          'YouTube no deja escuchar «${result.title}» directamente. '
-          'Se está descargando y sonará cuando esté publicada.',
-        );
-      }
+      await youtubeDownloads.listen(widget.services, result);
     } catch (error) {
       _notify('No se pudo escuchar «${result.title}»: ${describeError(error)}');
-    } finally {
-      if (mounted) setState(() => _listeningId = null);
     }
   }
 
@@ -621,7 +783,10 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
             _YoutubeResultTile(
               result: result,
               download: youtubeDownloads.of(result.id),
-              listening: _listeningId == result.id,
+              preparing: youtubeDownloads.isPreparing(
+                widget.services,
+                result.id,
+              ),
               onListen: () => _listen(result),
               onDownload: () => youtubeDownloads.start(widget.services, result),
             ),
@@ -653,14 +818,14 @@ class _YoutubeResultTile extends StatelessWidget {
   const _YoutubeResultTile({
     required this.result,
     required this.download,
-    required this.listening,
+    required this.preparing,
     required this.onListen,
     required this.onDownload,
   });
 
   final YoutubeSearchResult result;
   final YoutubeDownload download;
-  final bool listening;
+  final bool preparing;
   final VoidCallback onListen;
   final VoidCallback onDownload;
 
@@ -692,15 +857,15 @@ class _YoutubeResultTile extends StatelessWidget {
               children: [
                 FilledButton.icon(
                   key: Key('youtube-listen-${result.id}'),
-                  onPressed: listening ? null : onListen,
-                  icon: listening
+                  onPressed: preparing ? null : onListen,
+                  icon: preparing
                       ? const SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.play_arrow_rounded),
-                  label: Text(listening ? 'Abriendo…' : 'Escuchar'),
+                  label: Text(preparing ? 'Preparando…' : 'Escuchar'),
                 ),
                 OutlinedButton.icon(
                   key: Key('youtube-download-${result.id}'),
@@ -727,7 +892,9 @@ class _YoutubeResultTile extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      download.message,
+                      preparing
+                          ? '${download.message} Sonará sola en cuanto esté lista.'
+                          : download.message,
                       key: Key('youtube-status-${result.id}'),
                       style: theme.textTheme.bodySmall,
                     ),

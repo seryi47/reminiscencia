@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:reminiscencia/arriving_audio.dart';
 import 'package:reminiscencia/library_store.dart';
 import 'package:reminiscencia/network.dart';
 import 'package:reminiscencia/playback_plan.dart';
@@ -218,6 +219,53 @@ void main() {
     expect(handler.playbackError.value, isNull);
     expect(await (await store.audioFile(corta)).exists(), isTrue, reason: 'las de la biblioteca se guardan, como siempre');
   });
+
+  onPhone('«Escuchar» con la canción aún bajando: suena antes de que llegue entera y, si se salta más allá, espera', () async {
+    const length = Duration(seconds: 40);
+    final wav = toneWav(frequency: 990, length: length);
+    final layout = WavLayout.parse(wav)!;
+    final file = File('${root.path}/llega.wav');
+    final arriving = ArrivingAudio(file: file, total: wav.length, duration: length);
+    final sink = file.openWrite();
+    var sent = 0;
+    Future<void> arrive({required int seconds}) async {
+      final to = layout.dataStart + seconds * layout.byteRate;
+      sink.add(wav.sublist(sent, to));
+      sent = to;
+      await sink.flush();
+      arriving.arrived();
+    }
+
+    bool video(Duration from) =>
+        handler.nowPlaying.value.songId == 'yt-video' && handler.player.playing && handler.player.position > from;
+
+    await arrive(seconds: 12);
+    await handler.playStream(
+      id: 'video',
+      title: 'Vídeo',
+      artist: 'Canal',
+      uri: await arriving.serve(),
+      arriving: true,
+      duration: length,
+      next: [corta, otra],
+    );
+    await until('suena con 12 de 40 segundos', () => video(const Duration(seconds: 2)));
+
+    await handler.seek(const Duration(seconds: 34));
+    await Future<void>.delayed(const Duration(seconds: 10)); // más de lo que Android espera una respuesta (8 s)
+    expect(handler.player.processingState, ProcessingState.buffering);
+    expect(handler.playbackError.value, isNull);
+    await arrive(seconds: 40);
+    await sink.close();
+    arriving.finish();
+    await until('sigue desde donde se ha saltado', () => video(const Duration(seconds: 35)), within: const Duration(seconds: 15));
+
+    await until('acaba y sigue con la biblioteca', () => sounding(corta), within: const Duration(seconds: 15));
+    await handler.skipToQueueItem(0);
+    await until('se puede volver a ella', () => video(const Duration(milliseconds: 500)));
+    expect(handler.playbackError.value, isNull);
+    await arriving.close();
+  }, stallTimeout: kStallTimeout);
 
   onPhone('tocar otra de la misma lista cuyo audio no existe (404): no se bloquea', () async {
     failBoth(rota, Fault.missing);

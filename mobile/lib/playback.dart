@@ -124,6 +124,9 @@ class PlaybackProgress {
       Object.hash(position, duration, playing, speed, updatedAt);
 }
 
+/// Id, en la cola, de la canción de un vídeo de YouTube. No es de la biblioteca.
+String youtubeSongId(String videoId) => 'yt-$videoId';
+
 /// Contrato entre la interfaz y el reproductor. La implementación real es SonidosAudioHandler.
 abstract interface class PlaybackPort {
   /// Canción actual, si está sonando y los modos aleatorio y repetir. Sin canción hasta que el usuario toca una y
@@ -145,17 +148,23 @@ abstract interface class PlaybackPort {
   /// usuario toca una. Lanza AppException si no se puede reproducir.
   Future<void> playAt(List<Song> songs, int index);
 
-  /// Reproduce una dirección de audio de internet (resultado de YouTube, ADR-0021) y, al acabar, sigue con [next].
-  /// [id] identifica el vídeo; no entra en la biblioteca. Lanza AppException si no se puede reproducir.
+  /// Reproduce una canción de YouTube que no está en la biblioteca (ADR-0021) y, al acabar, sigue con [next]. En la cola se llama
+  /// [youtubeSongId]. [uri] es la dirección que da YouTube o, con [arriving], la de una descarga en marcha en este teléfono
+  /// (`ArrivingAudio.serve`). Lanza AppException si no se puede reproducir.
   Future<void> playStream({
     required String id,
     required String title,
     required String artist,
     required Uri uri,
+    bool arriving = false,
     Duration? duration,
     Map<String, String>? headers,
     List<Song> next = const [],
   });
+
+  /// Cuántas veces se ha puesto algo ([playAt], [playStream]) o se ha cerrado el reproductor. Quien prepara una canción que tarda la
+  /// apunta al empezar: si ha cambiado cuando está lista, ya no se pone, porque el usuario ha pedido otra cosa.
+  int get playOrders;
 
   Future<void> togglePlayPause();
 

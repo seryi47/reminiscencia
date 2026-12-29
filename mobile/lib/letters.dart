@@ -56,6 +56,9 @@ class Letter {
   final String? photo;
   final LetterSongs? songs;
 
+  /// Metida otra vez en su sobre, para volver a abrirla.
+  SealedLetter get sealed => SealedLetter(id: id, to: to, from: from);
+
   /// Lanza FormatException si falta lo imprescindible.
   factory Letter.fromJson(Map<String, dynamic> json) {
     String text(String key) => json[key] is String ? json[key] as String : '';
@@ -150,6 +153,10 @@ class LetterBox extends ChangeNotifier {
   /// Las cartas ya abiertas, la última primero.
   List<Letter> get opened => _opened;
 
+  /// La carta [id], si ya se ha abierto y está guardada aquí.
+  Letter? saved(String id) =>
+      opened.where((letter) => letter.id == id).firstOrNull;
+
   /// Lee las cartas guardadas y pregunta si hay una nueva. Sin red o con el servidor caído no pasa nada: ya se verá la próxima vez.
   Future<SealedLetter?> check() async {
     try {
@@ -178,8 +185,10 @@ class LetterBox extends ChangeNotifier {
     return _waiting;
   }
 
-  /// Abre la carta y la guarda en el teléfono: el servidor solo la da una vez. Lanza AppException si no se ha podido.
+  /// Abre la carta y la guarda en el teléfono: el servidor solo la da una vez. Si ya se había abierto, es la guardada. Lanza
+  /// AppException si no se ha podido.
   Future<Letter> open(SealedLetter sealed) async {
+    if (saved(sealed.id) case final letter?) return letter;
     final http.Response response;
     final Object? body;
     try {

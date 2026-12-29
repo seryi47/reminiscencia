@@ -138,6 +138,16 @@ class FakePlaybackPort implements PlaybackPort {
 
   final List<String> log = [];
 
+  @override
+  int playOrders = 0;
+
+  /// Con ella, lo que llega por playStream se queda cargando hasta que se complete.
+  Completer<void>? loading;
+
+  /// Lo último que ha llegado por playStream.
+  Uri? streamed;
+  Duration? streamedDuration;
+
   final List<String> _queue = [];
 
   /// La cola cargada, en su orden.
@@ -162,8 +172,10 @@ class FakePlaybackPort implements PlaybackPort {
   /// ni cola.
   Future<void> stop() async {
     log.add('stop');
-    _queue.clear();
+    playOrders += 1;
+    // En este orden, como el de verdad: cuando se vacía la cola ya no avisa.
     _now.value = NowPlaying.none;
+    _queue.clear();
   }
 
   /// Solo para pruebas: deja [songs] como cola con la canción [index] cargada y en pausa, como tras tocarla y
@@ -186,19 +198,24 @@ class FakePlaybackPort implements PlaybackPort {
     required String title,
     required String artist,
     required Uri uri,
+    bool arriving = false,
     Duration? duration,
     Map<String, String>? headers,
     List<Song> next = const [],
   }) async {
-    log.add('stream:$id');
+    log.add('${arriving ? 'arriving' : 'stream'}:$id');
+    playOrders += 1;
+    streamed = uri;
+    streamedDuration = duration;
+    await loading?.future;
     final failure = playError;
     if (failure != null) throw failure;
     _queue
       ..clear()
-      ..add('yt-$id')
+      ..add(youtubeSongId(id))
       ..addAll(next.map((song) => song.id));
     _now.value = NowPlaying(
-      songId: 'yt-$id',
+      songId: youtubeSongId(id),
       title: title,
       artist: artist,
       playing: true,
@@ -208,6 +225,7 @@ class FakePlaybackPort implements PlaybackPort {
   @override
   Future<void> playAt(List<Song> songs, int index) async {
     log.add('play:$index');
+    playOrders += 1;
     final failure = playError;
     if (failure != null) throw failure;
     final song = songs[index];

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -50,7 +51,8 @@ const _searchJson = {
   ],
 };
 
-YoutubeImporter _importer(List<Uri> calls) => YoutubeImporter(
+/// Encuentra los dos de arriba, pero no consigue descargar ninguno; con [failsAfter], no lo dice hasta entonces.
+YoutubeImporter _importer(List<Uri> calls, {Future<void>? failsAfter}) => YoutubeImporter(
   client: MockClient((request) async {
     calls.add(request.url);
     if (request.url.path == '/api/youtube/search') {
@@ -60,6 +62,7 @@ YoutubeImporter _importer(List<Uri> calls) => YoutubeImporter(
         headers: {'content-type': 'application/json'},
       );
     }
+    await failsAfter;
     return http.Response('{"error":"no disponible"}', 500);
   }),
 );
@@ -153,13 +156,12 @@ void main() {
     });
 
     testWidgets(
-      'si YouTube no deja sacar el audio, Escuchar NO abre el reproductor incrustado '
-      '(2026-12-20: el dock se retiró; se descarga y se avisa)',
+      'si YouTube no deja sacar el audio, Escuchar no abre su reproductor: dice que se está preparando y que sonará sola',
       (tester) async {
         setWindow(tester, const Size(400, 900));
-        final calls = <Uri>[];
+        final failed = Completer<void>();
         final t = buildTestServices(
-          youtube: _importer(calls),
+          youtube: _importer([], failsAfter: failed.future),
           streamResolver: _BlockedResolver(),
         );
         await pumpApp(tester, t.services);
@@ -178,12 +180,19 @@ void main() {
         );
         await tester.tap(find.byKey(const Key('youtube-listen-dQw4w9WgXcQ')));
         await settle(tester);
-        // El embed/dock ya NO debe aparecer bajo ningún concepto.
         expect(find.byKey(const Key('youtube-embed')), findsNothing);
-        // Tampoco se reprodujo por stream (BlockedResolver siempre tira).
-        expect(t.playback.log.any((e) => e.startsWith('stream:')), isFalse);
-        // Debería haberse mostrado el aviso (SnackBar) explicando que se descarga y sonará al terminar.
-        expect(find.textContaining('descargando'), findsOneWidget);
+        expect(t.playback.log, isEmpty);
+        final button = find.byKey(const Key('youtube-listen-dQw4w9WgXcQ'));
+        final status = find.byKey(const Key('youtube-status-dQw4w9WgXcQ'));
+        expect(find.descendant(of: button, matching: find.text('Preparando…')), findsOneWidget);
+        expect(tester.widget<Text>(status).data, endsWith('Sonará sola en cuanto esté lista.'));
+
+        // Si al final no se puede, lo dice y deja volver a intentarlo.
+        failed.complete();
+        await settle(tester);
+        expect(find.descendant(of: button, matching: find.text('Escuchar')), findsOneWidget);
+        expect(tester.widget<Text>(status).data, 'no disponible');
+        expect(t.playback.log, isEmpty);
       },
     );
 

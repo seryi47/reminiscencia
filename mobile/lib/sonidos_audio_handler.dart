@@ -261,8 +261,9 @@ class SonidosAudioHandler extends BaseAudioHandler
 
   /// Canciones cuyo audio no tiene la biblioteca (404): no se vuelven a probar solas en esta cola.
   final Set<String> _missing = <String>{};
-  /// La canción de la cola que suena desde YouTube (ADR-0021), con su dirección para poder recargarla. No está en la biblioteca.
-  ({String id, Uri uri, Map<String, String>? headers})? _youtube;
+  /// La canción de la cola que viene de YouTube (ADR-0021), con cómo pedir su audio cada vez que hay que cargarla. No está en la
+  /// biblioteca.
+  ({String id, AudioSource Function() source})? _youtube;
 
   /// Hay una cola cargada y no se ha parado. Solo entonces se protege el servicio de un `idle` pasajero.
   bool _active = false;
@@ -309,6 +310,10 @@ class SonidosAudioHandler extends BaseAudioHandler
   /// Número de la última orden del usuario (tocar una canción, siguiente, parar…). Una orden que espera turno y ya no es la
   /// última no se hace.
   int _order = 0;
+
+  @override
+  int get playOrders => _playOrders;
+  int _playOrders = 0;
 
   /// Se completa cuando el usuario manda otra cosa: lo que se estuviera esperando para la canción anterior se deja.
   Completer<void> _superseded = Completer<void>();
@@ -537,7 +542,7 @@ class SonidosAudioHandler extends BaseAudioHandler
   Future<bool> _putQueue(
     List<Song> songs,
     int initialIndex, {
-    ({String id, Uri uri, Map<String, String>? headers})? youtube,
+    ({String id, AudioSource Function() source})? youtube,
   }) async {
     if (songs.isEmpty) {
       throw const AppException('La biblioteca no tiene canciones.');
@@ -645,15 +650,7 @@ class SonidosAudioHandler extends BaseAudioHandler
     final song = _queueSongs[index];
     final youtube = _youtube;
     if (youtube != null && youtube.id == song.id) {
-      return (
-        YoutubeAudioSource(
-              uri: youtube.uri,
-              headers: youtube.headers,
-              tag: song.id,
-            )
-            as AudioSource,
-        false,
-      );
+      return (youtube.source(), false);
     }
     final file = _queueFiles[index]!;
     if (song.local || await file.exists()) {
@@ -1505,6 +1502,7 @@ class SonidosAudioHandler extends BaseAudioHandler
       throw const AppException('Esa canción ya no está disponible.');
     }
     final order = _takeOver();
+    _playOrders += 1;
     _chosenId = songs[index].id;
     // Tocar una canción es pedir que suene ya, aunque otra app tuviera el sonido un momento.
     _suspended = false;
@@ -1612,18 +1610,20 @@ class SonidosAudioHandler extends BaseAudioHandler
     required String title,
     required String artist,
     required Uri uri,
+    bool arriving = false,
     Duration? duration,
     Map<String, String>? headers,
     List<Song> next = const [],
   }) {
     final order = _takeOver();
+    _playOrders += 1;
     _suspended = false;
     _starting = true;
     return _exclusive(() async {
       if (order != _order) return; // ya se ha tocado otra cosa
       // Marcador para la cola: nunca se busca en la biblioteca ni se guarda.
       final video = Song(
-        id: 'yt-$id',
+        id: youtubeSongId(id),
         title: title,
         artist: artist,
         year: null,
@@ -1637,7 +1637,14 @@ class SonidosAudioHandler extends BaseAudioHandler
         final put = await _putQueue(
           [video, ...next],
           0,
-          youtube: (id: video.id, uri: uri, headers: headers),
+          youtube: (
+            id: video.id,
+            // Lo que se está bajando lo pide el reproductor directamente, a su ritmo; a YouTube hay que pedírselo a trozos.
+            source: () => arriving
+                ? AudioSource.uri(uri, tag: video.id) as AudioSource
+                : YoutubeAudioSource(uri: uri, headers: headers, tag: video.id)
+                      as AudioSource,
+          ),
         );
         if (!put) return;
         final pairs = await Future.wait(
@@ -1650,7 +1657,7 @@ class SonidosAudioHandler extends BaseAudioHandler
       } catch (error) {
         if (order != _order) return;
         // Vaciar la cola no basta: si los datos llegan tarde, sonaría sin nada en pantalla con que pararlo.
-        await stop();
+        await _close();
         throw AppException(
           error is TimeoutException
               ? 'YouTube no responde. Vuelve a intentarlo.'
@@ -1843,7 +1850,12 @@ class SonidosAudioHandler extends BaseAudioHandler
   /// Para la música, cierra el servicio y su notificación y deja el reproductor vacío: sin canción ni cola, así
   /// la interfaz no muestra una canción que ya no está cargada.
   @override
-  Future<void> stop() async {
+  Future<void> stop() {
+    _playOrders += 1;
+    return _close();
+  }
+
+  Future<void> _close() async {
     _active = false;
     final order = _takeOver();
     _stopWanting();
