@@ -4190,6 +4190,13 @@ button:disabled {
   color: #6b4f3a;
 }
 
+/* En un teléfono el papel ocupa todo el ancho: el botón se va hacia arriba con él, para no tapar lo que se lee. */
+@media (max-width: 740px) {
+  .letter-reading > .letter-close {
+    position: absolute;
+  }
+}
+
 .letter-stage {
   position: relative;
   outline: none;
@@ -4241,6 +4248,7 @@ button:disabled {
   border-radius: 52px / 46px;
   background: #fffbe9;
   text-align: left;
+  cursor: pointer;
   animation: letter-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
@@ -4386,8 +4394,8 @@ button:disabled {
 .letter-paper::before,
 .letter-paper::after {
   display: block;
-  height: 64px;
-  background: url('../carta/cenefa.svg') center / 160px 64px repeat-x;
+  height: 60px;
+  background: url('../carta/cenefa.svg') center top / 160px 64px repeat-x;
   content: '';
 }
 
@@ -4398,7 +4406,7 @@ button:disabled {
 .letter-text {
   display: flex;
   flex-direction: column;
-  padding: 18px 28px 26px;
+  padding: 22px 28px 30px;
   gap: 18px;
   font-size: 19px;
   line-height: 1.55;

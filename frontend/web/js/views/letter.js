@@ -45,7 +45,7 @@ export async function openLetter(ctx, link) {
   const mailbox = el('button', { type: 'button', class: 'letter-mailbox', 'aria-label': 'Abrir la carta', 'data-testid': 'letter-open' },
     el('img', { src: 'carta/buzon.svg', alt: '' }), el('span', { class: 'letter-peek' }, envelope('')));
   const stage = el('div', { class: 'letter-stage', tabindex: '-1' }, mailbox, envelope('letter-flying'),
-    el('div', { class: 'letter-bubble' },
+    el('div', { class: 'letter-bubble', 'data-testid': 'letter-bubble', on: { click: () => open() } },
       letter.from ? el('p', { class: 'letter-name' }, letter.from) : null,
       el('h2', { id: titleId, class: 'letter-says' }, typed('¡Tienes una carta! Toca el buzón para abrirla.'))));
   const dialog = el('dialog', { class: 'dialog dialog-letter', 'aria-labelledby': titleId, 'data-testid': 'letter' },
@@ -54,13 +54,15 @@ export async function openLetter(ctx, link) {
     dialog.addEventListener('close', () => { dialog.remove(); resolve(); });
   });
 
-  mailbox.addEventListener('click', async () => {
+  // Se toca el buzón, o el bocadillo: con letra grande en un teléfono pequeño puede taparlo.
+  const open = async () => {
     if (stage.classList.contains('letter-opening')) return;
     stage.classList.add('letter-opening');
     sound.play().catch(() => {}); // sin sonido se abre igual
     await wait(calm ? 0 : OPENING_MS);
     if (dialog.isConnected) read();
-  });
+  };
+  mailbox.addEventListener('click', open);
 
   const openGift = async (event) => {
     const gift = event.currentTarget;

@@ -910,6 +910,12 @@ describe("Una carta para una sola persona (ADR-0062)", () => {
       assert.deepEqual(await wcagViolations(page), []);
       // La carta entera se puede leer: el papel no se corta con la pantalla.
       assert.equal(await page.evaluate(() => { const paper = document.querySelector(".letter-paper"); return paper.scrollHeight <= paper.clientHeight; }), true);
+      // Y al bajar, el botón de cerrar no tapa lo que se lee.
+      assert.equal(await page.evaluate(() => {
+        const letter = document.querySelector('[data-testid="letter"]');
+        letter.scrollTop = letter.scrollHeight;
+        return letter.scrollTop > 100 && document.querySelector('[data-testid="letter-close"]').getBoundingClientRect().bottom <= 0;
+      }), true);
 
       // Si la página se recarga, la carta sigue ahí.
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -924,7 +930,7 @@ describe("Una carta para una sola persona (ADR-0062)", () => {
 
       // Abrirlo otra vez usa la misma lista.
       await page.evaluate((hash) => { location.hash = hash; }, `#/sobre/${LINK}`);
-      await clickTestid(page, "letter-open", "el buzón otra vez");
+      await clickTestid(page, "letter-bubble", "el bocadillo, que también vale");
       await clickTestid(page, "letter-gift", "el regalo otra vez");
       await waitHidden(page, "letter");
       await goSection(page, "biblioteca", VIEWPORTS.telefono);
