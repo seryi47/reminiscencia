@@ -7,6 +7,7 @@ import 'package:reminiscencia/app_error.dart';
 import 'package:reminiscencia/app_settings.dart';
 import 'package:reminiscencia/letters.dart';
 import 'package:reminiscencia/services.dart';
+import 'package:reminiscencia/song.dart';
 import 'package:reminiscencia/update_check.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -21,6 +22,9 @@ class FakeLetterBox extends ChangeNotifier implements LetterBox {
   bool _finished = false;
   int checks = 0;
   int sounds = 0;
+
+  @override
+  final call = ValueNotifier<LetterCall?>(null);
 
   /// Si no es null, no se puede abrir.
   AppException? problem;
@@ -72,7 +76,11 @@ class FakeLetterBox extends ChangeNotifier implements LetterBox {
 final _photo =
     'data:image/png;base64,${base64Encode(img.encodePng(img.Image(width: 40, height: 40)))}';
 
-Letter _letter({String more = ''}) => Letter(
+Letter _letter({
+  String more = '',
+  List<List<String>> earlierGifts = const [],
+}) => Letter(
+  earlierGifts: earlierGifts,
   id: 'uno',
   to: 'Para alguien',
   from: 'De otra persona',
@@ -280,6 +288,50 @@ void main() {
     },
   );
 
+  testWidgets(
+    'si hay un álbum con el nombre del regalo, el regalo es el álbum, también para quien lo abrió antes',
+    (tester) async {
+      const album = Folder(id: 'F1', name: 'Tu lista', parentId: null);
+      final env = buildTestServices(
+        songs: [...songs, fakeSong('S6', folderId: 'F1')],
+        folders: const [album],
+        settings: calm,
+      );
+      final lists = env.services.collections;
+      Future<void> make(List<String> ids) async {
+        final list = await lists.createPlaylist('Tu lista');
+        for (final id in ids) {
+          await lists.addSong(list.id, id);
+        }
+      }
+
+      // Lo que dejó el regalo las otras veces, y una lista a la que se le ha añadido una canción: esa no se toca.
+      await lists.load();
+      await make(['S4', 'S1', 'S2']);
+      await make(['S3', 'S5']);
+      await make(['S4', 'S1', 'S2', 'S3']);
+      final letters = FakeLetterBox(
+        _letter(
+          earlierGifts: const [
+            ['S3', 'S5'],
+          ],
+        ),
+      );
+      await pumpApp(tester, _with(env.services, letters));
+      await tester.pumpAndSettle();
+      await tester.tap(_mailbox);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(_gift);
+      await tester.pumpAndSettle();
+      await tester.tap(_gift);
+      await tester.pumpAndSettle();
+      expect(_paper, findsNothing);
+      expect(env.playback.queueOrder, ['S6']);
+      expect(find.textContaining('Álbum · 1 canción'), findsOneWidget);
+      expect(lists.data.playlists.single.songIds, ['S4', 'S1', 'S2', 'S3']);
+    },
+  );
+
   testWidgets('sin cartas no hay buzón en Inicio, ni aviso', (tester) async {
     final env = buildTestServices(songs: songs, settings: calm);
     await pumpApp(tester, _with(env.services, _NoLetters()));
@@ -334,6 +386,27 @@ void main() {
       },
     );
 
+    testWidgets(
+      'si tocan la notificación de la carta con el aviso en pantalla, sale después',
+      (tester) async {
+        final letters = FakeLetterBox(_letter());
+        final env = buildTestServices(songs: songs, settings: calm);
+        await letters.open(letters.waiting!);
+        await pumpApp(tester, _with(env.services, letters));
+        await tester.pumpAndSettle();
+        expect(find.text(offer), findsOneWidget);
+        letters.call.value = LetterCall.tapped;
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Ahora no'));
+        await tester.pumpAndSettle();
+        expect(find.text(_again), findsOneWidget);
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pumpAndSettle();
+        expect(find.text(offer), findsNothing);
+        expect(asked, 1);
+      },
+    );
+
     testWidgets('sin carta, el aviso sale al abrir', (tester) async {
       final env = buildTestServices(songs: songs, settings: calm);
       await pumpApp(tester, _with(env.services, _NoLetters()));
@@ -342,6 +415,72 @@ void main() {
       expect(asked, 1);
     });
   });
+
+  testWidgets(
+    'al tocar su notificación sale siempre: también si ya había salido, si está leída o con la app delante',
+    (tester) async {
+      final letters = FakeLetterBox(_letter());
+      final env = buildTestServices(songs: songs, settings: calm);
+      // Con la app cerrada: el toque llega mientras arranca, y otra vez con la carta ya delante.
+      letters.call.value = LetterCall.tapped;
+      await pumpApp(tester, _with(env.services, letters));
+      await tester.pumpAndSettle();
+      letters.call.value = null;
+      letters.call.value = LetterCall.tapped;
+      await tester.pumpAndSettle();
+      expect(find.text(_greeting), findsOneWidget);
+      Future<void> close() async {
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pumpAndSettle();
+        expect(_mailbox, findsNothing);
+        expect(letters.call.value, isNull);
+      }
+
+      await close();
+
+      // En segundo plano, ya vista y sin abrir. Volver a la app sin más no la saca; tocarla, sí.
+      void comeBack() {
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+      }
+
+      comeBack();
+      await tester.pumpAndSettle();
+      expect(_mailbox, findsNothing);
+      letters.call.value = LetterCall.tapped;
+      comeBack();
+      await tester.pumpAndSettle();
+      expect(find.text(_greeting), findsOneWidget);
+      await tester.tap(_mailbox);
+      await tester.pumpAndSettle();
+      await close();
+
+      // Llega con la app delante: sale, porque queda por leer.
+      letters.call.value = LetterCall.arrived;
+      await tester.pumpAndSettle();
+      expect(find.text(_again), findsOneWidget);
+      await close();
+      await letters.markRead('uno');
+      letters.call.value = LetterCall.arrived;
+      await tester.pumpAndSettle();
+      expect(_mailbox, findsNothing, reason: 'ya leída, no interrumpe');
+      letters.call.value = LetterCall.tapped;
+      await tester.pumpAndSettle();
+      expect(find.text(_again), findsOneWidget);
+      await close();
+
+      // La tiene abierta desde el buzón: no sale otra encima.
+      await tester.tap(_mini);
+      await tester.pumpAndSettle();
+      letters.call.value = LetterCall.tapped;
+      await tester.pumpAndSettle();
+      await close();
+    },
+  );
 
   testWidgets(
     'si no llega, el sobre vuelve al buzón, dice qué pasa y se puede probar otra vez',

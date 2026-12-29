@@ -125,6 +125,39 @@ void main() {
     expect(letters.saved('otra'), isNull);
   });
 
+  test('la misma carta mandada otra vez sustituye a la anterior', () async {
+    Map<String, Object?> content = _content;
+    final letters = box(
+      answer: (request) async => request.method == 'GET'
+          ? json(200, {'ok': true, 'sobre': content})
+          : json(200, {'ok': true, 'carta': content}),
+    );
+    await letters.open((await letters.check())!);
+    content = {
+      ..._content,
+      'id': 'dos',
+      'list': {
+        'name': 'Tu lista',
+        'songs': ['S3'],
+      },
+    };
+    final again = await letters.open((await letters.check())!);
+    expect(letters.opened, [again]);
+    expect([again.id, again.songs!.songIds, again.earlierGifts], [
+      'dos',
+      ['S3'],
+      [
+        ['S2', 'S1'],
+      ],
+    ]);
+    final later = box();
+    await later.check();
+    expect(later.saved('dos')!.earlierGifts, again.earlierGifts);
+    content = {..._content, 'id': 'tres', 'text': 'Otra cosa.'};
+    await letters.open((await letters.check())!);
+    expect([for (final letter in letters.opened) letter.id], ['tres', 'dos']);
+  });
+
   test('cuenta las que quedan por leer, también al volver a abrir la app', () async {
     final letters = box();
     expect([letters.unread, letters.next], [0, null]);
@@ -164,17 +197,20 @@ void main() {
     expect(lastly.opened.single.text, _content['text']);
   });
 
-  test('las que guardó una versión anterior cuentan como por leer', () async {
+  test('las que guardó una versión anterior cuentan como por leer, y las copias, una vez', () async {
     await Directory('${dir.path}/dentro').create();
     await File('${dir.path}/dentro/cartas.json').writeAsString(
       jsonEncode({
         'version': 1,
-        'cartas': [_content],
+        'cartas': [
+          _content,
+          {..._content, 'id': 'cero'},
+        ],
       }),
     );
     final letters = box();
     expect(await letters.check(), isNull);
-    expect(letters.unread, 1);
+    expect([letters.unread, letters.opened.single.id], [1, 'uno']);
   });
 
   test('si no se puede abrir, dice por qué y sigue esperando', () async {

@@ -1,6 +1,7 @@
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reminiscencia/fcm_integration.dart';
+import 'package:reminiscencia/letters.dart' show LetterCall;
 import 'package:shared_preferences/shared_preferences.dart';
 
 // Mínimo RemoteMessage con un mapa de data (es todo lo que mira el handler).
@@ -70,6 +71,47 @@ void main() {
       expect(calls, 1);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getInt(kPendingCatalogVersionKey), isNull);
+    });
+  });
+
+  group('la notificación de una carta (ADR-0062)', () {
+    late List<Object> seen;
+    FcmIntegration build() => FcmIntegration(
+      onCatalogUpdate: () async => seen.add('catálogo'),
+      onLetter: seen.add,
+    );
+    RemoteMessage letter(String? id) =>
+        RemoteMessage(messageId: id, data: const {'type': 'letter'});
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      seen = [];
+    });
+
+    test('distingue si la tocan o si llega con la app delante, y no recarga el catálogo', () async {
+      final fcm = build();
+      await fcm.handleMessage(letter('1'));
+      await fcm.handleTap(letter('1'));
+      expect(seen, [LetterCall.arrived, LetterCall.tapped]);
+    });
+
+    test('cada toque cuenta una vez, aunque Android lo repita al rehacer la app', () async {
+      // Al arrancar en frío llega por dos sitios casi a la vez.
+      await Future.wait([build().handleTap(letter('1')), build().handleTap(letter('1'))]);
+      expect(seen, [LetterCall.tapped]);
+      await build().handleTap(letter('1'));
+      expect(seen, [LetterCall.tapped]);
+      await build().handleTap(letter('2'));
+      await build().handleTap(letter(null));
+      expect(seen, [LetterCall.tapped, LetterCall.tapped, LetterCall.tapped]);
+    });
+
+    test('lo demás sigue recargando el catálogo, también al tocarlo', () async {
+      final fcm = build();
+      await fcm.handleMessage(_mkMessage({'type': 'catalog-updated', 'version': '42'}));
+      await fcm.handleTap(_mkMessage({'type': 'test'}));
+      await fcm.handleMessage(_mkMessage({'type': 'otro'}));
+      expect(seen, ['catálogo', 'catálogo']);
     });
   });
 }

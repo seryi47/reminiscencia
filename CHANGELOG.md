@@ -1,3 +1,9 @@
+## 2026-12-29: APK 1.4.90, al tocar la notificación sale la carta y su regalo puede ser un álbum (ADR-0062)
+
+- **Al tocar la notificación sale la carta, siempre.** Antes solo salía si estaba sin abrir: a quien ya la había leído se le abría la app y nada más. Si la notificación llega con la app delante, donde Android no la enseña, sale la carta.
+- **El regalo puede ser un álbum de la biblioteca** (web y APK). Lo que se cambie en él le llega a todo el mundo, también a quien ya había abierto la carta, y la lista que le había dejado el regalo desaparece.
+- **La misma carta mandada dos veces cuenta como una.**
+
 ## 2026-12-29: APK 1.4.89, la carta sale antes que la actualización y el buzón dice cuántas quedan por leer (ADR-0062)
 
 - **Si hay una carta, sale la carta.** El aviso de versión nueva espera a que vuelvas a la app. Antes salía él primero.

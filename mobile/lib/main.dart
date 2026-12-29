@@ -144,8 +144,10 @@ Future<void> _bootstrap(ErrorLog? errorLog) async {
   );
   // Push FCM (ADR-0052): sin coste. Instalación idempotente y silenciosa; si falla (teléfono sin Play
   // Services, red cortada), el long-poll sigue cubriendo la UX. No retrasa el runApp — se instala en paralelo.
+  final letters = LetterBox(client: client);
   final fcm = FcmIntegration(
     onCatalogUpdate: () => libraryController.refresh(),
+    onLetter: (call) => letters.call.value = call,
   );
   unawaited(fcm.install().then((_) => fcm.applyPending()));
   runApp(
@@ -161,7 +163,7 @@ Future<void> _bootstrap(ErrorLog? errorLog) async {
         probeDuration: probeAudioDurationS,
         authStore: authStore,
         workerCatalog: workerCatalog,
-        letters: LetterBox(client: client),
+        letters: letters,
         submitEdit: workerSubmitter.submit,
       ),
     ),

@@ -12,7 +12,6 @@ import '../update_check.dart';
 import '../upload_tracker.dart';
 import 'youtube_results.dart';
 import 'collection_page.dart';
-import 'collection_ref.dart';
 import 'common.dart';
 import 'home_page.dart';
 import 'letter_page.dart';
@@ -89,29 +88,42 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   /// Al abrir la app y al volver a ella: si hay una carta esperando, sale ella (ADR-0062), y la versión nueva se ofrece la próxima vez.
-  /// Sin carta, se ofrece la versión nueva.
+  /// Sin carta, se ofrece la versión nueva. Si han tocado su notificación, sale la carta aunque ya haya salido o esté leída.
   Future<void> _greet(Future<void> Function() checkForUpdate) async {
     if (_greeting) return;
     _greeting = true;
+    final letters = widget.services.letters;
     try {
-      final sealed = await widget.services.letters?.check();
-      if (sealed != null && sealed.id != _letterShown) {
-        await _showLetter(sealed);
-      } else {
-        await checkForUpdate();
-      }
+      do {
+        final sealed = await letters?.check();
+        final wanted = switch (letters?.call.value) {
+          _ when LetterPage.onScreen => null, // la ha abierto desde el buzón
+          LetterCall.tapped => letters!.next,
+          LetterCall.arrived when letters!.unread > 0 => letters.next,
+          _ => sealed?.id == _letterShown ? null : sealed,
+        };
+        if (wanted != null) await _showLetter(wanted);
+        letters?.call.value = null; // atendida: la tiene delante, la acaba de ver o no hay carta
+        if (wanted == null && !LetterPage.onScreen) await checkForUpdate();
+        // Si llega mientras se ofrece la versión nueva, la carta sale después.
+      } while (letters?.call.value != null);
     } finally {
       _greeting = false;
     }
+  }
+
+  void _onLetterCall() {
+    if (widget.services.letters!.call.value == null) return;
+    unawaited(_greet(_maybeCheckForUpdateOnResume));
   }
 
   Future<void> _showLetter(SealedLetter sealed) async {
     if (!mounted) return;
     _letterShown = sealed.id;
     final letters = widget.services.letters!;
-    final list = await openLetterPage(context, widget.services, sealed: sealed);
+    final gift = await openLetterPage(context, widget.services, sealed: sealed);
     if (!mounted) return;
-    if (list == null) {
+    if (gift == null) {
       // Por si la ha cerrado deprisa, sin abrirla o sin acabar de leerla: que sepa dónde está.
       if (letters.waiting?.id == sealed.id || letters.saved(sealed.id) != null) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -124,12 +136,12 @@ class _HomeShellState extends State<HomeShell> {
       }
       return;
     }
-    // La lista de la carta se abre en «Tu biblioteca», donde se queda.
+    // El regalo de la carta se abre en «Tu biblioteca», donde se queda.
     setState(() => _tab = AppTab.library);
     final navigator = _navigators[AppTab.library]!.currentState!;
     navigator.popUntil((route) => route.isFirst);
     unawaited(
-      openCollection(navigator.context, widget.services, PlaylistRef(list)),
+      openCollection(navigator.context, widget.services, gift),
     );
   }
 
@@ -178,6 +190,7 @@ class _HomeShellState extends State<HomeShell> {
         // WakeLock + Foreground Service del AudioService.
       },
     );
+    widget.services.letters?.call.addListener(_onLetterCall);
     // Aviso en cualquier pestaña cuando se publica una subida.
     _notices = library.uploads.notices.listen(_showNotice);
     // Aviso cuando un cambio enviado llega a todos o no se ha podido guardar (ADR-0027).
@@ -224,6 +237,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    widget.services.letters?.call.removeListener(_onLetterCall);
     _notices?.cancel();
     _editNotices?.cancel();
     _lifecycle.dispose();

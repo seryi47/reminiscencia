@@ -941,6 +941,22 @@ describe("Una carta para una sola persona (ADR-0062)", () => {
       assert.equal((await textOf(page, "view-library")).split("Para alguien").length, 2, "una sola lista");
     }));
 
+  prueba("Si hay un álbum con el nombre del regalo, el regalo es ese álbum", () =>
+    withPage(browser, VIEWPORTS.telefono, async (page) => {
+      const link = "enlace-de-prueba-0003";
+      const letter = { ...LETTER, id: "prueba-album", link, list: { ...LETTER.list, name: "Álbum de prueba B" } };
+      const saved = await fetch(`${server.url}api/sobre`, { method: "PUT", headers: { "x-auth": "prueba" }, body: JSON.stringify(letter) });
+      assert.equal(saved.status, 200);
+      await openApp(page, server.url, `#/sobre/${link}`);
+      await clickTestid(page, "letter-open", "el buzón");
+      await clickTestid(page, "letter-gift", "el regalo");
+      await waitHidden(page, "letter");
+      await waitPlaying(page, testSong(9), "mini-title");
+      assert.equal(await page.evaluate(() => location.hash), "#/album/F0000000000000002");
+      await goSection(page, "biblioteca", VIEWPORTS.telefono);
+      assert.equal((await textOf(page, "view-library")).split("Álbum de prueba B").length, 2, "el álbum, sin una lista que se llame igual");
+    }));
+
   prueba("Se puede cerrar sin abrirla, y un enlace que ya no vale lo dice", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
       await openApp(page, server.url, `#/sobre/${LINK}`);

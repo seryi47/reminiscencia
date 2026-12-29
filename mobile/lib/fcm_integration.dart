@@ -18,12 +18,18 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'letters.dart' show LetterCall;
+
 /// Topic al que se suscribe la APK. Debe coincidir con el usado en `worker/src/fcm.js::CATALOG_TOPIC`.
 const String kCatalogChangesTopic = 'catalog-changes';
 
 /// Clave de SharedPreferences donde dejamos la última versión recibida por push mientras la APK estaba
 /// en background. Al reabrir la app, si es mayor que la versión actual del catálogo, forzamos refresh.
 const String kPendingCatalogVersionKey = 'reminiscencia.fcm.pendingCatalogVersion';
+
+/// La última notificación de una carta que se ha tocado. Android la vuelve a dar cada vez que rehace la app (al volver a ella después de
+/// que el sistema la cerrara), y la carta solo tiene que salir una vez por toque.
+const String kTappedLetterKey = 'reminiscencia.fcm.tappedLetter';
 
 /// Handler que se ejecuta en un ISOLATE SEPARADO cuando el push llega con la app en background o cerrada.
 /// Debe ser top-level (no un método de clase ni un closure) por restricción de Flutter.
@@ -46,15 +52,18 @@ Future<void> fcmBackgroundHandler(RemoteMessage message) async {
 
 /// Integra FCM en la vida de la app. Instancia una por app y llamas a [install] en el arranque.
 ///
-/// [onCatalogUpdate] debe hacer un refresh del catálogo (p. ej. `libraryController.refresh()`).
+/// [onCatalogUpdate] debe hacer un refresh del catálogo (p. ej. `libraryController.refresh()`). [onLetter] recibe la notificación de una
+/// carta (ADR-0062): cuando la tocan o cuando llega con la app delante.
 class FcmIntegration {
   FcmIntegration({
     required Future<void> Function() onCatalogUpdate,
+    this.onLetter,
     this.messaging,
     // ignore: prefer_initializing_formals
   }) : _onCatalogUpdate = onCatalogUpdate;
 
   final Future<void> Function() _onCatalogUpdate;
+  final void Function(LetterCall call)? onLetter;
   @visibleForTesting
   FirebaseMessaging? messaging;
   StreamSubscription<RemoteMessage>? _foregroundSub;
@@ -70,18 +79,19 @@ class FcmIntegration {
         await Firebase.initializeApp();
       }
       messaging ??= FirebaseMessaging.instance;
+      // Lo que se ha tocado va primero: pedir permiso espera a que contesten, y suscribirse, a que haya red.
+      _foregroundSub = FirebaseMessaging.onMessage.listen(handleMessage);
+      _openedSub = FirebaseMessaging.onMessageOpenedApp.listen(handleTap);
+      // Si la app se abrió desde un push (caso frío), procesa también el mensaje inicial.
+      final initial = await messaging!.getInitialMessage();
+      if (initial != null) unawaited(handleTap(initial));
       // Android 13+: pide permiso (sin bloqueo, si lo deniega seguimos; los push llegan igual pero la
-      // notificación del sistema no se muestra — como aquí solo usamos `data` sin `notification`, no afecta).
+      // notificación del sistema no se muestra: solo la usan las cartas).
       await messaging!.requestPermission(alert: true, badge: true, sound: true);
       // El "background message handler" debe registrarse antes que cualquier otra cosa.
       FirebaseMessaging.onBackgroundMessage(fcmBackgroundHandler);
       // Idempotente: Firebase deduplica suscripciones al mismo topic.
       await messaging!.subscribeToTopic(kCatalogChangesTopic);
-      _foregroundSub = FirebaseMessaging.onMessage.listen(_handleMessage);
-      _openedSub = FirebaseMessaging.onMessageOpenedApp.listen(_handleMessage);
-      // Si la app se abrió desde un push (caso frío), procesa también el mensaje inicial.
-      final initial = await messaging!.getInitialMessage();
-      if (initial != null) unawaited(_handleMessage(initial));
       _installed = true;
       debugPrint('fcm: suscrito a $kCatalogChangesTopic');
     } catch (error, stack) {
@@ -106,11 +116,30 @@ class FcmIntegration {
     }
   }
 
-  Future<void> _handleMessage(RemoteMessage message) async {
-    final data = message.data;
-    final type = data['type'];
-    if (type != 'catalog-updated' && type != 'test') return;
-    await _onCatalogUpdate();
+  /// Un mensaje que llega con la app delante.
+  @visibleForTesting
+  Future<void> handleMessage(RemoteMessage message) async {
+    switch (message.data['type']) {
+      case 'catalog-updated' || 'test':
+        await _onCatalogUpdate();
+      case 'letter':
+        onLetter?.call(LetterCall.arrived);
+    }
+  }
+
+  /// Una notificación que han tocado.
+  @visibleForTesting
+  Future<void> handleTap(RemoteMessage message) async {
+    if (message.data['type'] != 'letter') return handleMessage(message);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final id = message.messageId;
+      if (id != null && prefs.getString(kTappedLetterKey) == id) return;
+      if (id != null) unawaited(prefs.setString(kTappedLetterKey, id));
+    } catch (error) {
+      debugPrint('fcm: no se ha podido apuntar la notificación: $error');
+    }
+    onLetter?.call(LetterCall.tapped);
   }
 
   Future<void> dispose() async {

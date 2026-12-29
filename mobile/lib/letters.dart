@@ -45,6 +45,7 @@ class Letter {
     this.from = '',
     this.photo,
     this.songs,
+    this.earlierGifts = const [],
   });
 
   final String id;
@@ -55,6 +56,9 @@ class Letter {
   /// Foto como `data:image/…;base64,…`, igual que la manda el servidor.
   final String? photo;
   final LetterSongs? songs;
+
+  /// Lo que traía el regalo las veces que se mandó antes esta misma carta.
+  final List<List<String>> earlierGifts;
 
   /// Metida otra vez en su sobre, para volver a abrirla.
   SealedLetter get sealed => SealedLetter(id: id, to: to, from: from);
@@ -67,6 +71,7 @@ class Letter {
     }
     final list = json['list'];
     final ids = list is Map<String, dynamic> ? list['songs'] : null;
+    final earlier = json['regalosAnteriores'];
     return Letter(
       id: text('id'),
       to: text('to'),
@@ -82,6 +87,11 @@ class Letter {
               songIds: [for (final id in ids) '$id'],
             )
           : null,
+      earlierGifts: [
+        if (earlier is List)
+          for (final gift in earlier)
+            if (gift is List) [for (final id in gift) '$id'],
+      ],
     );
   }
 
@@ -97,7 +107,23 @@ class Letter {
         'description': songs.description,
         'songs': songs.songIds,
       },
+    if (earlierGifts.isNotEmpty) 'regalosAnteriores': earlierGifts,
   };
+
+  /// Esta carta, en el sitio de [copy], que es la misma mandada antes.
+  Letter _insteadOf(Letter copy) => Letter(
+    id: id,
+    to: to,
+    from: from,
+    text: text,
+    photo: photo,
+    songs: songs,
+    earlierGifts: [
+      ...earlierGifts,
+      ...copy.earlierGifts,
+      ?copy.songs?.songIds,
+    ],
+  );
 
   /// Párrafos: una línea en blanco los separa. Igual en la web (`paragraphsOf`).
   List<String> get paragraphs => [
@@ -114,6 +140,15 @@ class Letter {
       return null;
     }
   }
+}
+
+/// Lo que pide la notificación de una carta (`POST /api/push/aviso`).
+enum LetterCall {
+  /// Ha llegado con la app delante, y entonces Android no la enseña: sale la carta, si queda alguna por leer.
+  arrived,
+
+  /// La han tocado: sale la carta, aunque ya se haya leído.
+  tapped,
 }
 
 /// El buzón de este teléfono: la carta que espera sin abrir y las ya abiertas, que se quedan guardadas aquí. El servidor sabe para
@@ -142,6 +177,9 @@ class LetterBox extends ChangeNotifier {
     final docs = await getApplicationDocumentsDirectory();
     return File('${docs.path}/$kLocalDirName/cartas.json');
   }
+
+  /// La notificación que falta por atender. La atiende HomeShell, que la deja otra vez en null.
+  final call = ValueNotifier<LetterCall?>(null);
 
   SealedLetter? _waiting;
   List<Letter> _opened = const [];
@@ -231,12 +269,13 @@ class LetterBox extends ChangeNotifier {
         'Ahora no se puede abrir. Prueba en un momento.',
       );
     }
-    final letter = Letter.fromJson(content);
-    _opened = [
-      letter,
+    final opened = Letter.fromJson(content);
+    _opened = _withoutCopies([
+      opened,
       for (final other in _opened)
-        if (other.id != letter.id) other,
-    ];
+        if (other.id != opened.id) other,
+    ]);
+    final letter = _opened.first;
     _waiting = null;
     notifyListeners();
     // Si no se puede guardar, se lee igual.
@@ -246,6 +285,20 @@ class LetterBox extends ChangeNotifier {
       debugPrint('cartas: no se ha podido guardar: $error');
     }
     return letter;
+  }
+
+  /// La misma carta mandada otra vez, con otro id para que vuelva a salir, cuenta como una sola: la última, que va primero.
+  static List<Letter> _withoutCopies(List<Letter> letters) {
+    final kept = <Letter>[];
+    for (final letter in letters) {
+      final i = kept.indexWhere((other) => other.text == letter.text);
+      if (i < 0) {
+        kept.add(letter);
+      } else {
+        kept[i] = kept[i]._insteadOf(letter);
+      }
+    }
+    return kept;
   }
 
   /// El sonido de abrirla (scripts/web/generar_carta.mjs). Con un reproductor aparte, que no toca ni la música ni su notificación.
@@ -290,11 +343,11 @@ class LetterBox extends ChangeNotifier {
         _finished.addAll(ids.whereType<String>());
       }
       final list = saved['cartas'];
-      _opened = [
+      _opened = _withoutCopies([
         if (list is List)
           for (final item in list)
             if (item is Map<String, dynamic>) Letter.fromJson(item),
-      ];
+      ]);
       notifyListeners();
     } catch (error) {
       debugPrint('cartas: no se han podido leer las guardadas: $error');

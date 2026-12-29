@@ -1,7 +1,8 @@
 # ADR-0062: una carta para una sola persona
 
 **Fecha:** 2026-12-29
-**Estado:** Aceptado. La web ya la tiene; la APK, desde la 1.4.87; el buzón de Inicio, desde la 1.4.88, y su número, desde la 1.4.89.
+**Estado:** Aceptado. La web ya la tiene; la APK, desde la 1.4.87; el buzón de Inicio, desde la 1.4.88, y su número, desde la 1.4.89; al tocar
+la notificación sale siempre desde la 1.4.90.
 **Relacionados:** ADR-0015 (sin usuarios), ADR-0024 (bucket privado), ADR-0052 (el Worker, único escritor)
 
 ## Para qué
@@ -24,6 +25,9 @@ el catálogo y la APK son públicos.
   solo la descarga quien abre una carta.
 - **Las canciones van en una lista de su teléfono o de su navegador**, con la foto de portada si la hay. Es suya: la puede cambiar o
   borrar, y nadie más la ve.
+- **O en un álbum de la biblioteca, si hay uno con el nombre del regalo** (APK 1.4.90). Entonces el regalo es ese álbum. Lo ve todo el
+  mundo, pero se cambia en un sitio y le llega también a quien ya abrió la carta: la lista de su teléfono se quedaba con las canciones
+  del primer día. La lista que dejó el regalo antes se quita, si nadie la ha tocado.
 - **O para todos los teléfonos con la app, hasta un día** (`everyoneUntil`, a un mes como mucho). Entonces no se gasta: cada teléfono
   abre la suya. A cambio la puede leer cualquiera que tenga la app, así que lleva fecha de fin para que no se quede puesta por olvido.
   El índice guarda a qué horas se ha abierto (`openings`), sin decir en qué teléfono. La web no la enseña sin su enlace.
@@ -40,9 +44,13 @@ el catálogo y la APK son públicos.
   puede llevar una frase («1.4.89, que trae una carta para ti 💌, ya está»), que se pone a mano en R2 y desaparece con la siguiente
   versión que publique la CI. Con más cifras o puntos en la frase, el número se leería mal.
 - **Se puede avisar con una notificación** (`POST /api/push/aviso`, con `X-Auth`). La enseña Android con la app cerrada, también en las
-  versiones que no saben de cartas, y al tocarla se abre la app. FCM no guarda aquí los teléfonos uno a uno, así que va a todos los que
+  versiones que no saben de cartas. Al tocarla sale la carta, aunque ya esté leída (desde la 1.4.90; antes, solo si estaba sin abrir), y
+  una vez por toque: Android repite la notificación cada vez que rehace la app. Con la app delante no la enseña, así que sale la carta,
+  si queda por leer. FCM no guarda aquí los teléfonos uno a uno, así que va a todos los que
   tienen la app (`to: 'all'`) o a uno del que se sepa el token, para probarla antes. Quien escribe la carta ve el texto antes de que salga.
-  La imagen es `frontend/web/carta/aviso.jpg`.
+  Puede llevar una imagen (`frontend/web/carta/aviso.jpg`), pero plegada le quita sitio al texto y lo corta.
+- **Para que una carta ya abierta vuelva a salir sola, se manda con otro `id`.** Si el texto es el mismo, en el teléfono sustituye a la
+  anterior.
 - **Otra carta no necesita otra versión de la app.** Se guarda con `PUT /api/sobre` y se quita con `DELETE /api/sobre?id=…`, con
   `X-Auth`; `GET /api/sobre` con `X-Auth` dice si ya la han abierto. No tiene pantalla: los campos están en la cabecera de
   `letters.js`.
@@ -51,7 +59,8 @@ el catálogo y la APK son públicos.
 
 - **Una pregunta para abrirla**, que solo supiera contestar esa persona. Se hizo y se quitó el mismo día, a petición del usuario:
   la carta se abre tocándola.
-- **Un álbum del catálogo:** lo verían todos, y el orden de un álbum (`track`) va en la canción, así que cambiaría el de su álbum.
+- **Un álbum del catálogo como única forma de regalo:** lo ven todos, y una canción está en un solo álbum, así que saldría del suyo.
+  Vale cuando se quiere que sea público (arriba).
 - **El texto dentro de la APK:** es pública y haría falta una versión por carta.
 - **Contarla como leída nada más abrirla.** Así era en la 1.4.88: a quien la cerraba enseguida, el buzón ya no le decía nada.
 - **Usuarios o cuentas:** ADR-0015 los retiró.
@@ -59,5 +68,6 @@ el catálogo y la APK son públicos.
 ## Pruebas
 
 `tests/worker-e2e/sobres.test.mjs` (el Worker de verdad), `tests/web-unit/fcm.test.mjs` (la notificación), «Una carta para una sola persona» en `tests/web-e2e/funcional.e2e.mjs`
-(Chrome, con el código del servidor y accesibilidad), `mobile/test/letters_test.dart` con `mobile/test/letter_page_test.dart` y, en un
+(Chrome, con el código del servidor y accesibilidad), `mobile/test/letters_test.dart` con `mobile/test/letter_page_test.dart`,
+`mobile/test/fcm_integration_test.dart` (tocar la notificación) y, en un
 Android de verdad, la última de `mobile/integration_test/subida_test.dart`.

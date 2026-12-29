@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../app_error.dart';
@@ -27,13 +28,13 @@ const TextStyle _text = TextStyle(
 
 /// Abre una carta (ADR-0062) a pantalla completa, como en Animal Crossing: hay correo en el buzón, se toca, el sobre sale volando y se
 /// abre. Con [letter] sale directamente en su papel. Igual que la web: js/views/letter.js, y las medidas y los tiempos, en css/app.css
-/// («Cartas»). Devuelve el id de la lista si se ha abierto su regalo.
-Future<String?> openLetterPage(
+/// («Cartas»). Si se ha abierto su regalo, devuelve lo que hay que enseñar: el álbum o la lista.
+Future<CollectionRef?> openLetterPage(
   BuildContext context,
   AppServices services, {
   SealedLetter? sealed,
   Letter? letter,
-}) => Navigator.of(context, rootNavigator: true).push<String>(
+}) => Navigator.of(context, rootNavigator: true).push<CollectionRef>(
   MaterialPageRoute(
     fullscreenDialog: true,
     builder: (_) =>
@@ -41,21 +42,21 @@ Future<String?> openLetterPage(
   ),
 );
 
-/// Lo mismo y, si se abre su regalo, la lista.
+/// Lo mismo y, si se abre su regalo, el álbum o la lista.
 Future<void> _openLetter(
   BuildContext context,
   AppServices services, {
   SealedLetter? sealed,
   Letter? letter,
 }) async {
-  final list = await openLetterPage(
+  final gift = await openLetterPage(
     context,
     services,
     sealed: sealed,
     letter: letter,
   );
-  if (list != null && context.mounted) {
-    await openCollection(context, services, PlaylistRef(list));
+  if (gift != null && context.mounted) {
+    await openCollection(context, services, gift);
   }
 }
 
@@ -130,12 +131,16 @@ class LetterPage extends StatefulWidget {
   final SealedLetter? sealed;
   final Letter? letter;
 
+  /// Si hay una carta en pantalla.
+  static bool get onScreen => _LetterPageState._alive > 0;
+
   @override
   State<LetterPage> createState() => _LetterPageState();
 }
 
 class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
   static const _openingMs = 2100;
+  static int _alive = 0;
 
   /// A diez palabras por segundo no lee nadie: si la cierra antes, la ha pasado deprisa.
   static const _msPerWord = 100;
@@ -181,6 +186,7 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    _alive += 1;
     _idle = _clock(2400);
     _typing = _clock(0);
     _opening = _clock(_openingMs);
@@ -230,6 +236,7 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _alive -= 1;
     for (final clock in [_idle, _typing, _opening, _reading, _unwrapping]) {
       clock.dispose();
     }
@@ -290,29 +297,50 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
     }
   }
 
-  /// Crea en este teléfono la lista que venía en la carta (o usa la que ya se creó) y la pone desde el principio, en su orden.
+  /// Pone el regalo desde el principio, en su orden. Si en la biblioteca hay un álbum con su nombre, el regalo es ese álbum: lo que se
+  /// cambie en él le llega también a quien ya abrió la carta. Si no, crea la lista en este teléfono (o usa la que ya se creó).
   Future<void> _openGift(Letter letter) async {
     if (_busy) return;
     _busy = true;
     if (!_calm) await _unwrapping.forward();
     if (!mounted) return;
-    String? id;
+    CollectionRef? gift;
     await runWithNotice(context, () async {
       final AppServices(:library, :collections, :playback) = widget.services;
       final wanted = letter.songs!;
       await library.ensureLoaded();
-      final songs = <Song>[
-        for (final songId in wanted.songIds) ?library.songOrNull(songId),
+      List<Song> available(List<String> ids) => [
+        for (final id in ids) ?library.songOrNull(id),
       ];
-      if (songs.isEmpty) {
-        throw const AppException('La biblioteca no se ha podido cargar.');
-      }
-      final made = collections.data.playlists.where(
-        (list) =>
-            list.name == wanted.name &&
-            songs.every((song) => list.songIds.contains(song.id)),
+      var songs = available(wanted.songIds);
+      final album = library.folders
+          .where((folder) => folder.name == wanted.name)
+          .firstOrNull;
+      final inAlbum = album == null
+          ? const <Song>[]
+          : library.songsInFolder(album.id);
+      final lists = [
+        for (final list in collections.data.playlists)
+          if (list.name == wanted.name) list,
+      ];
+      final made = lists.where(
+        (list) => songs.every((song) => list.songIds.contains(song.id)),
       );
-      if (made.isEmpty) {
+      if (inAlbum.isNotEmpty) {
+        // Las listas que dejó al abrirlo antes sobran, si nadie las ha tocado.
+        for (final ids in [wanted.songIds, ...letter.earlierGifts]) {
+          final left = [for (final song in available(ids)) song.id];
+          for (final list in lists) {
+            if (listEquals(list.songIds, left)) {
+              await collections.deletePlaylist(list.id);
+            }
+          }
+        }
+        songs = inAlbum;
+        gift = FolderRef(album!.id);
+      } else if (songs.isEmpty) {
+        throw const AppException('La biblioteca no se ha podido cargar.');
+      } else if (made.isEmpty) {
         final created = await collections.createPlaylist(wanted.name);
         await collections.editPlaylist(
           created.id,
@@ -326,17 +354,25 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
         if (photo != null && collections.covers != null) {
           await collections.setPlaylistCover(created.id, photo);
         }
-        id = created.id;
+        gift = PlaylistRef(created.id);
       } else {
-        id = made.first.id;
+        gift = PlaylistRef(made.first.id);
       }
       await playback.setShuffle(false);
-      await playback.playAt(songs, 0);
+      if (!mounted) return;
+      // El álbum o la lista salen ya; la canción, en cuanto llegue.
+      unawaited(
+        runWithNotice(
+          context,
+          () => playback.playAt(songs, 0),
+          failurePrefix: 'No se pudo reproducir',
+        ),
+      );
     }, failurePrefix: 'No se ha podido abrir tu regalo');
     _busy = false;
     if (!mounted) return;
-    if (id != null) {
-      Navigator.of(context).pop(id);
+    if (gift != null) {
+      Navigator.of(context).pop(gift);
     } else {
       _unwrapping.reset();
     }
@@ -345,7 +381,7 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final letter = _letter;
-    return PopScope<String>(
+    return PopScope<CollectionRef>(
       onPopInvokedWithResult: (closed, _) {
         if (closed) _leave();
       },

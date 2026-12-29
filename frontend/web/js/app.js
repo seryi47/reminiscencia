@@ -643,9 +643,17 @@ async function whenReady() {
   return state.ready;
 }
 
-/** Crea la lista que venía de regalo en una carta (o usa la que ya se creó), la abre y la pone desde el principio, en su orden. */
+/** Abre el regalo de una carta y lo pone desde el principio, en su orden. Si en la biblioteca hay un álbum con su nombre, el regalo es ese
+ *  álbum: lo que se cambie en él le llega a todo el mundo. Si no, crea la lista en este navegador (o usa la que ya se creó). */
 async function openGiftList({ name, description = '', songs, cover = null }) {
   if (!await whenReady()) { toast('La biblioteca no se ha podido cargar. Prueba en un momento.'); return false; }
+  const album = state.catalog.folders.find((folder) => folder.name === name && songsInFolder(state.catalog, folder.id).length > 0);
+  if (album) {
+    goTo(albumHref(album.id), { replace: true });
+    player.setShuffle(false);
+    playContext(`album:${album.id}`);
+    return true;
+  }
   const available = songs.filter((id) => state.catalog.songs.some((song) => song.id === id));
   requestPersistence();
   try {
