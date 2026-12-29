@@ -51,6 +51,8 @@ class MainActivity : AudioServiceActivity() {
                             result.error("open_settings_failed", e.message, null)
                         }
                     }
+                    // El modelo del teléfono: el servidor sabe con él si hay una carta para esta persona (ADR-0062).
+                    "deviceModel" -> result.success(android.os.Build.MODEL)
                     else -> result.notImplemented()
                 }
             }

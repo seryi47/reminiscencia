@@ -1,5 +1,5 @@
 // De punta a punta en un Android (ADR-0059): subir una canción, verla publicada y oírla, con el conversor, el almacén, el
-// reproductor y el Worker de verdad. El Worker es el de la copia local, nunca el de producción:
+// reproductor y el Worker de verdad; y abrir una carta (ADR-0062). El Worker es el de la copia local, nunca el de producción:
 //
 //   node scripts/servidor_local.mjs --puerto=8787          (desde la raíz del repositorio; se deja en marcha)
 //   adb reverse tcp:8787 tcp:8787
@@ -11,12 +11,14 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:reminiscencia/api_config.dart';
+import 'package:reminiscencia/letters.dart';
 import 'package:reminiscencia/library_controller.dart';
 import 'package:reminiscencia/library_store.dart';
 import 'package:reminiscencia/local_audio.dart';
@@ -353,5 +355,34 @@ void main() {
       (await http.get(Uri.parse('$kLocalWorker/api/catalogo/latest'))).body,
     ) as Map;
     expect((catalog['songs'] as List).where((song) => (song as Map)['title'] == title), hasLength(1));
+  });
+
+  withPhones('una carta para este modelo de teléfono: se abre una vez y se queda guardada en él', () async {
+    final model = await const MethodChannel('reminiscencia/installer').invokeMethod<String>('deviceModel');
+    final sobre = Uri.parse('$kLocalWorker/api/sobre');
+    const auth = {'X-Auth': kLocalAuth, 'Content-Type': 'application/json'};
+    final client = http.Client();
+    final file = File('${work.path}/cartas.json');
+    LetterBox letterBox() => LetterBox(client: client, base: kLocalWorker, file: () async => file);
+    try {
+      final saved = await client.put(sobre, headers: auth, body: jsonEncode({
+        'id': 'carta-$run', 'to': 'Para alguien', 'from': 'Otra persona', 'models': [model], 'text': 'Carta $run',
+      }));
+      expect(saved.statusCode, 200, reason: saved.body);
+
+      final letters = letterBox();
+      final sealed = await letters.check();
+      expect(sealed?.id, 'carta-$run');
+      expect((await letters.open(sealed!)).text, 'Carta $run');
+      await letters.playSound(); // y su sonido, con el reproductor de verdad
+
+      // La app cerrada y vuelta a abrir: no sale otra vez y se puede releer.
+      final again = letterBox();
+      expect(await again.check(), isNull);
+      expect(again.opened.single.text, 'Carta $run');
+    } finally {
+      await client.delete(sobre.replace(queryParameters: {'id': 'carta-$run'}), headers: auth);
+      client.close();
+    }
   });
 }

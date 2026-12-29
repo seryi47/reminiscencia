@@ -15,6 +15,7 @@ import 'package:reminiscencia/library_store.dart';
 import 'package:reminiscencia/playback.dart';
 import 'package:reminiscencia/song.dart';
 import 'package:reminiscencia/sonidos_audio_handler.dart';
+import 'package:reminiscencia/youtube_audio_source.dart';
 
 import 'support/fake_audio_player.dart';
 import 'support/fake_network.dart';
@@ -1621,6 +1622,73 @@ void main() {
       artist: 'Canal',
       uri: Uri.parse('https://example.test/video'),
     );
+
+    group('al acabar sigue con la biblioteca', () {
+      Future<void> watchThen(List<Song> next) => handler.playStream(
+        id: 'v',
+        title: 'Vídeo',
+        artist: 'Canal',
+        uri: Uri.parse('https://example.test/video'),
+        next: next,
+      );
+      Iterable<String> queued() => handler.queue.value.map((item) => item.id);
+
+      test('la cola es el vídeo y después las demás; pasa sola y se puede volver', () async {
+        await download(songs[1]);
+        await watchThen(songs);
+        expect(queued(), ['yt-v', 's0', 's1', 's2', 's3']);
+        expect(handler.nowPlaying.value.songId, 'yt-v');
+        expect(player.playing, isTrue);
+        final sources = player.loads.single.sources;
+        expect(sources.first, isA<YoutubeAudioSource>());
+        expect(sources.skip(1), everyElement(isNot(isA<YoutubeAudioSource>())));
+        expect(player.loads.single.uriAt(2).scheme, 'file', reason: 'las guardadas suenan desde el teléfono');
+
+        player.advanceTo(1);
+        await drain();
+        expect(handler.nowPlaying.value.songId, 's0');
+        await handler.playNext();
+        expect(handler.nowPlaying.value.songId, 's1');
+        await handler.skipToQueueItem(0);
+        expect(handler.nowPlaying.value.songId, 'yt-v');
+        expect(player.loads, hasLength(1), reason: 'es la misma cola: no se carga nada otra vez');
+      });
+
+      test('una de la biblioteca que falla después se recupera como siempre, sin tocar el vídeo', () async {
+        await watchThen(songs);
+        player.advanceTo(1);
+        await drain();
+        await download(songs[0]);
+        player.fail(1);
+        await drain();
+        expect(handler.nowPlaying.value.songId, 's0');
+        expect(handler.nowPlaying.value.playing, isTrue);
+        expect(player.loads.last.sources.first, isA<YoutubeAudioSource>());
+        expect(player.loads.last.uriAt(1).scheme, 'file');
+      });
+
+      test('si el que falla es el vídeo, se para y lo dice; no lo busca en la biblioteca', () async {
+        await watchThen(songs);
+        player.fail(0);
+        await drain();
+        expect(handler.nowPlaying.value.songId, 'yt-v');
+        expect(handler.nowPlaying.value.playing, isFalse);
+        expect(handler.playbackError.value, isNotNull);
+        expect(asked, isEmpty);
+        // Con otra orden vuelve a sonar.
+        await handler.play();
+        await drain();
+        expect(handler.nowPlaying.value.songId, 'yt-v');
+        expect(player.playing, isTrue);
+      });
+
+      test('después, tocar la biblioteca es otra cola, ya sin el vídeo', () async {
+        await watchThen(songs);
+        await handler.playAt(songs, 2);
+        expect(queued(), ['s0', 's1', 's2', 's3']);
+        expect(player.loads.last.sources, everyElement(isNot(isA<YoutubeAudioSource>())));
+      });
+    });
 
     test('uno que llega después de su plazo no suena sin canción en pantalla', () async {
       handler = build(stallTimeout: const Duration(milliseconds: 40));

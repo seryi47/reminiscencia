@@ -4,14 +4,18 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../layout.dart';
+import '../letters.dart';
 import '../pending_edits.dart';
 import '../services.dart';
 import '../theme.dart';
 import '../update_check.dart';
 import '../upload_tracker.dart';
 import 'youtube_results.dart';
+import 'collection_page.dart';
+import 'collection_ref.dart';
 import 'common.dart';
 import 'home_page.dart';
+import 'letter_page.dart';
 import 'library_page.dart';
 import 'pending_edits_panel.dart';
 import 'player.dart';
@@ -49,7 +53,10 @@ class _HomeShellState extends State<HomeShell> {
   /// Intervalo mínimo entre chequeos automáticos (arranque + reanudación en primer plano). Por debajo de esto,
   /// `onResume` no vuelve a pedir a GitHub. El botón manual de Ajustes lo ignora.
   static const _resumeCheckInterval = Duration(minutes: 15);
-  bool _resumeCheckInFlight = false;
+  bool _greeting = false;
+
+  /// La carta que ya ha salido sola: no vuelve a salir hasta abrir la app otra vez. En «Tu biblioteca» sigue estando.
+  String? _letterShown;
 
   /// Al arrancar: si hay una APK más nueva publicada (ADR-0047), lo ofrece una vez. Silencioso si no hay red o no hay
   /// actualización; no vuelve a preguntar por una versión que el usuario ya decidió saltarse.
@@ -81,6 +88,34 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  /// Al abrir la app y al volver a ella: si hay una versión nueva, se ofrece; después, si hay una carta esperando, sale (ADR-0062).
+  Future<void> _greet(Future<void> Function() checkForUpdate) async {
+    if (_greeting) return;
+    _greeting = true;
+    try {
+      // Se pregunta a la vez, para que la carta salga en cuanto se responda lo de la versión.
+      final sealed = widget.services.letters?.check();
+      await checkForUpdate();
+      await _showLetter(await sealed);
+    } finally {
+      _greeting = false;
+    }
+  }
+
+  Future<void> _showLetter(SealedLetter? sealed) async {
+    if (sealed == null || sealed.id == _letterShown || !mounted) return;
+    _letterShown = sealed.id;
+    final list = await openLetterPage(context, widget.services, sealed: sealed);
+    if (list == null || !mounted) return;
+    // La lista de la carta se abre en «Tu biblioteca», donde se queda.
+    setState(() => _tab = AppTab.library);
+    final navigator = _navigators[AppTab.library]!.currentState!;
+    navigator.popUntil((route) => route.isFirst);
+    unawaited(
+      openCollection(navigator.context, widget.services, PlaylistRef(list)),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -97,7 +132,7 @@ class _HomeShellState extends State<HomeShell> {
         await youtubeDownloads.restore(widget.services);
       }());
       // Mira si hay una APK más nueva publicada y, si la hay, lo ofrece (ADR-0047). No bloquea ni fuerza nada.
-      unawaited(_checkForUpdate());
+      unawaited(_greet(_checkForUpdate));
     });
     // La biblioteca se sincroniza al volver a primer plano (si pasó un tiempo). Al salir de la app se para la
     // conversión y la comprobación de lo que se está publicando; al volver, se comprueba enseguida.
@@ -115,7 +150,7 @@ class _HomeShellState extends State<HomeShell> {
         // tarda en aparecer»). Antes solo se chequeaba en `initState`, así que si el teléfono mantenía la
         // app viva en segundo plano durante días, el aviso de actualización no salía. Throttle de 15 min
         // para no gastar la cuota de 60/h/IP de la API de GitHub.
-        unawaited(_maybeCheckForUpdateOnResume());
+        unawaited(_greet(_maybeCheckForUpdateOnResume));
       },
       onPause: () {
         library.pauseImport();
@@ -134,25 +169,18 @@ class _HomeShellState extends State<HomeShell> {
     });
   }
 
-  /// Lanzado desde `onResume`. Respeta `_resumeCheckInterval` y una guarda local para evitar peticiones
-  /// simultáneas si el sistema vuelve a disparar `resumed` antes de que la anterior termine.
+  /// Lanzado desde `onResume`. Respeta `_resumeCheckInterval`; de que no haya dos a la vez se ocupa [_greet].
   Future<void> _maybeCheckForUpdateOnResume() async {
     if (!updateCheckEnabled) return;
-    if (_resumeCheckInFlight) return;
-    _resumeCheckInFlight = true;
     try {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        final lastMs = prefs.getInt(_lastUpdateCheckKey) ?? 0;
-        final age = DateTime.now().millisecondsSinceEpoch - lastMs;
-        if (age >= 0 && age < _resumeCheckInterval.inMilliseconds) return;
-      } catch (_) {
-        // Sin preferencias: hacemos el chequeo igual.
-      }
-      await _checkForUpdate();
-    } finally {
-      _resumeCheckInFlight = false;
+      final prefs = await SharedPreferences.getInstance();
+      final lastMs = prefs.getInt(_lastUpdateCheckKey) ?? 0;
+      final age = DateTime.now().millisecondsSinceEpoch - lastMs;
+      if (age >= 0 && age < _resumeCheckInterval.inMilliseconds) return;
+    } catch (_) {
+      // Sin preferencias: hacemos el chequeo igual.
     }
+    await _checkForUpdate();
   }
 
   void _showNotice(UploadNotice notice) {

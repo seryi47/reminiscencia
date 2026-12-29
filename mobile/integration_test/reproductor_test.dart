@@ -196,6 +196,29 @@ void main() {
     expect(handler.playbackError.value, isNull);
   });
 
+  onPhone('«Escuchar» de YouTube: suena entero, aunque se pida a trozos, y después sigue con la biblioteca', () async {
+    // 20 s de WAV son 1,9 MB: cuatro trozos de los que se le piden a YouTube (YoutubeAudioSource).
+    main.files['video'] = toneWav(frequency: 990, length: const Duration(seconds: 20));
+    bool video() => handler.nowPlaying.value.songId == 'yt-video' && handler.player.playing;
+    await handler.playStream(
+      id: 'video',
+      title: 'Vídeo',
+      artist: 'Canal',
+      uri: main.base.resolve('audio/video?mime=audio/wav'),
+      duration: const Duration(seconds: 20),
+      next: [corta, otra],
+    );
+    await until('suena el vídeo', () => video() && handler.player.position > const Duration(milliseconds: 500));
+    await until('llega casi al final', () => video() && handler.player.position > const Duration(seconds: 18), within: const Duration(seconds: 25));
+    await advances(corta);
+    await until('la siguiente', () => sounding(otra), within: const Duration(seconds: 15));
+    // Y se puede volver a él.
+    await handler.skipToQueueItem(0);
+    await until('vuelve el vídeo', () => video() && handler.player.position > const Duration(milliseconds: 500));
+    expect(handler.playbackError.value, isNull);
+    expect(await (await store.audioFile(corta)).exists(), isTrue, reason: 'las de la biblioteca se guardan, como siempre');
+  });
+
   onPhone('tocar otra de la misma lista cuyo audio no existe (404): no se bloquea', () async {
     failBoth(rota, Fault.missing);
     await handler.playAt([larga, rota, otra], 0);

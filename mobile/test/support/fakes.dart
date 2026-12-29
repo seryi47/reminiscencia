@@ -188,13 +188,15 @@ class FakePlaybackPort implements PlaybackPort {
     required Uri uri,
     Duration? duration,
     Map<String, String>? headers,
+    List<Song> next = const [],
   }) async {
     log.add('stream:$id');
     final failure = playError;
     if (failure != null) throw failure;
     _queue
       ..clear()
-      ..add('yt-$id');
+      ..add('yt-$id')
+      ..addAll(next.map((song) => song.id));
     _now.value = NowPlaying(
       songId: 'yt-$id',
       title: title,

@@ -115,6 +115,7 @@ void main() {
       final calls = <Uri>[];
       final resolver = _FakeResolver();
       final t = buildTestServices(
+        songs: [fakeSong('S1'), fakeSong('S2')],
         youtube: _importer(calls),
         streamResolver: resolver,
       );
@@ -138,6 +139,8 @@ void main() {
       await settle(tester);
       expect(resolver.asked, ['dQw4w9WgXcQ']);
       expect(t.playback.log, contains('stream:dQw4w9WgXcQ'));
+      // Al acabar no se para: detrás van las de la biblioteca.
+      expect(t.playback.queueOrder, ['yt-dQw4w9WgXcQ', 'S1', 'S2']);
       // Escuchar también inicia la descarga; el proxy simulado falla y se puede reintentar.
       await settle(tester);
       expect(

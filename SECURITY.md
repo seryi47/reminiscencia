@@ -192,7 +192,7 @@ ADR-0015 retira el PIN con los modos paciente y cuidador. No hay ninguna contras
 - Sin scripts, fuentes, analítica ni recursos de terceros. `index.html` carga solo `js/app.js` (módulo), el manifiesto, las fuentes y las hojas de estilo locales. Los únicos enlaces a otro dominio abren GitHub en otra pestaña (incidencias y subida de portadas). La subida de canciones va al mismo origen (`/api/subir`), así que la CSP no cambia (`connect-src 'self'`). No hay SDK de analítica en `mobile/pubspec.yaml` ni en los ficheros Gradle.
 - Los textos (títulos, artistas, nombres de lista) se pintan con nodos del DOM (`js/ui/dom.js`); no hay `innerHTML` en `frontend/web/js/` (comprobado con grep el 2026-11-03). Los títulos que vienen de nombres de archivo del buzón se escriben así también.
 - `vercel.json` define el `Content-Type` del audio y una Content-Security-Policy para todas las rutas (`default-src 'self'`, `frame-ancestors 'none'`, entre otras). No define `X-Content-Type-Options` ni `Referrer-Policy` (R9). `media-src 'self'` no admite `blob:`: las canciones locales las sirve el service worker en `audio/L….opus` (ADR-0015, decisión 7).
-- Tipografía Figtree (SIL OFL 1.1) autoalojada en WOFF2 en `frontend/web/fonts/` (pesos 400, 600, 700 y 800), con su licencia. Igual Caveat (SIL OFL 1.1), solo para las cartas (ADR-0062).
+- Tipografía Figtree (SIL OFL 1.1) autoalojada en WOFF2 en `frontend/web/fonts/` (pesos 400, 600, 700 y 800), con su licencia. Igual Nunito (SIL OFL 1.1), solo para las cartas (ADR-0062).
 
 ### 3.9 Fotografías: Retirado
 

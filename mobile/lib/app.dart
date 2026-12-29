@@ -6,11 +6,13 @@ import 'services.dart';
 import 'theme.dart';
 import 'ui/home_shell.dart';
 
-/// Añade la licencia de la tipografía Figtree (SIL OFL 1.1) a la página «Licencias».
+/// Añade las licencias de las tipografías (SIL OFL 1.1) a la página «Licencias»: Figtree y Nunito, la de las cartas (ADR-0062).
 void registerFontLicense() {
   LicenseRegistry.addLicense(() async* {
-    final text = await rootBundle.loadString('assets/fonts/OFL-Figtree.txt');
-    yield LicenseEntryWithLineBreaks(const ['Figtree'], text);
+    for (final font in const ['Figtree', 'Nunito']) {
+      final text = await rootBundle.loadString('assets/fonts/OFL-$font.txt');
+      yield LicenseEntryWithLineBreaks([font], text);
+    }
   });
 }
 

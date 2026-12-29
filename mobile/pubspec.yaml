@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.4.86+3200
+version: 1.4.87+3300
 
 environment:
   sdk: ^3.12.2
@@ -93,8 +93,11 @@ flutter:
 
   assets:
     - assets/fonts/OFL-Figtree.txt
+    - assets/fonts/OFL-Nunito.txt
+    - assets/carta/
 
-  # Figtree (SIL Open Font License 1.1, ver assets/fonts/OFL-Figtree.txt), pesos 400 a 800.
+  # Figtree (SIL Open Font License 1.1, ver assets/fonts/OFL-Figtree.txt), pesos 400 a 800. Nunito (misma licencia,
+  # OFL-Nunito.txt), redondeada, solo para las cartas (ADR-0062).
   fonts:
     - family: Figtree
       fonts:
@@ -108,3 +111,7 @@ flutter:
           weight: 700
         - asset: assets/fonts/Figtree-ExtraBold.ttf
           weight: 800
+    - family: Nunito
+      fonts:
+        - asset: assets/fonts/Nunito-Bold.ttf
+          weight: 700

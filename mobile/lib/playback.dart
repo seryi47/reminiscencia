@@ -145,7 +145,7 @@ abstract interface class PlaybackPort {
   /// usuario toca una. Lanza AppException si no se puede reproducir.
   Future<void> playAt(List<Song> songs, int index);
 
-  /// Reproduce una dirección de audio de internet (resultado de YouTube, ADR-0021) como cola de una sola canción.
+  /// Reproduce una dirección de audio de internet (resultado de YouTube, ADR-0021) y, al acabar, sigue con [next].
   /// [id] identifica el vídeo; no entra en la biblioteca. Lanza AppException si no se puede reproducir.
   Future<void> playStream({
     required String id,
@@ -154,6 +154,7 @@ abstract interface class PlaybackPort {
     required Uri uri,
     Duration? duration,
     Map<String, String>? headers,
+    List<Song> next = const [],
   });
 
   Future<void> togglePlayPause();

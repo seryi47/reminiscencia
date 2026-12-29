@@ -1,6 +1,9 @@
-## 2026-12-29: una carta para una sola persona (web, ADR-0062)
+## 2026-12-29: APK 1.4.87, una carta para una sola persona (web y APK, ADR-0062) y «Escuchar» de YouTube entero
 
-- **Una carta dentro de la aplicación, solo para quien es.** Con su enlace sale un buzón junto al mar con correo dentro; al tocarlo, el sobre sale volando, se abre y aparece la carta en su papel, como en Animal Crossing. Puede llevar un regalo, que al abrirlo le crea su propia lista de canciones. El contenido está en el servidor, en privado: ni en el repositorio ni en el catálogo.
+- **Una carta dentro de la aplicación, solo para quien es.** Sale un buzón junto al mar con correo dentro; al tocarlo, el sobre sale volando, se abre y aparece la carta en su papel, como en Animal Crossing. Puede llevar un regalo, que al abrirlo le crea su propia lista de canciones. El contenido está en el servidor, en privado: ni en el repositorio, ni en el catálogo, ni en la APK.
+- **En la web se llega con su enlace; en la app sale sola al abrirla**, una vez. Después se queda guardada en «Tu biblioteca», para volver a leerla.
+- **«Escuchar» de YouTube suena entero en la app.** Se cortaba a los 30 segundos, más o menos: el reproductor recibía solo el primer trozo del audio y para él la canción acababa ahí. Pasaba desde que existe el botón.
+- **Y al acabar ya no se para:** sigue con el resto de la biblioteca, como en la web.
 
 ## 2026-12-29: «Escuchar» de YouTube sin ventana de vídeo, y las descargas llegan enteras (web)
 

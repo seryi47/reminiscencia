@@ -186,7 +186,9 @@ Antes de la cola, cada archivo se compara con la biblioteca y con los de la mism
 
 ### 12.1 Una carta para una persona (ADR-0062)
 
-`#/sobre/<enlace>` abre a pantalla completa, encima de lo que haya, un pueblo junto al mar con un buzón que da saltitos y un sobre asomando (`js/views/letter.js`, dibujos en `carta/`). Es lo único de la aplicación con su propio aspecto, claro y redondeado, como en Animal Crossing. Un bocadillo con el nombre de quien escribe dice, letra a letra, «¡Tienes una carta! Toca el buzón para abrirla.». Al tocarlo, con su sonido, el sobre sale volando, salta el sello, se levanta la solapa y aparece la carta: papel crema con cenefa de hojas y flores, texto en `#6b4f3a` y los párrafos de uno en uno; la foto, si la hay, como una instantánea. «Abre tu regalo» crea la lista en ese navegador, la pone desde la primera canción y en su orden; si ya se creó, usa la misma. La dirección no cambia hasta cerrarla: si la página se recarga, la carta sigue ahí. Con movimiento reducido no hay animaciones, y un lector de pantalla lee el bocadillo entero.
+`#/sobre/<enlace>` abre a pantalla completa, encima de lo que haya, un pueblo junto al mar con un buzón que da saltitos y un sobre asomando (`js/views/letter.js`, dibujos en `carta/`). Es lo único de la aplicación con su propio aspecto, claro y redondeado, como en Animal Crossing. Un bocadillo con el nombre de quien escribe dice, letra a letra, «¡Tienes una carta! Toca el buzón para abrirla.». Al tocarlo (o al tocar el bocadillo), con su sonido, el sobre sale volando, salta el sello, se levanta la solapa y aparece la carta: papel crema con cenefa de hojas y flores, texto en `#6b4f3a` y los párrafos de uno en uno; la foto, si la hay, como una instantánea. «Abre tu regalo» crea la lista en ese navegador, la pone desde la primera canción y en su orden; si ya se creó, usa la misma. La dirección no cambia hasta cerrarla: si la página se recarga, la carta sigue ahí. Con movimiento reducido no hay animaciones, y un lector de pantalla lee el bocadillo entero.
+
+La app tiene la misma pantalla (`mobile/lib/ui/letter_page.dart`, con las medidas y los tiempos de `css/app.css`): sale sola al abrirla, y desde «Tu biblioteca» se abre la que espera o se relee la ya leída.
 
 ## 13. Sin conexión
 
@@ -223,7 +225,7 @@ Antes de la cola, cada archivo se compara con la biblioteca y con los de la mism
 | Álbumes, selección y orden (ADR-0026) | `album-select`, `album-select-panel`, `album-select-count`, `album-select-all`, `album-select-none`, `album-select-remove`, `album-select-move`, `album-select-cancel`, `album-select-list`, `album-select-option`, `album-select-check`, `menu-album-select`, `menu-album-order`, `album-remove-many(-text/-save/-cancel)`, `album-move-many(-option/-save)`, `album-order`, `album-order-list`, `album-order-row`, `album-order-up`, `album-order-down`, `album-order-live`, `album-order-save(-status)`, `album-order-too-many` |
 | Duplicados (ADR-0026) | `duplicate-dialog`, `duplicate-file`, `duplicate-message`, `duplicate-keep`, `duplicate-drop` |
 | Ediciones pendientes (ADR-0027) | `badge-edit`, `track-edit-pending`, `collection-edit-pending`, `sidebar-edits`, `library-page-edits`, `edits-sheet`, `edits-list`, `edits-item`, `edits-state`, `edits-retry`, `edits-discard`, `edits-status`, `edits-empty` |
-| Carta (ADR-0062) | `letter`, `letter-open`, `letter-paper`, `letter-gift`, `letter-close` |
+| Carta (ADR-0062) | `letter`, `letter-open` (el buzón), `letter-bubble`, `letter-paper`, `letter-gift`, `letter-close` |
 | Diálogos | `confirm`, `confirm-ok`, `confirm-cancel`, `prompt`, `prompt-input`, `prompt-ok`, `<diálogo>-close` |
 
 ## 16. Medidas comprobadas

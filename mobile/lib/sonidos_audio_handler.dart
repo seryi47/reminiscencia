@@ -261,9 +261,8 @@ class SonidosAudioHandler extends BaseAudioHandler
 
   /// Canciones cuyo audio no tiene la biblioteca (404): no se vuelven a probar solas en esta cola.
   final Set<String> _missing = <String>{};
-  // Escuchar de YouTube (ADR-0021): su dirección, para poder recargarla.
-  Uri? _youtubeUri;
-  Map<String, String>? _youtubeHeaders;
+  /// La canción de la cola que suena desde YouTube (ADR-0021), con su dirección para poder recargarla. No está en la biblioteca.
+  ({String id, Uri uri, Map<String, String>? headers})? _youtube;
 
   /// Hay una cola cargada y no se ha parado. Solo entonces se protege el servicio de un `idle` pasajero.
   bool _active = false;
@@ -528,15 +527,32 @@ class SonidosAudioHandler extends BaseAudioHandler
   /// Prepara [songs] como cola, empezando por [initialIndex] (la canción tocada se prepara primero: sin red, una
   /// primera canción no guardada ya no impide oír la tocada). Un fallo de la canción inicial al prepararse no
   /// rompe la cola: lo atiende el camino de error (otra dirección, o saltar a la siguiente que pueda sonar).
-  Future<bool> _loadQueue(List<Song> songs, int initialIndex) async {
+  Future<bool> _loadQueue(List<Song> songs, int initialIndex) async =>
+      await _putQueue(songs, initialIndex) &&
+      // Cola nueva: se baraja de nuevo (si el aleatorio está activo); las recargas posteriores conservan el orden.
+      await _setSources(initialIndex, Duration.zero, freshShuffle: true);
+
+  /// Pone [songs] en pantalla como cola, con la canción [initialIndex] cargando. Falta darle las fuentes al reproductor. Devuelve
+  /// false si mientras tanto se ha pedido otra cosa. [youtube]: la que no está en la biblioteca, si hay alguna.
+  Future<bool> _putQueue(
+    List<Song> songs,
+    int initialIndex, {
+    ({String id, Uri uri, Map<String, String>? headers})? youtube,
+  }) async {
     if (songs.isEmpty) {
       throw const AppException('La biblioteca no tiene canciones.');
     }
     final asked = _order;
     final files = <File?>[];
     for (final song in songs) {
-      // Las canciones locales (ADR-0013) tienen su fichero en `audio` y nunca se transmiten.
-      files.add(song.local ? File(song.audio) : await _store.audioFile(song));
+      // Las canciones locales (ADR-0013) tienen su fichero en `audio` y nunca se transmiten. La de YouTube nunca se guarda.
+      files.add(
+        song.id == youtube?.id
+            ? null
+            : song.local
+            ? File(song.audio)
+            : await _store.audioFile(song),
+      );
     }
     final initial = songs[initialIndex];
     if (initial.local && !await files[initialIndex]!.exists()) {
@@ -554,15 +570,17 @@ class SonidosAudioHandler extends BaseAudioHandler
             id: song.id,
             title: song.title,
             artist: song.artist.isEmpty ? null : song.artist,
-            album: 'Reminiscencia',
-            duration: Duration(milliseconds: (song.durationS * 1000).round()),
+            album: song.id == youtube?.id ? 'YouTube' : 'Reminiscencia',
+            // De un vídeo puede no saberse hasta que carga.
+            duration: song.id == youtube?.id && song.durationS == 0
+                ? null
+                : Duration(milliseconds: (song.durationS * 1000).round()),
             artUri: _artUriOf(song),
           ),
         )
         .toList();
     _cancelTimers();
-    _youtubeUri = null;
-    _youtubeHeaders = null;
+    _youtube = youtube;
     _queueSongs = songs;
     _queueIds = [for (final song in songs) song.id];
     _queueFiles = files;
@@ -579,8 +597,7 @@ class SonidosAudioHandler extends BaseAudioHandler
     _fillArtwork(initialIndex);
     // También la barra: la lista tarda en llegar al reproductor, y hasta entonces seguía avanzando la de la canción de antes.
     _broadcastState();
-    // Cola nueva: se baraja de nuevo (si el aleatorio está activo); las recargas posteriores conservan el orden.
-    return _setSources(initialIndex, Duration.zero, freshShuffle: true);
+    return true;
   }
 
   /// Espera un poco a la portada de la canción tocada, para que la notificación y la pantalla de bloqueo salgan ya con ella: sin
@@ -626,10 +643,14 @@ class SonidosAudioHandler extends BaseAudioHandler
   /// cargar la cola), o la transmisión que la guarda mientras suena.
   Future<(AudioSource, bool fromFile)> _sourceFor(int index) async {
     final song = _queueSongs[index];
-    final youtube = _youtubeUri;
-    if (youtube != null) {
+    final youtube = _youtube;
+    if (youtube != null && youtube.id == song.id) {
       return (
-        YoutubeAudioSource(uri: youtube, headers: _youtubeHeaders, tag: song.id)
+        YoutubeAudioSource(
+              uri: youtube.uri,
+              headers: youtube.headers,
+              tag: song.id,
+            )
             as AudioSource,
         false,
       );
@@ -1013,7 +1034,7 @@ class SonidosAudioHandler extends BaseAudioHandler
     final song = _queueSongs[index];
     final position = from ?? _position;
     debugPrint('reproductor: «${song.title}» falló en $position: $error');
-    if (_youtubeUri != null) {
+    if (song.id == _youtube?.id) {
       _stopWanting();
       _reportError(error);
       await _guardQuiet(_player.pause);
@@ -1593,52 +1614,39 @@ class SonidosAudioHandler extends BaseAudioHandler
     required Uri uri,
     Duration? duration,
     Map<String, String>? headers,
+    List<Song> next = const [],
   }) {
     final order = _takeOver();
     _suspended = false;
     _starting = true;
     return _exclusive(() async {
       if (order != _order) return; // ya se ha tocado otra cosa
-      final queueId = 'yt-$id';
-      final item = MediaItem(
-        id: queueId,
-        title: title,
-        artist: artist.isEmpty ? null : artist,
-        album: 'YouTube',
-        duration: duration,
-      );
-      _cancelTimers();
-      queue.add([item]);
-      _youtubeUri = uri;
-      _youtubeHeaders = headers;
       // Marcador para la cola: nunca se busca en la biblioteca ni se guarda.
-      _queueSongs = [
-        Song(
-          id: queueId,
-          title: title,
-          artist: artist,
-          year: null,
-          tags: const [],
-          folderId: null,
-          durationS: (duration?.inMilliseconds ?? 0) / 1000,
-          license: '',
-          audio: '',
-        ),
-      ];
-      _queueIds = [queueId];
-      _queueFiles = const [null];
-      _fromFile = const [false];
-      _resetAttempts();
-      _active = true;
-      _loadSeq += 1;
-      _target = const _Spot(0, Duration.zero);
-      mediaItem.add(item);
-      _broadcastState();
+      final video = Song(
+        id: 'yt-$id',
+        title: title,
+        artist: artist,
+        year: null,
+        tags: const [],
+        folderId: null,
+        durationS: (duration?.inMilliseconds ?? 0) / 1000,
+        license: '',
+        audio: '',
+      );
       try {
-        final ready = await _load([
-          YoutubeAudioSource(uri: uri, headers: headers, tag: queueId),
-        ]);
-        if (!ready) return;
+        final put = await _putQueue(
+          [video, ...next],
+          0,
+          youtube: (id: video.id, uri: uri, headers: headers),
+        );
+        if (!put) return;
+        final pairs = await Future.wait(
+          List.generate(_queueSongs.length, _sourceFor),
+        );
+        if (order != _order) return;
+        _fromFile = [for (final (_, fromFile) in pairs) fromFile];
+        _loadSeq += 1;
+        if (!await _load([for (final (source, _) in pairs) source])) return;
       } catch (error) {
         if (order != _order) return;
         // Vaciar la cola no basta: si los datos llegan tarde, sonaría sin nada en pantalla con que pararlo.
@@ -1858,8 +1866,7 @@ class SonidosAudioHandler extends BaseAudioHandler
     _chosenId = null;
     _resetAttempts();
     _stopWanting();
-    _youtubeUri = null;
-    _youtubeHeaders = null;
+    _youtube = null;
     queue.add(const []);
     mediaItem.add(null);
     _publish();
@@ -1892,14 +1899,7 @@ class SonidosAudioHandler extends BaseAudioHandler
   Future<void> skipToPrevious() => playPrevious();
 
   @override
-  Future<void> skipToQueueItem(int index) async {
-    if (_youtubeUri == null) {
-      await playAt(_queueSongs, index);
-      return;
-    }
-    await seek(Duration.zero);
-    await _resume();
-  }
+  Future<void> skipToQueueItem(int index) => playAt(_queueSongs, index);
 
   @override
   Future<void> seek(Duration position) => _guard(() async {
@@ -1960,7 +1960,7 @@ class SonidosAudioHandler extends BaseAudioHandler
       });
 
   bool _sameQueue(List<Song> songs) {
-    if (!_active || _youtubeUri != null) return false;
+    if (!_active) return false;
     if (songs.length != _queueIds.length) return false;
     for (var i = 0; i < songs.length; i++) {
       if (songs[i].id != _queueIds[i]) return false;

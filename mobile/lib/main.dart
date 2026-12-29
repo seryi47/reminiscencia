@@ -11,6 +11,7 @@ import 'covers.dart';
 import 'edit_remote.dart';
 import 'error_log.dart';
 import 'fcm_integration.dart';
+import 'letters.dart';
 import 'library_controller.dart';
 import 'library_store.dart';
 import 'local_audio.dart';
@@ -160,6 +161,7 @@ Future<void> _bootstrap(ErrorLog? errorLog) async {
         probeDuration: probeAudioDurationS,
         authStore: authStore,
         workerCatalog: workerCatalog,
+        letters: LetterBox(client: client),
         submitEdit: workerSubmitter.submit,
       ),
     ),

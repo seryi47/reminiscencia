@@ -526,6 +526,8 @@ class _YoutubeSearchSectionState extends State<YoutubeSearchSection> {
             duration: result.durationS > 0
                 ? Duration(seconds: result.durationS)
                 : stream.duration,
+            // Al acabar no se para: sigue con la biblioteca, como una canción encontrada buscando.
+            next: services.library.songs,
           );
           streamed = true;
         } catch (_) {

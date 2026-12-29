@@ -1,0 +1,241 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:reminiscencia/app_error.dart';
+import 'package:reminiscencia/app_settings.dart';
+import 'package:reminiscencia/letters.dart';
+import 'package:reminiscencia/services.dart';
+
+import 'support/fakes.dart';
+
+/// Una carta en la app (ADR-0062): sale sola al abrirla, se toca el buzón y deja la carta y su regalo en «Tu biblioteca».
+class FakeLetterBox extends ChangeNotifier implements LetterBox {
+  FakeLetterBox(this.letter);
+
+  final Letter letter;
+  bool _sealed = true;
+  int checks = 0;
+  int sounds = 0;
+
+  /// Si no es null, no se puede abrir.
+  AppException? problem;
+
+  @override
+  SealedLetter? get waiting => _sealed
+      ? SealedLetter(id: letter.id, to: letter.to, from: letter.from)
+      : null;
+
+  @override
+  List<Letter> get opened => _sealed ? const [] : [letter];
+
+  @override
+  Future<SealedLetter?> check() async {
+    checks += 1;
+    return waiting;
+  }
+
+  @override
+  Future<Letter> open(SealedLetter sealed) async {
+    if (problem case final problem?) throw problem;
+    _sealed = false;
+    notifyListeners();
+    return letter;
+  }
+
+  @override
+  Future<void> playSound() async => sounds += 1;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final _photo =
+    'data:image/png;base64,${base64Encode(img.encodePng(img.Image(width: 40, height: 40)))}';
+
+Letter _letter() => Letter(
+  id: 'uno',
+  to: 'Para alguien',
+  from: 'De otra persona',
+  text: 'Hola.\n\nUna carta de prueba.\n\nAdiós',
+  photo: _photo,
+  songs: const LetterSongs(
+    name: 'Tu lista',
+    description: 'En orden',
+    songIds: ['S4', 'S1', 'S9', 'S2'],
+  ),
+);
+
+const _greeting = '¡Tienes una carta! Toca el buzón para abrirla.';
+final _mailbox = find.byKey(const Key('letter-open'));
+final _paper = find.byKey(const Key('letter-paper'));
+final _gift = find.byKey(const Key('letter-gift'));
+
+void main() {
+  final songs = [for (var i = 1; i <= 5; i += 1) fakeSong('S$i')];
+  // Sin animaciones: con ellas, el buzón no para de dar saltos y pumpAndSettle no acabaría.
+  const calm = AppSettings(reduceMotion: true);
+
+  testWidgets(
+    'sale al abrir la app; se toca el buzón, y el regalo crea la lista y la abre',
+    (tester) async {
+      final letters = FakeLetterBox(_letter());
+      final env = buildTestServices(songs: songs, settings: calm);
+      await pumpApp(tester, _with(env.services, letters));
+      await tester.pumpAndSettle();
+      expect(find.text(_greeting), findsOneWidget);
+      expect(find.text('De otra persona'), findsOneWidget);
+      expect(_paper, findsNothing);
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+
+      await tester.tap(_mailbox);
+      await tester.pumpAndSettle();
+      expect(letters.sounds, 1);
+      expect(find.text('Una carta de prueba.'), findsOneWidget);
+      expect(
+        env.playback.log,
+        isEmpty,
+        reason: 'la música, cuando abra el regalo',
+      );
+
+      await env.services.playback.setShuffle(true);
+      await tester.ensureVisible(_gift);
+      await tester.pumpAndSettle();
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await tester.tap(_gift);
+      await tester.pumpAndSettle();
+      expect(_paper, findsNothing);
+      // En su orden, sin la que ya no está en la biblioteca, y sin aleatorio.
+      expect(env.playback.queueOrder, ['S4', 'S1', 'S2']);
+      expect(env.playback.nowPlaying.value.songId, 'S4');
+      expect(env.playback.nowPlaying.value.shuffle, isFalse);
+      final list = env.services.collections.data.playlists.single;
+      expect(
+        [list.name, list.description, list.songIds],
+        [
+          'Tu lista',
+          'En orden',
+          ['S4', 'S1', 'S2'],
+        ],
+      );
+      expect(list.coverFile, isNotNull);
+      expect(find.text('Tu lista'), findsWidgets);
+      expect(letters.checks, 1);
+    },
+  );
+
+  testWidgets(
+    'cerrada sin abrir no insiste, y se abre desde «Tu biblioteca»; ya leída se puede releer',
+    (tester) async {
+      final letters = FakeLetterBox(_letter());
+      final env = buildTestServices(songs: songs, settings: calm);
+      await pumpApp(tester, _with(env.services, letters));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Cerrar'));
+      await tester.pumpAndSettle();
+      expect(_mailbox, findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(letters.checks, 2);
+      expect(_mailbox, findsNothing);
+
+      await tester.tap(find.text('Tu biblioteca'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Una carta sin abrir'));
+      await tester.pumpAndSettle();
+      await tester.tap(_mailbox);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Cerrar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Una carta sin abrir'), findsNothing);
+
+      // El regalo, dos veces: una sola lista.
+      for (var i = 0; i < 2; i += 1) {
+        await tester.tap(find.text('Carta · De otra persona'));
+        await tester.pumpAndSettle();
+        expect(
+          _mailbox,
+          findsNothing,
+          reason: 'para releerla no hay que abrirla otra vez',
+        );
+        expect(find.text('Una carta de prueba.'), findsOneWidget);
+        await tester.ensureVisible(_gift);
+        await tester.pumpAndSettle();
+        await tester.tap(_gift);
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+      expect(env.services.collections.data.playlists, hasLength(1));
+      expect(letters.sounds, 1);
+    },
+  );
+
+  testWidgets(
+    'si no llega, el sobre vuelve al buzón, dice qué pasa y se puede probar otra vez',
+    (tester) async {
+      final letters = FakeLetterBox(_letter())
+        ..problem = const AppException('No hay conexión. Prueba otra vez.');
+      final env = buildTestServices(songs: songs);
+      await pumpApp(tester, _with(env.services, letters));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(_mailbox);
+      for (var i = 0; i < 8; i += 1) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('No hay conexión. Prueba otra vez.'), findsOneWidget);
+      expect(_paper, findsNothing);
+
+      letters.problem = null;
+      await tester.tap(_mailbox);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 2000));
+      expect(_paper, findsNothing, reason: 'todavía se está abriendo');
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Una carta de prueba.'), findsOneWidget);
+    },
+  );
+
+  testWidgets('cabe con letra grande en un teléfono pequeño, y tumbado', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    for (final size in const [Size(320, 568), Size(740, 340)]) {
+      tester.view
+        ..physicalSize = size
+        ..devicePixelRatio = 1;
+      final env = buildTestServices(
+        songs: songs,
+        settings: const AppSettings(textScale: 1.3, reduceMotion: true),
+      );
+      await pumpApp(tester, _with(env.services, FakeLetterBox(_letter())));
+      await tester.pumpAndSettle();
+      final bubble = tester.getRect(find.text(_greeting));
+      expect(
+        bubble.top >= 0 && bubble.bottom <= size.height,
+        isTrue,
+        reason: '$size $bubble',
+      );
+      // El bocadillo tapa casi todo el buzón, pero también vale tocarlo a él.
+      await tester.tap(find.text(_greeting));
+      await tester.pumpAndSettle();
+      expect(_paper, findsOneWidget, reason: '$size');
+      await tester.ensureVisible(_gift);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+}
+
+AppServices _with(AppServices services, LetterBox letters) => AppServices(
+  library: services.library,
+  playback: services.playback,
+  collections: services.collections,
+  settings: services.settings,
+  covers: services.covers,
+  letters: letters,
+);

@@ -3,6 +3,7 @@ import 'collections_controller.dart';
 import 'edit_remote.dart';
 import 'covers.dart';
 import 'image_picker.dart';
+import 'letters.dart';
 import 'library_controller.dart';
 import 'playback.dart';
 import 'settings_store.dart';
@@ -37,6 +38,7 @@ class AppServices {
     this.spotify,
     this.authStore,
     this.workerCatalog,
+    this.letters,
     this.clock = DateTime.now,
     // El campo es privado: el getter [covers] lo envuelve con las vistas previas pendientes.
     // ignore: prefer_initializing_formals
@@ -89,6 +91,9 @@ class AppServices {
   /// Cliente del catálogo del Worker (ADR-0052). Opcional en pruebas; en producción la pone main.dart.
   /// Lo usa la pantalla del historial y el flujo de ediciones y buzón.
   final WorkerCatalogClient? workerCatalog;
+
+  /// Las cartas para este teléfono (ADR-0062). Opcional en pruebas: sin él, no se busca ninguna.
+  final LetterBox? letters;
 
   /// Hora actual (saludo de Inicio). Se sustituye en pruebas.
   final DateTime Function() clock;
