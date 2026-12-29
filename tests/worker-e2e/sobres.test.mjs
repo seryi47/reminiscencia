@@ -43,7 +43,9 @@ describe('cartas', () => {
       assert.equal(response.status, 200);
       assert.deepEqual((await response.json()).carta, { id: 'prueba', to: 'Para alguien', from: 'Otra persona', text: LETTER.text, photo: LETTER.photo, list: LETTER.list });
     }
-    assert.equal((await (await call('/api/sobre', { auth: true })).json()).sobres.find((item) => item.id === 'prueba').openedAt, undefined);
+    const saved = (await (await call('/api/sobre', { auth: true })).json()).sobres.find((item) => item.id === 'prueba');
+    assert.equal(saved.openedAt, undefined);
+    assert.deepEqual(saved.openings.map((opening) => opening.by), ['link', 'link'], 'pero quien la escribió puede saberlo');
   });
 
   test('sin el enlace ni el teléfono no se abre', async () => {
@@ -101,8 +103,11 @@ describe('cartas', () => {
     assert.equal(await sees('', 1), null, 'sin decir el teléfono, no: por ahí pasa la web');
     const [saved] = (await ask('/api/sobre', { headers: { 'X-Auth': 'x' } }, 1)).sobres;
     assert.equal(saved.openedAt, '2026-01-01T10:00:00.000Z');
-    assert.deepEqual(saved.openings, ['2026-01-01T10:00:00.000Z', '2026-01-01T10:05:00.000Z', '2026-01-04T10:00:00.000Z', '2026-01-07T10:00:00.000Z']);
-    assert.doesNotMatch(files.get('sobres/indice.json'), /Pixel|X123F|Otro/, 'no se guarda quién la ha abierto');
+    assert.deepEqual(saved.openings, [
+      { at: '2026-01-01T10:00:00.000Z', by: 'other' }, { at: '2026-01-01T10:05:00.000Z', by: 'recipient' },
+      { at: '2026-01-04T10:00:00.000Z', by: 'other' }, { at: '2026-01-07T10:00:00.000Z', by: 'other' },
+    ], 'se sabe cuándo la abrió su teléfono y no otro');
+    assert.doesNotMatch(files.get('sobres/indice.json'), /Pixel|X123F|Otro/, 'el modelo no se guarda');
     // Pasada la fecha manda otra vez la regla de siempre: su teléfono, y una sola vez.
     for (const model of ['Pixel 9', 'SM-X123F']) {
       assert.equal(await sees(model, 7 * DAY), null, model);

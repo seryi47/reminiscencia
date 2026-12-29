@@ -30,7 +30,8 @@ el catálogo y la APK son públicos.
   del primer día. La lista que dejó el regalo antes se quita, si nadie la ha tocado.
 - **O para todos los teléfonos con la app, hasta un día** (`everyoneUntil`, a un mes como mucho). Entonces no se gasta: cada teléfono
   abre la suya. A cambio la puede leer cualquiera que tenga la app, así que lleva fecha de fin para que no se quede puesta por olvido.
-  El índice guarda a qué horas se ha abierto (`openings`), sin decir en qué teléfono. La web no la enseña sin su enlace.
+  El índice guarda cada apertura (`openings`): la hora y si fue en el teléfono de esa persona, en otro o con el enlace, para que quien la
+  escribe sepa si la ha leído. El modelo no se guarda. La web no la enseña sin su enlace.
 - **En la app sale sola una vez, y antes que nada.** Si además hay una versión nueva, no se ofrece ese día: se ofrece al volver a la app.
   Hasta la 1.4.88 el aviso de la versión iba primero. Si se cierra sin abrir la carta, vuelve a salir la próxima vez. Una vez abierta se
   queda guardada en el teléfono.

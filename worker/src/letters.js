@@ -13,7 +13,10 @@
 // hora más (REOPEN_MS) por si se corta la conexión a mitad; después, ese teléfono ya tiene la suya guardada.
 //
 // Con everyoneUntil (una fecha, a un mes como mucho), hasta ese día es para todos los teléfonos con la app: cada uno abre la suya, sin
-// gastarla para los demás. openings son las horas a las que se ha abierto, sin decir en qué teléfono.
+// gastarla para los demás.
+//
+// openings es para que quien la escribe sepa si se ha leído: [{ at, by }], la hora y si fue en el teléfono de esa persona ('recipient'),
+// en otro ('other') o con el enlace ('link'). El modelo no se guarda. Las primeras, del 2026-12-29, son solo la hora.
 
 import { isAuthorized } from './auth.js';
 
@@ -37,9 +40,11 @@ export const isLetterRoute = (path) => path === '/api/sobre' || path === '/api/s
 const readJson = async (bucket, key, fallback) => (await bucket.get(key))?.json() ?? fallback;
 const writeJson = (bucket, key, data) => bucket.put(key, JSON.stringify(data), { httpMetadata: { contentType: 'application/json' } });
 
-/** ¿Es para ese teléfono? El modelo vale por el principio: una letra final distinta es el mismo teléfono de otro país. */
+/** ¿Es el de esa persona? El modelo vale por el principio: una letra final distinta es el mismo teléfono de otro país. */
+const isRecipient = (letter, model) => letter.models.some((prefix) => model.startsWith(prefix));
+/** ¿Le toca la carta a ese teléfono? */
 const isForPhone = (letter, model, now) => model !== '' && (Date.parse(letter.everyoneUntil) > now
-  || (letter.models.some((prefix) => model.startsWith(prefix)) && (!letter.openedAt || now - Date.parse(letter.openedAt) < REOPEN_MS)));
+  || (isRecipient(letter, model) && (!letter.openedAt || now - Date.parse(letter.openedAt) < REOPEN_MS)));
 
 function problemWith(letter, now) {
   if (!LETTER_ID.test(letter?.id ?? '')) return 'id';
@@ -72,12 +77,11 @@ export async function handleLetterRoute(path, request, env, now = Date.now()) {
     const letter = index.find((item) => (byLink ? item.link === asked.enlace : item.id === asked.id && isForPhone(item, model, now)));
     const content = letter && await readJson(bucket, contentKey(letter.id), null);
     if (!content) return json(404, { ok: false, error: 'Esta carta ya no está.' });
-    if (!byLink) {
-      const time = new Date(now).toISOString();
-      letter.openedAt ??= time;
-      letter.openings = [...letter.openings ?? [], time].slice(-OPENINGS_KEPT);
-      await writeJson(bucket, INDEX_KEY, index);
-    }
+    const at = new Date(now).toISOString();
+    if (!byLink) letter.openedAt ??= at;
+    const by = byLink ? 'link' : isRecipient(letter, model) ? 'recipient' : 'other';
+    letter.openings = [...letter.openings ?? [], { at, by }].slice(-OPENINGS_KEPT);
+    await writeJson(bucket, INDEX_KEY, index);
     return json(200, { ok: true, carta: { id: letter.id, to: letter.to, from: letter.from, ...content } });
   }
 
