@@ -130,6 +130,55 @@ const audioState = (page) => page.evaluate(() => {
 const testSong = (n) => `Canción de prueba ${String(n).padStart(2, "0")}`;
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => testSong(from + i));
 
+/**
+ * Conversor de YouTube simulado dentro de la página: el trabajo está listo a la segunda consulta y el WAV (dos minutos) llega en
+ * dos partes; la segunda, cuando la prueba llama a __conversor.soltar(). Con `error`, no acepta el vídeo.
+ */
+const simularConversor = (page, { error = null } = {}) => page.evaluateOnNewDocument((mensaje) => {
+  const RATE = 8000;
+  const [SEGUNDOS, PRINCIPIO] = [120, 30];
+  const conversor = window.__conversor = { convert: 0, status: 0, soltar: null };
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const wav = () => {
+    const bytes = new Uint8Array(44 + SEGUNDOS * RATE);
+    const view = new DataView(bytes.buffer);
+    const text = (at, value) => bytes.set(new TextEncoder().encode(value), at);
+    text(0, "RIFF"); view.setUint32(4, bytes.length - 8, true); text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, RATE, true); view.setUint32(28, RATE, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true);
+    text(36, "data"); view.setUint32(40, SEGUNDOS * RATE, true);
+    for (let i = 44; i < bytes.length; i += 1) bytes[i] = 128 + 40 * Math.sin((i - 44) * 2 * Math.PI * 440 / RATE);
+    return bytes;
+  };
+  const original = window.fetch;
+  window.fetch = async (input, init) => {
+    const { pathname } = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (pathname === "/api/youtube/convert") {
+      conversor.convert += 1;
+      return mensaje ? json({ error: mensaje }, 422) : json({ jobId: "trabajo1" });
+    }
+    if (pathname === "/api/youtube/status") {
+      conversor.status += 1;
+      return json({ status: conversor.status > 1 ? "completed" : "downloading" });
+    }
+    if (pathname === "/api/youtube/download") {
+      const bytes = wav();
+      const corte = 44 + PRINCIPIO * RATE;
+      const cuerpo = new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, corte));
+          conversor.soltar = () => {
+            controller.enqueue(bytes.slice(corte));
+            controller.close();
+          };
+        },
+      });
+      return new Response(cuerpo, { headers: { "Content-Type": "audio/wav", "Content-Length": String(bytes.length) } });
+    }
+    return original.call(window, input, init);
+  };
+}, error);
+
 /** Espera a que suene esa canción: el título del reproductor y el audio en marcha. */
 const waitPlaying = (page, title, testid = "player-title") => page.waitForFunction(
   (id, expected) => document.querySelector(`[data-testid="${id}"]`)?.textContent === expected && !document.getElementById("audio").paused,
@@ -408,11 +457,38 @@ describe("Buscar en YouTube", () => {
       await waitVisible(page, "youtube-results", { context: "resultados de YouTube" });
       assert.equal((await page.$$('[data-testid="youtube-result"]')).length, 2);
       assert.match(await textOf(page, "youtube-results"), /Tema de YouTube uno[\s\S]*Artista Uno · 3:33/);
-      await page.click('[data-testid="youtube-listen"]');
-      await page.waitForSelector('[data-testid="youtube-embed"] iframe', { timeout: 5000 });
-      assert.match(await page.$eval('[data-testid="youtube-embed"] iframe', (el) => el.src), /^https:\/\/www\.youtube-nocookie\.com\/embed\/dQw4w9WgXcQ/);
-      // La descarga empieza con Escuchar; sin el proxy de playlists del servidor de pruebas acaba en error y se puede reintentar.
+    }));
+
+  prueba("Si no se puede preparar, «Escuchar» lo dice, no deja nada a medias en el reproductor y se puede volver a pulsar", () =>
+    withPage(browser, VIEWPORTS.escritorio, async (page) => {
+      await simularConversor(page, { error: "El vídeo no está disponible." });
+      await openApp(page, server.url);
+      await search(page, "cancion inexistente zzqx");
+      await waitVisible(page, "youtube-results", { context: "resultados de YouTube" });
+      await page.$eval('[data-testid="youtube-listen"]', (el) => el.click());
       await page.waitForFunction(() => /Reintentar/.test(document.querySelector('[data-testid="youtube-download"]')?.textContent ?? ""), { timeout: 8000 });
+      assert.equal(await textOf(page, "youtube-status"), "El vídeo no está disponible.");
+      assert.deepEqual(await page.$eval('[data-testid="youtube-listen"]', (el) => [el.textContent, el.getAttribute("aria-disabled")]), ["Escuchar", "false"]);
+      assert.equal(await page.evaluate(() => document.getElementById("audio").getAttribute("src")), null);
+    }));
+
+  prueba("Si mientras se prepara se pone otra canción, la de YouTube no la interrumpe", () =>
+    withPage(browser, VIEWPORTS.escritorio, async (page) => {
+      await simularConversor(page);
+      await openApp(page, server.url);
+      await search(page, "cancion inexistente zzqx");
+      await waitVisible(page, "youtube-results", { context: "resultados de YouTube" });
+      await page.$eval('[data-testid="youtube-listen"]', (el) => el.click());
+      await page.waitForFunction(() => document.querySelector('[data-testid="youtube-listen"]').textContent === "Preparando…");
+      await openCollection(page, FOLDER_A);
+      await playRow(page, 0);
+      await waitPlaying(page, testSong(1));
+      await page.waitForFunction(() => window.__conversor.soltar !== null, { timeout: 10000 });
+      await page.evaluate(() => window.__conversor.soltar());
+      // La descarga sigue su camino (la canción entra en la biblioteca), pero lo que suena no cambia.
+      await page.waitForFunction(() => !document.querySelector('[data-testid="upload-indicator"]').hidden, { timeout: 20000 });
+      await waitPlaying(page, testSong(1));
+      assert.match((await audioState(page)).src, /\/audio\/S0000000000000001\.opus$/);
     }));
 
   prueba("Un registro «en cola» antiguo no impide volver a descargar: no dice «ya se había descargado»", () =>
@@ -422,7 +498,7 @@ describe("Buscar en YouTube", () => {
       await search(page, "cancion inexistente zzqx");
       await waitVisible(page, "youtube-results", { context: "resultados de YouTube" });
       await page.$eval('[data-testid="youtube-download"]', (el) => el.click());
-      // Sin proxy de playlists acaba en error (se intentó de verdad); antes salía «ya se había descargado».
+      // Sin conversor en el servidor de pruebas acaba en error (se intentó de verdad); antes salía «ya se había descargado».
       await page.waitForFunction(() => /Reintentar/.test(document.querySelector('[data-testid="youtube-download"]')?.textContent ?? ""), { timeout: 8000 });
       assert.doesNotMatch(await textOf(page, "youtube-results"), /ya se había descargado/);
     }));
@@ -1415,30 +1491,63 @@ describe("Subir canciones", () => {
     }),
   );
 
-  prueba("El vídeo de «Escuchar» sigue sonando (mismo iframe) al abrirse la hoja de subidas y al publicarse la canción", () =>
+  prueba("«Escuchar» de YouTube suena en el reproductor de siempre, sin ventana de vídeo: con el principio, luego entera, luego la de la biblioteca, y después siguen las demás", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
+      const TEMA = "Tema de YouTube uno";
+      const PUBLICADA = "S00000000000000bb";
+      const cancionDelCorazon = (id) => page.waitForFunction((patron) => {
+        const corazon = document.querySelector('[data-testid="player-like"]');
+        return new RegExp(`^like:player-like:${patron}$`).test(corazon?.dataset.key ?? "") && corazon.getAttribute("aria-pressed") === "true";
+      }, { timeout: 30000 }, id);
+      const sonando = () => page.evaluate(() => { const audio = document.getElementById("audio"); return { src: audio.src, t: audio.currentTime, paused: audio.paused }; });
       subidas.length = 0;
       restaurarCatalogo();
       await prepararPagina(page);
+      await simularConversor(page);
       await openApp(page, server.url);
       await waitServiceWorker(page);
       await page.evaluate(() => { window.__sinRecargar = true; });
       await search(page, "cancion inexistente zzqx");
       await waitVisible(page, "youtube-results", { context: "resultados de YouTube" });
       await page.$eval('[data-testid="youtube-listen"]', (el) => el.click());
-      await page.waitForSelector('[data-testid="youtube-embed"] iframe', { timeout: 5000 });
-      await page.$eval('[data-testid="youtube-embed"] iframe', (el) => { window.__iframe = el; el.dataset.marca = "viva"; });
-      await openUpload(page, VIEWPORTS.escritorio);
-      await uploadWavs(page, ["Tono nuevo.wav"]);
-      publicar({ id: "S00000000000000bb", title: "Tono nuevo" });
-      await toastText(page, "“Tono nuevo” ya está en la biblioteca");
-      await page.keyboard.press("Escape");
-      const estado = await page.evaluate(() => ({
-        igual: window.__iframe === document.querySelector('[data-testid="youtube-embed"] iframe'),
-        conectado: window.__iframe.isConnected,
-        sinRecargar: window.__sinRecargar === true,
-      }));
-      assert.deepEqual(estado, { igual: true, conectado: true, sinRecargar: true });
+      await page.waitForFunction(() => document.querySelector('[data-testid="youtube-listen"]').textContent === "Preparando…"
+        && /Sonará sola en cuanto esté lista\.$/.test(document.querySelector('[data-testid="youtube-status"]').textContent));
+
+      // Ha llegado un cuarto de la canción: ya suena, en la barra de abajo y sin abrir ningún vídeo.
+      await waitPlaying(page, TEMA);
+      await page.waitForFunction(() => document.getElementById("audio").currentTime > 0.4, { timeout: 10000 });
+      assert.equal(await textOf(page, "player-artist"), "Artista Uno");
+      assert.equal(await textOf(page, "player-duration"), "2:00", "la duración es la de la canción, no la de lo que ha llegado");
+      assert.equal(await textOf(page, "youtube-listen"), "Escuchar");
+      assert.deepEqual([page.frames().length, await page.evaluate(() => document.querySelectorAll("iframe, video, object, embed").length)], [1, 0]);
+      await clickTestid(page, "player-like", "Me gusta");
+      const principio = await sonando();
+      assert.match(principio.src, /^blob:/);
+
+      // Llega el resto: sigue por donde iba.
+      await page.evaluate(() => window.__conversor.soltar());
+      await page.waitForFunction((src) => document.getElementById("audio").src !== src && !document.getElementById("audio").paused, { timeout: 10000 }, principio.src);
+      await page.waitForFunction((t) => document.getElementById("audio").currentTime > t, { timeout: 10000 }, principio.t);
+      const entera = await sonando();
+      assert.ok(entera.t < principio.t + 6, `sigue desde donde iba (${principio.t} → ${entera.t})`);
+      assert.equal(await textOf(page, "player-title"), TEMA);
+
+      // Al guardarse la copia y al publicarse, el reproductor pasa a tener esa canción (con su «Me gusta»), sin cortarse.
+      await cancionDelCorazon("L[0-9a-f]{16}");
+      publicar({ id: PUBLICADA, title: TEMA });
+      await toastText(page, `“${TEMA}” ya está en la biblioteca`);
+      await cancionDelCorazon(PUBLICADA);
+      const publicada = await sonando();
+      assert.deepEqual([publicada.src, publicada.paused], [entera.src, false]);
+
+      // Y no se para ahí: después van las demás de la biblioteca. Al volver a pulsar «Escuchar» no se descarga otra vez.
+      await clickTestid(page, "player-next", "siguiente");
+      await waitPlaying(page, testSong(1));
+      await page.$eval('[data-testid="youtube-listen"]', (el) => el.click());
+      await waitPlaying(page, TEMA);
+      assert.match((await sonando()).src, new RegExp(`/audio/${PUBLICADA}\\.opus$`));
+      assert.deepEqual(await page.evaluate(() => [window.__conversor.convert, window.__sinRecargar]), [1, true]);
+      restaurarCatalogo();
     }),
   );
 

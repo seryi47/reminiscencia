@@ -323,6 +323,104 @@ describe('sustituir una canción (copia local → pública)', () => {
   });
 });
 
+describe('una canción que está llegando (partial)', () => {
+  // Lo de YouTube suena con su principio mientras se baja el resto (ADR-0021): 20 s de una canción de 180.
+  const start = track('y', { id: 'yt-aaaaaaaaaaa', audioUrl: 'blob:principio', local: true, partial: true });
+  const whole = { ...start, audioUrl: 'blob:entera', partial: false };
+  const arriving = () => {
+    const all = setup();
+    all.player.load([start, A, B], 0);
+    all.audio.duration = 20;
+    all.audio.emit('loadedmetadata');
+    return all;
+  };
+
+  test('dura lo que la canción, no lo que ha llegado, y con la entera sigue desde donde iba', () => {
+    const { player, audio } = arriving();
+    assert.equal(player.getState().duration, 180);
+    audio.currentTime = 12.5;
+    assert.equal(player.replaceTrack(start.id, whole), true);
+    assert.equal(audio.src, 'blob:entera');
+    assert.equal(audio.currentTime, 12.5);
+    assert.equal(audio.paused, false, 'sigue sonando');
+    assert.equal(player.getState().playing, true);
+    audio.duration = 181.4;
+    audio.emit('loadedmetadata');
+    assert.equal(player.getState().duration, 181.4);
+    audio.finish();
+    assert.equal(player.getState().track.id, A.id, 'al acabar de verdad pasa a la siguiente');
+  });
+
+  test('si se acaba lo que había llegado, espera el resto: no salta a la siguiente ni vuelve al principio', () => {
+    const { player, audio } = arriving();
+    audio.currentTime = 20;
+    audio.finish();
+    assert.equal(player.getState().track.id, start.id);
+    assert.equal(player.getState().playing, true);
+    // Pausar y reanudar durante la espera no la pone desde el principio.
+    const calls = audio.playCalls;
+    player.pause();
+    player.play();
+    assert.equal(audio.playCalls, calls);
+    player.replaceTrack(start.id, whole);
+    assert.equal(audio.currentTime, 20);
+    assert.equal(audio.paused, false);
+  });
+
+  test('en pausa sigue en pausa al llegar entera, y se reanuda en el mismo punto', () => {
+    const { player, audio } = arriving();
+    audio.currentTime = 7;
+    player.pause();
+    player.replaceTrack(start.id, whole);
+    assert.equal(audio.paused, true);
+    assert.equal(audio.currentTime, 7);
+    player.play();
+    assert.equal(audio.paused, false);
+    assert.equal(audio.currentTime, 7);
+  });
+
+  test('saltar a un punto que aún no ha llegado espera y va allí; saltar hacia atrás sigue sonando', () => {
+    const { player, audio } = arriving();
+    player.seekTo(90);
+    audio.currentTime = 20;
+    audio.finish();
+    player.seekTo(5);
+    assert.equal(audio.currentTime, 5);
+    assert.equal(audio.paused, false, 'de vuelta a lo que ya hay, suena');
+    player.seekTo(90);
+    audio.currentTime = 20;
+    audio.finish();
+    player.replaceTrack(start.id, whole);
+    assert.equal(audio.currentTime, 90);
+    assert.equal(audio.paused, false);
+  });
+
+  test('si el resto no llega, al acabarse lo que hay pasa a la siguiente', () => {
+    const lost = { ...start, partial: false };
+    const waiting = arriving();
+    waiting.audio.finish();
+    waiting.player.replaceTrack(start.id, lost);
+    assert.equal(waiting.player.getState().track.id, A.id);
+    assert.equal(waiting.player.getState().playing, true);
+    const sounding = arriving();
+    sounding.audio.currentTime = 6;
+    sounding.player.replaceTrack(start.id, lost);
+    assert.equal(sounding.audio.currentTime, 6, 'lo que suena no se toca');
+    assert.equal(sounding.player.getState().track.id, start.id);
+    sounding.audio.finish();
+    assert.equal(sounding.player.getState().track.id, A.id);
+  });
+
+  test('si ya suena otra, la entera solo cambia su sitio en la cola', () => {
+    const { player, audio } = arriving();
+    player.next();
+    assert.equal(player.replaceTrack(start.id, whole), true);
+    assert.equal(audio.src, A.audioUrl);
+    player.previous();
+    assert.equal(audio.src, 'blob:entera');
+  });
+});
+
 describe('repetir', () => {
   test('repetir toda la cola vuelve al principio al terminar la última', () => {
     const { player, audio } = setup({ repeat: 'all' });

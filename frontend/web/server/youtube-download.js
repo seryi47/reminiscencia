@@ -52,19 +52,6 @@ function validWavPrefix(prefix) {
     && String.fromCharCode(...prefix.subarray(8, 12)) === 'WAVE';
 }
 
-function limitWavStream(stream) {
-  let bytes = 0;
-  return stream.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
-      bytes += chunk.byteLength;
-      if (bytes > MAX_WAV_BYTES) {
-        throw new RangeError('El WAV supera el tamaño máximo permitido.');
-      }
-      controller.enqueue(chunk);
-    },
-  }));
-}
-
 export async function handleDownload(request, { fetchImpl = globalThis.fetch, env = {} } = {}) {
   try {
     if (request.method !== 'GET') throw new YoutubeApiError(405, 'Solo se admite GET.');
@@ -94,17 +81,21 @@ export async function handleDownload(request, { fetchImpl = globalThis.fetch, en
     const upstream = await fetchWithTimeout(fetchImpl, downloadUrl.href, { headers: upstreamHeaders() }, 180_000);
     if (!upstream.ok || !upstream.body) throw new YoutubeApiError(502, 'No se pudo descargar el WAV convertido.');
     const declared = Number(upstream.headers.get('content-length'));
-    if (Number.isFinite(declared) && (declared < MIN_USABLE_WAV_BYTES || declared > MAX_WAV_BYTES)) {
+    if (!(declared >= MIN_USABLE_WAV_BYTES && declared <= MAX_WAV_BYTES)) {
       throw new YoutubeApiError(502, 'El WAV descargado no tiene un tamaño válido.');
     }
     const [probe, stream] = upstream.body.tee();
     const prefix = await readPrefix(probe, 12);
     if (!validWavPrefix(prefix)) throw new YoutubeApiError(502, 'El conversor no devolvió un WAV válido.');
-    return new Response(limitWavStream(stream), {
+    // El audio pasa sin que lo toque el código, y con su tamaño. Contarlo trozo a trozo gastaba unos 500 ms de CPU por canción
+    // y Cloudflare corta la respuesta al pasarse, sin dar error: el 2026-12-29 llegaron a medias 6 de 8 descargas seguidas, y
+    // una canción cortada parece una canción más corta. Con el tamaño declarado, un corte es un error que se ve y se reintenta.
+    const whole = typeof globalThis.FixedLengthStream === 'function' ? stream.pipeThrough(new globalThis.FixedLengthStream(declared)) : stream;
+    return new Response(whole, {
       status: 200,
       headers: {
         'Content-Type': 'audio/wav',
-        ...(Number.isFinite(declared) ? { 'Content-Length': String(declared) } : {}),
+        'Content-Length': String(declared),
         'Cache-Control': 'no-store',
         'Content-Disposition': `attachment; filename="${rawJobId}.wav"`,
       },

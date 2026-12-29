@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
-  embedUrl,
   formatClock,
   normalizeResults,
   searchYoutube,
+  silentWav,
   shouldSearchAutomatically,
   youtubeQuery,
 } from '../../frontend/web/js/youtube-search.js';
+
+import { wavDurationSeconds, wavLayout } from '../../frontend/web/js/views/homeostasia.js';
 
 const reply = (status, body) => async () => ({ ok: status < 400, status, json: async () => body });
 
@@ -31,9 +33,12 @@ describe('cliente de búsqueda en YouTube', () => {
     assert.equal(formatClock(null), '0:00');
   });
 
-  it('solo admite identificadores válidos en el reproductor incrustado', () => {
-    assert.match(embedUrl('dQw4w9WgXcQ'), /^https:\/\/www\.youtube-nocookie\.com\/embed\/dQw4w9WgXcQ\?autoplay=1/);
-    assert.throws(() => embedUrl('../x'), TypeError);
+  it('el silencio con el que se estrena el reproductor es un WAV correcto y muy corto', async () => {
+    const bytes = new Uint8Array(await silentWav().arrayBuffer());
+    const layout = wavLayout(bytes);
+    assert.deepEqual(layout, { byteRate: 8000, blockAlign: 1, dataStart: 44, dataBytes: 400 });
+    assert.equal(wavDurationSeconds(bytes, bytes.length), 0.05);
+    assert.ok(bytes.subarray(44).every((sample) => sample === 128));
   });
 
   it('descarta resultados mal formados o repetidos', () => {

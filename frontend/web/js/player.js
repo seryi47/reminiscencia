@@ -60,6 +60,8 @@ function copyTrack(item) {
     durationS: Number.isFinite(item.durationS) ? item.durationS : null,
     gainDb: Number.isFinite(item.gainDb) ? item.gainDb : null, // normalización de volumen (ADR-0046)
     local: item.local === true,
+    // audioUrl es solo el principio y el resto está llegando: replaceTrack trae la canción entera (ADR-0021).
+    partial: item.partial === true,
   };
 }
 
@@ -153,6 +155,9 @@ export function createPlayer(options = {}) {
   let stallFrom = 0;
   let stallRetries = 0;
   let sourceOnDevice = false;
+  // Con una pista `partial`: si se ha acabado lo que había llegado, y el punto pedido con la barra si aún no ha llegado.
+  let starved = false;
+  let wantedAt = null;
   let cachedUpcoming = null;
   const cleanups = [];
 
@@ -301,6 +306,8 @@ export function createPlayer(options = {}) {
     errored = false;
     clearStallTimer();
     stallRetries = 0;
+    starved = false;
+    wantedAt = null;
     sourceOnDevice = onDevice(track);
     sourceLoaded = Boolean(track && track.audioUrl);
     // Al cambiar de fuente el prefetch anterior queda obsoleto: cancela por si el user saltó manualmente.
@@ -393,13 +400,7 @@ export function createPlayer(options = {}) {
       // Sin elemento que recargar: el siguiente plazo lo trata como error.
     }
     if (at > 0) seekElement(at);
-    let attempt;
-    try {
-      attempt = audio.play();
-    } catch (error) {
-      attempt = Promise.reject(error);
-    }
-    if (attempt && typeof attempt.catch === 'function') attempt.catch(handlePlayFailure);
+    playElement();
     stallFrom = at;
     stallTimer = runtime.setTimeout(onStallTimeout, STALL_TIMEOUT_MS);
   }
@@ -437,6 +438,10 @@ export function createPlayer(options = {}) {
     playing = true;
     updateMediaSession();
     notify();
+    if (!starved) playElement(); // sin más audio, el elemento volvería al principio: sigue cuando llegue el resto
+  }
+
+  function playElement() {
     let attempt;
     try {
       attempt = audio.play();
@@ -483,7 +488,12 @@ export function createPlayer(options = {}) {
     if (!Number.isFinite(value)) return;
     const max = duration > 0 ? duration : Infinity;
     position = Math.min(Math.max(0, value), max);
+    // Un punto que aún no ha llegado: el elemento se queda en lo que hay y se salta allí al llegar el resto.
+    wantedAt = current().track.partial && position > Number(audio.duration) ? position : null;
+    const back = starved && wantedAt === null;
+    if (back) starved = false;
     seekElement(position);
+    if (back && playing) playElement(); // al llegar al final, el elemento se había parado
     notify();
   }
 
@@ -504,8 +514,21 @@ export function createPlayer(options = {}) {
     select(found.index, { autoplay, skipped: found.skipped });
   }
 
+  // La canción que suena era solo su principio y ya ha llegado entera: sigue desde donde iba.
+  function continueWithWhole(track) {
+    const at = wantedAt ?? elementTime();
+    setSource(track);
+    if (at > 0) seekElement(at);
+    position = at;
+    if (playing) playElement();
+  }
+
   function handleEnded() {
     if (destroyed || !current() || !sourceLoaded || errored) return;
+    if (current().track.partial) {
+      starved = true; // no se ha acabado la canción, sino lo que había llegado de ella
+      return;
+    }
     if (repeat === 'one') {
       clearStallTimer();
       position = 0;
@@ -551,7 +574,9 @@ export function createPlayer(options = {}) {
   function onMetadata() {
     if (destroyed || !sourceLoaded) return;
     const value = Number(audio.duration);
-    if (Number.isFinite(value) && value > 0) duration = value;
+    // La duración de un principio de canción no es la de la canción: vale la que trae la pista.
+    const whole = !current()?.track.partial || duration <= 0;
+    if (whole && Number.isFinite(value) && value > 0) duration = value;
     notify();
   }
 
@@ -709,10 +734,15 @@ export function createPlayer(options = {}) {
   /**
    * Sustituye una canción por otra en el contexto y en la cola (por ejemplo, la copia local de una subida por la
    * canción pública). La que está sonando no se corta: el elemento de audio conserva su fuente hasta que se pase a
-   * otra canción (o se vuelva a cargar tras un error, ya con la fuente nueva). Devuelve true si estaba.
+   * otra canción (o se vuelva a cargar tras un error, ya con la fuente nueva). La excepción es una que era solo su principio
+   * (`partial`): con la entera sigue desde donde iba, y si no hay más audio que ese, al acabarse pasa a la siguiente.
+   * Devuelve true si estaba.
    */
   function replaceTrack(oldId, track) {
-    if (destroyed || typeof oldId !== 'string' || !isTrackLike(track) || track.id === oldId) return false;
+    if (destroyed || typeof oldId !== 'string' || !isTrackLike(track)) return false;
+    const arriving = (item) => item?.id === oldId && item.partial;
+    if (track.id === oldId && !seq.some((item) => arriving(item.track))) return false;
+    const before = current()?.track ?? null;
     const next = copyTrack(track);
     let changed = false;
     base = base.map((item) => {
@@ -728,6 +758,10 @@ export function createPlayer(options = {}) {
     }
     if (changed) {
       queueChanged();
+      if (arriving(before) && !next.partial) {
+        if (next.audioUrl !== before.audioUrl) continueWithWhole(next);
+        else if (starved) handleEnded();
+      }
       updateMediaSession();
       notify();
     }

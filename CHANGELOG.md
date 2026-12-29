@@ -1,3 +1,9 @@
+## 2026-12-29: «Escuchar» de YouTube sin ventana de vídeo, y las descargas llegan enteras (web)
+
+- **«Escuchar» ya no abre el vídeo de YouTube.** En la web salía una ventana flotante con su reproductor, y la música se paraba al acabar. Ahora suena en el reproductor de siempre a los 12 segundos, más o menos, y después sigue con el resto de la biblioteca. El botón pone «Preparando…» mientras tanto; si pones otra canción, esa manda.
+- **Una canción de YouTube ya no puede entrar cortada.** El servidor contaba el audio trozo a trozo y Cloudflare lo cortaba al pasarse de tiempo, sin dar error: de 8 descargas seguidas llegaron a medias 6, y lo que llegaba parecía una canción más corta. Ahora el audio pasa tal cual y con su tamaño, y la web comprueba que está entero y, si no, lo vuelve a pedir.
+- **110 títulos limpios.** «KAROL G, Judeline, rusowsky - BbY WOW» de «KAROL G» es ahora «BbY WOW» de «KAROL G, Judeline, rusowsky», y así con todas las que repetían el artista, llevaban «(Official Video)» o tenían de artista un canal. Las nuevas entran ya limpias (ADR-0056).
+
 ## 2026-12-29: una canción encontrada sigue con las demás, y «Vaciar historial» vacía de verdad (web y APK 1.4.86)
 
 - **Si buscas una canción y la pones, la música ya no se para al acabar.** Sigue con el resto de la biblioteca, como si la hubieras tocado en «Todas las canciones», y al llegar al final empieza por el principio: las recién añadidas son las últimas y casi no tenían nada detrás. «Buscar en esta colección» hace lo mismo sin salirse del álbum o de la lista. Antes la cola era solo lo encontrado. En la web y en la app.

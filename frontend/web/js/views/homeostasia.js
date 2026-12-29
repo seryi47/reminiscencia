@@ -32,6 +32,7 @@ const CONFIG = {
   convertCreateAttempts: 6,
   convertCreateGap: 2000,
   pollInterval: 3000,
+  searchPollInterval: 1000, // un vídeo suelto del buscador: quien lo ha pedido está esperando para oírlo
   statusErrorRetries: 5,
   jobTimeout: 240000, // 4 min por pista: antes eran 10 min, pero una pista estancada nos capaba la cola entera
   stallPollsThreshold: 20, // si queuePosition/progress no cambian en 20 polls (~60 s), damos la pista por atascada
@@ -83,6 +84,11 @@ function saveImportRecord(videoId, record) {
 }
 
 function cachedRecord(videoId) { return importRecords()[videoId] ?? null; }
+
+/** El audio de un vídeo ya descargado, si sigue guardado en este navegador; si no, null. */
+export async function youtubeAudio(videoId) {
+  return (await readCachedWav(videoId))?.blob ?? null;
+}
 
 /** Olvida el record de un vídeo (y su marca en memoria), para que vuelva a ser elegible para convertir. */
 function forgetImport(videoId) {
@@ -279,6 +285,9 @@ function retryDelay(error, attempt) {
 
 function conversionStatusLabel({ status, queuePosition, queueLength, progress } = {}) {
   if (status === 'resuming') return 'retomando el trabajo anterior';
+  // Los dos estados propios de nuestro conversor (convert-server/server.py).
+  if (status === 'pending') return 'en cola';
+  if (status === 'downloading') return 'preparando el audio';
   if (status === 'queued') {
     const queue = Number.isSafeInteger(queuePosition) && Number.isSafeInteger(queueLength)
       ? ` (posición ${queuePosition} de ${queueLength})`
@@ -516,9 +525,10 @@ async function crearJob(url, title, signal, deadline, onRetry, traceId, onCreate
 // CONSULTAR ESTADO Y DESCARGAR WAV
 // ==================================================
 
-async function esperarYDescargar(jobId, signal, deadline, onStatus, traceId, videoId) {
+async function esperarYDescargar(jobId, signal, deadline, onStatus, traceId, videoId, { onAudio, pollMs = CONFIG.pollInterval } = {}) {
   let consecutiveStatusErrors = 0;
   let poll = 0;
+  const stallAfter = CONFIG.stallPollsThreshold * CONFIG.pollInterval / pollMs; // el mismo minuto, se pregunte cada cuánto se pregunte
   // Detector de cola estancada (ADR-0044 ampliado 2026-11-24): si yttowav devuelve los mismos valores de progreso
   // durante `stallPollsThreshold` polls seguidos, la pista está atascada en su cola. Antes seguíamos esperando los
   // 10 min completos (ahora 4): una sola pista podrida capaba la lista de 100 de un Mix hasta que llegaba el timeout.
@@ -587,7 +597,7 @@ async function esperarYDescargar(jobId, signal, deadline, onStatus, traceId, vid
       const signature = `${status}|${data.queuePosition ?? ''}|${data.queueLength ?? ''}|${data.progress ?? ''}`;
       if (signature === stallSignature) {
         stallPolls += 1;
-        if (stallPolls >= CONFIG.stallPollsThreshold) {
+        if (stallPolls >= stallAfter) {
           saveImportRecord(videoId, { state: 'failed', jobId: null });
           throw new Error('El conversor se quedó atascado con esta pista. Se salta y se sigue con la siguiente.');
         }
@@ -613,18 +623,7 @@ async function esperarYDescargar(jobId, signal, deadline, onStatus, traceId, vid
       status === 'completed' ||
       status === 'done'
     ) {
-      const download = await fetch(
-        `${CONVERTER_ENDPOINTS.download}?jobId=${encodeURIComponent(jobId)}`,
-        { headers: { Accept: 'audio/wav' }, signal }
-      );
-
-      if (!download.ok) {
-        throw new Error(
-          'No se ha podido descargar el archivo WAV.'
-        );
-      }
-
-      const blob = await download.blob();
+      const blob = await downloadWav(`${CONVERTER_ENDPOINTS.download}?jobId=${encodeURIComponent(jobId)}`, { signal, onAudio });
 
       if (blob.size <= 44) {
         throw new Error(
@@ -653,12 +652,110 @@ async function esperarYDescargar(jobId, signal, deadline, onStatus, traceId, vid
       return blob;
     }
 
-    await sleep(Math.min(CONFIG.pollInterval, deadline - Date.now()), signal);
+    await sleep(Math.min(pollMs, deadline - Date.now()), signal);
   }
 
   throw new Error(
     'Se ha agotado el tiempo de espera de la conversión.'
   );
+}
+
+// ==================================================
+// ESCUCHAR MIENTRAS LLEGA (buscador, ADR-0021)
+// ==================================================
+
+// Un WAV son unos 50 MB y tarda bastante más en bajar que en poder sonar: con unos segundos de audio ya se puede poner.
+const START_MIN_S = 10;
+const PACK_BYTES = 8 * 1024 * 1024;
+
+/** ¿Ha llegado bastante para ponerla sin que tenga que pararse a esperar el resto? Pide unos segundos de canción y que duren
+ *  con holgura más de lo que falta por bajar, al ritmo al que va llegando. */
+export function enoughToPlay({ received, total, byteRate, elapsedMs }) {
+  if (!(received > 0) || !(byteRate > 0)) return false;
+  const ready = received / byteRate;
+  const left = ((total - received) / received) * (elapsedMs / 1000);
+  return ready >= START_MIN_S && ready >= left * 1.5 + 2;
+}
+
+/** Lo que ha llegado de un WAV, como un WAV completo más corto: misma cabecera, con los tamaños de lo que hay. */
+export function wavStart(head, layout, received) {
+  const audioBytes = Math.floor((received - layout.dataStart) / layout.blockAlign) * layout.blockAlign;
+  const header = head.slice(0, layout.dataStart);
+  const view = new DataView(header.buffer);
+  view.setUint32(4, layout.dataStart - 8 + audioBytes, true);
+  view.setUint32(layout.dataStart - 4, audioBytes, true);
+  return { header, audioBytes };
+}
+
+const DOWNLOAD_ATTEMPTS = 3;
+
+/** Baja el WAV hasta tenerlo entero. La descarga puede cortarse sin dar error (el Worker la reenvía sin decir cuánto pesa) y lo
+ *  que llega parece una canción más corta, que pasaría el suelo de 90 s: se compara con lo que declara el propio WAV y, si falta
+ *  audio, se vuelve a pedir. Dos veces el mismo tamaño no es un corte: es una cabecera que declara de más. */
+export async function downloadWav(url, { signal, onAudio, fetchImpl = globalThis.fetch } = {}) {
+  let listen = onAudio && ((audio) => { listen = null; onAudio(audio); });
+  let lastSize = -1;
+  for (let attempt = 1; ; attempt += 1) {
+    const last = attempt === DOWNLOAD_ATTEMPTS;
+    const response = await fetchImpl(url, { headers: { Accept: 'audio/wav' }, signal });
+    if (!response.ok) throw new Error('No se ha podido descargar el archivo WAV.');
+    let blob;
+    try {
+      blob = await readWav(response, listen);
+    } catch (error) {
+      if (last || signal?.aborted || error?.name === 'AbortError') throw error;
+      continue;
+    }
+    const layout = wavLayout(new Uint8Array(await blob.slice(0, 65536).arrayBuffer()));
+    const complete = !layout?.dataBytes || blob.size >= layout.dataStart + layout.dataBytes;
+    if (complete || blob.size === lastSize) return blob;
+    if (last) throw new Error('La descarga del audio se ha cortado varias veces. Prueba otra vez dentro de un rato.');
+    lastSize = blob.size;
+  }
+}
+
+/** Baja un WAV. Con onAudio, avisa una vez con su principio en cuanto ya se puede escuchar. */
+async function readWav(response, onAudio) {
+  if (!onAudio || typeof response.body?.getReader !== 'function') return response.blob();
+  // El Worker reenvía el WAV sin Content-Length: entonces se cuenta con lo que declara la cabecera del propio WAV.
+  let total = Number(response.headers.get('content-length')) || 0;
+  const reader = response.body.getReader();
+  const since = performance.now();
+  const packed = []; // en trozos grandes, que el navegador puede sacar de la memoria
+  let parts = [];
+  let buffered = 0;
+  let received = 0;
+  let head = null;
+  let layout = null;
+  let announced = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    received += value.byteLength;
+    buffered += value.byteLength;
+    if (!announced) {
+      if (!layout && packed.length === 0) {
+        head = new Uint8Array(await new Blob(parts).slice(0, 65536).arrayBuffer());
+        layout = wavLayout(head);
+        if (layout && !(total > 0)) total = layout.dataStart + layout.dataBytes;
+      }
+      const seconds = layout ? (total - layout.dataStart) / layout.byteRate : 0;
+      if (seconds >= MIN_TRANSFER_DURATION_S
+        && enoughToPlay({ received: received - layout.dataStart, total: total - layout.dataStart, byteRate: layout.byteRate, elapsedMs: performance.now() - since })) {
+        announced = true;
+        const { header, audioBytes } = wavStart(head, layout, received);
+        const audio = new Blob([...packed, ...parts]).slice(layout.dataStart, layout.dataStart + audioBytes);
+        onAudio({ blob: new Blob([header, audio], { type: 'audio/wav' }), seconds, partial: true });
+      }
+    }
+    if (buffered >= PACK_BYTES) {
+      packed.push(new Blob(parts));
+      parts = [];
+      buffered = 0;
+    }
+  }
+  return new Blob([...packed, ...parts], { type: 'audio/wav' });
 }
 
 // ==================================================
@@ -672,24 +769,35 @@ export const MIN_TRANSFER_DURATION_S = 90;
 /** Duración real de un WAV en segundos a partir de su cabecera (`byteRate` del trozo «fmt » y bytes reales de «data»), o null
  *  si no se puede leer. No se fía del tamaño que declara la cabecera RIFF, que yttowav puede falsear. Espejo de la APK. */
 export function wavDurationSeconds(head, totalSize) {
+  const layout = wavLayout(head);
+  const dataBytes = layout ? totalSize - layout.dataStart : 0;
+  return dataBytes > 0 ? dataBytes / layout.byteRate : null;
+}
+
+/** De la cabecera de un WAV: bytes por segundo, bytes por muestra (de todos los canales), dónde empieza el audio y cuántos bytes
+ *  de audio declara. null si no se puede leer (o si `head` todavía no llega hasta ahí). */
+export function wavLayout(head) {
   if (head.length < 12 || String.fromCharCode(...head.slice(0, 4)) !== 'RIFF'
     || String.fromCharCode(...head.slice(8, 12)) !== 'WAVE') return null;
   const le32 = (o) => head[o] | (head[o + 1] << 8) | (head[o + 2] << 16) | (head[o + 3] << 24);
   let byteRate = null;
+  let blockAlign = null;
   let dataStart = null;
+  let dataBytes = 0;
   let offset = 12;
   while (offset + 8 <= head.length) {
     const id = String.fromCharCode(...head.slice(offset, offset + 4));
     const size = le32(offset + 4);
     const body = offset + 8;
-    if (id === 'fmt ' && body + 16 <= head.length) byteRate = le32(body + 8);
-    else if (id === 'data') { dataStart = body; break; }
+    if (id === 'fmt ' && body + 16 <= head.length) {
+      byteRate = le32(body + 8);
+      blockAlign = head[body + 12] | (head[body + 13] << 8);
+    } else if (id === 'data') { dataStart = body; dataBytes = Math.max(0, size); break; }
     if (size <= 0) break;
     offset = body + size + (size % 2); // los trozos se alinean a bytes pares
   }
   if (!byteRate || byteRate <= 0 || dataStart === null) return null;
-  const dataBytes = totalSize - dataStart;
-  return dataBytes > 0 ? dataBytes / byteRate : null;
+  return { byteRate, blockAlign: blockAlign || 1, dataStart, dataBytes };
 }
 
 /** Errores que NO son de red ni de cuota, sino de «candidato equivocado» (vídeo borrado, geo-bloqueado, o el conversor
@@ -791,8 +899,9 @@ async function _convertirCancionUnaVez(item, index, total, signal, onRetry, onSt
       if (pendingJob) {
         onStatus?.({ status: 'resuming' });
       }
+      const listen = { onAudio: item.onAudio, pollMs: item.pollMs };
       try {
-        return await esperarYDescargar(jobId, signal, deadline, onStatus, traceId, videoId);
+        return await esperarYDescargar(jobId, signal, deadline, onStatus, traceId, videoId, listen);
       } catch (error) {
         // Rescate 404 (ampliado 2026-11-25): yttowav devuelve 404 en /api/status para jobs recién creados cuando satura su
         // cupo de concurrencia por IP (acepta /api/convert y devuelve jobId OK pero descarta el job en el backend). Pasaba
@@ -802,11 +911,13 @@ async function _convertirCancionUnaVez(item, index, total, signal, onRetry, onSt
         if (error?.status === 404 && !signal?.aborted) {
           try { await sleep(5000, signal); } catch { throw error; }
           const freshJobId = await createFreshJob();
-          return esperarYDescargar(freshJobId, signal, Date.now() + CONFIG.jobTimeout, onStatus, traceId, videoId);
+          return esperarYDescargar(freshJobId, signal, Date.now() + CONFIG.jobTimeout, onStatus, traceId, videoId, listen);
         }
         throw error;
       }
     })();
+
+    item.onAudio?.({ blob, seconds: null, partial: false });
 
     const filename =
       `${sanitizeFilename(item.title)}.wav`;
@@ -986,10 +1097,12 @@ async function convertirPlaylist(items, onProgress, signal, onBatch) {
 // IMPORTAR UN VÍDEO SUELTO (buscador, ADR-0021)
 // ==================================================
 
-/** Importa un vídeo de YouTube por el mismo camino que pegar su URL en Homeostasia: lee título y artista con el proxy,
- *  convierte a WAV y lo entrega a la cola de subidas, donde se pasa a Opus y se publica.
- *  Devuelve 'queued' si lo ha añadido a la cola o 'already' si ya estaba hecho o en marcha. Lanza Error si falla. */
-export async function importYoutubeVideo(ctx, url, { signal, onStatus, fallbackArtist = '' } = {}) {
+/** Importa un vídeo encontrado en el buscador por el mismo camino que Homeostasia: lo convierte a WAV y lo entrega a la cola de
+ *  subidas, donde se pasa a Opus y se publica. El título y el artista son los de la búsqueda: no hace falta volver a preguntarlos.
+ *  onAudio({ blob, seconds, partial }) da el audio para escucharlo sin esperar a que se publique: primero su principio
+ *  (`partial`, con los segundos que dura entera), en cuanto puede sonar sin cortes, y después la canción completa.
+ *  Devuelve 'queued' si la ha añadido a la cola o 'already' si ya estaba en marcha. Lanza Error si falla. */
+export async function importYoutubeVideo(ctx, url, { title = '', artist = '', signal, onStatus, onAudio } = {}) {
   if (!validateYoutubeImportUrl(url)) throw new Error('La URL de YouTube no es válida.');
   const videoId = getVideoId(url);
   // Un registro «en cola» de otra sesión no prueba que la canción esté en la biblioteca (la subida pudo no terminar):
@@ -999,10 +1112,8 @@ export async function importYoutubeVideo(ctx, url, { signal, onStatus, fallbackA
   }
   completedVideos.delete(videoId);
   if (cachedRecord(videoId)?.state === 'queued') saveImportRecord(videoId, { state: 'retry' });
-  onStatus?.('Leyendo YouTube…');
-  const { items, album } = await listarPlaylist(url, signal);
-  if (items.length === 0) throw new Error('No se han encontrado canciones en YouTube.');
-  const result = await convertirPlaylist(items, ({ retryAttempt, retryInSeconds, conversionStatus }) => {
+  const item = { url, title: title || 'audio', artist, onAudio, pollMs: CONFIG.searchPollInterval };
+  const result = await convertirPlaylist([item], ({ retryAttempt, retryInSeconds, conversionStatus }) => {
     if (retryAttempt) {
       onStatus?.(`El conversor está saturado. Reintento ${retryAttempt}/${CONFIG.convertCreateAttempts} en ${retryInSeconds} s.`);
     } else if (conversionStatus) {
@@ -1013,13 +1124,11 @@ export async function importYoutubeVideo(ctx, url, { signal, onStatus, fallbackA
     if (result.errors.length > 0) throw result.errors[0].error ?? new Error('No se pudo convertir la canción.');
     return 'already';
   }
-  // Si el proxy no da artista, vale el canal del resultado de la búsqueda.
-  const trackArtists = result.trackArtists.map((artist) => artist || fallbackArtist);
-  await ctx.addUploads(result.files, { album, trackArtists });
-  result.completedIds.forEach((id) => {
-    completedVideos.add(id);
-    saveImportRecord(id, { state: 'queued' });
-  });
+  // Con esto, la copia que se guarda al subirla se reconoce como la que se está escuchando (onCopy de app.js).
+  for (const file of result.files) file.youtubeId = videoId;
+  await ctx.addUploads(result.files, { album: null, trackArtists: result.trackArtists });
+  completedVideos.add(videoId);
+  saveImportRecord(videoId, { state: 'queued' });
   return 'queued';
 }
 

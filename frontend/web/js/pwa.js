@@ -8,12 +8,11 @@ const SW_SCOPE = '/';
 /** Aviso de versión nueva cuando hay algo cargado en el reproductor (va con el botón «Recargar»). */
 export const UPDATE_NOTICE = 'Hay una versión nueva de Reminiscencia.';
 
-/** ¿Hay algo cargado en la página? Una canción en el elemento de audio (sonando o en pausa) o el vídeo de «Escuchar»
- *  de YouTube. */
+/** ¿Hay algo cargado en la página? Una canción en el elemento de audio: sonando, en pausa o preparándose («Escuchar» de YouTube). */
 export function pageHasMedia(doc = globalThis.document) {
   if (!doc) return false;
   const audio = doc.getElementById('audio');
-  return Boolean(audio?.getAttribute('src')) || Boolean(doc.querySelector('.yt-dock'));
+  return Boolean(audio?.getAttribute('src'));
 }
 
 /**

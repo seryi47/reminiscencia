@@ -88,6 +88,7 @@ import { refreshSearchResults, renderSearch } from './views/search.js';
 import { downloadState, paintDownloadButton, renderCollection } from './views/collection.js';
 import { libraryPanel, renderLibraryPage, renderSection } from './views/library.js';
 import { mountPlayerUi } from './views/player-ui.js';
+import { silentWav } from './youtube-search.js';
 // Hojas modales cargadas BAJO DEMANDA (ADR-0049): solo se ejecuta la descarga/parse cuando el usuario toca el botón
 // correspondiente. Ahorro de ~37 KB gzip + 4 peticiones en el primer paint. Tras el primer click se queda en caché del
 // service worker y el segundo abrir es instantáneo.
@@ -529,10 +530,15 @@ function trackOf(song) {
     durationS: song.durationS,
     gainDb: song.gainDb, // normalización de volumen (ADR-0046)
     local: song.local,
+    partial: song.partial, // solo «Escuchar» de YouTube: el principio de una canción que aún está llegando
   };
 }
 
+// Cuántas veces se ha pedido poner algo: una canción de YouTube que se estaba preparando no interrumpe lo que se pida después.
+let playOrders = 0;
+
 function playSongs(songs, index, { contextId = null } = {}) {
+  playOrders += 1;
   const name = getContext(contextId)?.title ?? EXTRA_CONTEXT_NAMES[contextId] ?? '';
   rememberContext(contextId);
   player.load(songs.map(trackOf), index, { contextId, contextName: name, autoplay: true });
@@ -544,6 +550,72 @@ function playSongs(songs, index, { contextId = null } = {}) {
  *  hubiera pulsado en ella: antes la cola era solo lo encontrado y la música se paraba. */
 function playFound(song, contextId = 'canciones') {
   playSongs(queueFrom(getContext(contextId)?.songs ?? [], song), 0, { contextId });
+}
+
+// ---- «Escuchar» de YouTube (ADR-0021): suena en el reproductor de siempre; el vídeo no se abre nunca ----
+
+const youtubeTrackId = (videoId) => `yt-${videoId}`;
+// La que está en la cola mientras no es una canción de la biblioteca, y las que ya lo son: vídeo → id de la copia o de la publicada.
+let youtubeSong = null;
+const youtubeSongs = new Map();
+
+/** Pone el audio de un vídeo y después sigue con las demás de la biblioteca, como playFound. Con `partial`, `blob` es solo el
+ *  principio de la canción y completeYoutube trae el resto. */
+function playYoutube({ videoId, title, artist, durationS, blob, partial = false }) {
+  const previous = youtubeSong;
+  youtubeSong = { id: youtubeTrackId(videoId), title, artist, audio: URL.createObjectURL(blob), folderId: null, durationS, local: true, partial };
+  playSongs([youtubeSong, ...state.catalog.songs], 0, { contextId: 'canciones' });
+  if (previous) URL.revokeObjectURL(previous.audio);
+}
+
+/** Ha llegado entera: si está sonando, sigue desde donde iba. Sin `blob`, no va a llegar más que lo que hay. */
+function completeYoutube(videoId, blob = null) {
+  if (youtubeSong?.id !== youtubeTrackId(videoId) || !youtubeSong.partial) return;
+  const start = youtubeSong.audio;
+  youtubeSong = { ...youtubeSong, partial: false, audio: blob ? URL.createObjectURL(blob) : start };
+  const queued = player.replaceTrack(youtubeSong.id, trackOf(youtubeSong));
+  if (blob) URL.revokeObjectURL(start);
+  if (!queued) releaseYoutube();
+}
+
+function releaseYoutube() {
+  URL.revokeObjectURL(youtubeSong.audio);
+  youtubeSong = null;
+}
+
+/** Ya hay copia de la canción de un vídeo (se está subiendo): el reproductor pasa a tener esa canción sin cortar lo que suena, y
+ *  un «Me gusta» dado mientras tanto se queda en ella. */
+async function adoptYoutube(videoId, song) {
+  youtubeSongs.set(videoId, song.id);
+  const id = youtubeTrackId(videoId);
+  if (youtubeSong?.id === id) player.replaceTrack(id, trackOf({ ...song, artist: song.artist || youtubeSong.artist }));
+  if (!state.likes.has(id)) return;
+  await library.replaceSong(id, song.id);
+  await refreshLibrary();
+}
+
+/** ¿Se puede oír ya la canción de ese vídeo, porque está en el reproductor o en la biblioteca? Si se puede, la pone. */
+function resumeYoutube(videoId) {
+  const song = state.catalog.songById.get(youtubeSongs.get(videoId));
+  const current = player.getState().track?.id;
+  if (current === youtubeTrackId(videoId) || (song && current === song.id)) player.play();
+  else if (song) playFound(song);
+  else return false;
+  return true;
+}
+
+/** Safari y el iPhone solo dejan sonar lo que se pide en el mismo toque, y lo de YouTube tarda unos segundos en estar listo: con
+ *  el reproductor vacío se le da ahora un instante de silencio, y así después puede empezar solo. Devuelve cómo deshacerlo. */
+function primeAudio() {
+  if (player.getState().track) return () => {};
+  const audio = document.getElementById('audio');
+  const url = URL.createObjectURL(silentWav());
+  audio.src = url;
+  audio.play().catch(() => {});
+  return () => {
+    URL.revokeObjectURL(url);
+    if (audio.src === url) audio.removeAttribute('src');
+  };
 }
 
 function playContext(contextId) {
@@ -618,6 +690,8 @@ function onPlayerChange(playerState) {
   syncPlaying();
   savePlayerPrefs(playerState);
   if (retiredCopies.size > 0) deleteRetiredCopies();
+  // El audio de YouTube son decenas de MB: se suelta cuando ya no suena y en la cola está la canción de verdad.
+  if (youtubeSong && document.getElementById('audio').src !== youtubeSong.audio && youtubeSongs.has(youtubeSong.id.slice(3))) releaseYoutube();
 }
 
 // ---------------------------------------------------------------------------
@@ -1269,6 +1343,15 @@ const ctx = {
   toggleContext,
   playSongs,
   playFound,
+  playYoutube,
+  completeYoutube,
+  resumeYoutube,
+  primeAudio,
+  playOrder: () => playOrders,
+  playEntry: (key) => {
+    playOrders += 1;
+    player.playEntry(key);
+  },
   shufflePlayContext,
   toggleShuffle: () => player.setShuffle(!player.getState().shuffle),
   cycleRepeat: () => player.setRepeat(nextRepeatMode(player.getState().repeat)),
@@ -1495,6 +1578,7 @@ async function applyPublished(found, songs) {
   for (const { localId, songId, audio } of replaced) {
     const publicSong = state.catalog.songById.get(songId);
     if (publicSong) player.replaceTrack(localId, trackOf(publicSong));
+    for (const [videoId, id] of youtubeSongs) if (id === localId) youtubeSongs.set(videoId, songId);
     try {
       await library.replaceSong(localId, songId);
     } catch (error) {
@@ -1594,10 +1678,15 @@ function createUploads(auth) {
         })
       : songsFetcher((url, init) => fetch(url, init), DATA_URLS.songs),
     currentIds: () => state.publicSongs.map((song) => song?.id),
-    onCopy: (song) => {
+    onCopy: (song, file) => {
       // La canción sale ya en la biblioteca, con la etiqueta «Publicándose…», y se puede escuchar.
       state.localSongs = [...state.localSongs, song];
       rebuildCatalog();
+      if (file?.youtubeId) {
+        adoptYoutube(file.youtubeId, state.catalog.songById.get(song.id)).catch((error) => {
+          console.error('Reminiscencia: no se ha podido pasar el «Me gusta» a la canción descargada.', error);
+        });
+      }
       if (state.ready) render();
     },
     onPublished: applyPublished,
@@ -1985,7 +2074,7 @@ async function start() {
   if (openTransferirOnLoad) lazyOpenTransferir(ctx);
 
   registerPwa({
-    // Con una canción cargada (sonando o en pausa) o el vídeo de YouTube abierto, una versión nueva no recarga la página.
+    // Con una canción cargada (sonando o en pausa) o preparándose («Escuchar»), una versión nueva no recarga la página.
     hasMedia: () => Boolean(player?.getState().track) || pageHasMedia(),
     onUpdate: showUpdateNotice,
   }).catch(() => {});

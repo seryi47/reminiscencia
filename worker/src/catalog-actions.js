@@ -12,7 +12,7 @@
 
 import { isPublic } from './catalog.js';
 import { findSongByFingerprint } from './recognize-lookup.js';
-import { cleanIncomingSong } from '../../frontend/web/server/clean-incoming-song.js';
+import { cleanIncomingSong, knownArtists } from '../../frontend/web/server/clean-incoming-song.js';
 import { isPossibleDuplicate } from '../../frontend/web/js/duplicates.js';
 
 const HEX = '0123456789abcdef';
@@ -518,16 +518,17 @@ export async function addBuzonSongs(catalog, songs, opts = {}) {
   };
   // Ver nota en el JSDoc: el filtro acústico sólo corre con batches de 1 canción, para acotar subrequests a D1.
   const fingerprintFilterEnabled = songs.length === 1;
+  const knownAs = knownArtists(next.songs);
   for (const [index, incoming] of songs.entries()) {
     // Fix 2026-12-25 (import YT «Los del Espacio»): aplicamos clean_song mínimo para no publicar títulos del tipo
     // «Los Del Espacio - LIT killah, Duki, Emilia, …» con artist="Desconocido". Antes lo hacía buzon.yml retirado
-    // (ADR-0032), ahora lo hace el Worker. La limpieza solo rellena artist cuando viene vacío/"Desconocido" y
-    // nunca pisa valores reales. Admite `channel` opcional (del proxy YouTube) para desambiguar el split.
+    // (ADR-0032), ahora lo hace el Worker. Con el artista puesto, solo quita del título lo que lo
+    // repite («KAROL G, Judeline - BbY WOW»). Admite `channel` opcional (del proxy YouTube) para desambiguar el split.
     const cleaned = cleanIncomingSong({
       title: incoming?.title,
       artist: incoming?.artist,
       channel: incoming?.channel,
-    });
+    }, { knownAs });
     const title = trimmed(cleaned.title);
     const cleanedArtist = trimmed(cleaned.artist);
     if (!title) throw new ActionError(400, 'buzon: una canción no tiene título.');

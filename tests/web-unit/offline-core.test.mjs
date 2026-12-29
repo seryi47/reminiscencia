@@ -1060,15 +1060,11 @@ describe('guardado sin conexión (pwa.js)', () => {
     }
   });
 
-  test('pageHasMedia: audio con fuente o vídeo de YouTube abierto', () => {
-    const doc = (src, dock) => ({
-      getElementById: () => ({ getAttribute: (name) => (name === 'src' ? src : null) }),
-      querySelector: () => (dock ? {} : null),
-    });
-    assert.equal(pageHasMedia(doc(null, false)), false);
-    assert.equal(pageHasMedia(doc('', false)), false);
-    assert.equal(pageHasMedia(doc('audio/S1.opus', false)), true);
-    assert.equal(pageHasMedia(doc(null, true)), true);
+  test('pageHasMedia: audio con fuente', () => {
+    const doc = (src) => ({ getElementById: () => ({ getAttribute: (name) => (name === 'src' ? src : null) }) });
+    assert.equal(pageHasMedia(doc(null)), false);
+    assert.equal(pageHasMedia(doc('')), false);
+    assert.equal(pageHasMedia(doc('audio/S1.opus')), true);
     assert.equal(pageHasMedia(null), false);
   });
 

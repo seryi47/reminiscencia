@@ -165,7 +165,7 @@ export function mountPlayerUi(ctx, { bar, mini, nowPanel }) {
     ];
     if (nowPlaying) return el('li', { class: 'queue-row' }, ...content);
     return el('li', {},
-      el('button', { type: 'button', class: 'queue-row queue-button', 'aria-label': `Reproducir ${track.title}`, 'data-testid': testid, on: { click: () => player.playEntry(key) } }, ...content));
+      el('button', { type: 'button', class: 'queue-row queue-button', 'aria-label': `Reproducir ${track.title}`, 'data-testid': testid, on: { click: () => ctx.playEntry(key) } }, ...content));
   }
 
   // ---- Panel derecho: «Reproduciendo» o «Cola» ----

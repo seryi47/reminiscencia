@@ -496,7 +496,7 @@ function writeStorage(storage, value) {
  * - discardUpload(id): borra del servidor lo que llegó a esa carpeta (clearAll); onDiscardFailed() si con alguna no se pudo
  * - fetchSongs() → la lista de /data/songs.json, leída sin caché
  * - currentIds() → ids que ya conoce la app (si no se puede leer songs.json antes de subir)
- * - onCopy(song), onPublished([{ item, song }], songs), onChange(items)
+ * - onCopy(song, file), onPublished([{ item, song }], songs), onChange(items)
  * - storage (localStorage), now, setTimer, clearTimer, newKey, newUploadId, pollMs, maxWaitMs, savedPauseMs,
  *   maxParallelSends
  */
@@ -679,7 +679,7 @@ export function createUploadTracker(deps = {}) {
             if (song?.id && entry.dropped) await dropCopy(song.id);
             else if (song?.id) {
               entry.item = { ...entry.item, localId: song.id };
-              onCopy(song);
+              onCopy(song, entry.file);
             }
           } catch (error) {
             console.warn('Reminiscencia: no se ha podido guardar la copia local de la subida.', error);

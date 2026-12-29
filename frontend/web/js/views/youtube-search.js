@@ -1,10 +1,10 @@
 // Resultados de YouTube dentro del buscador (ADR-0021). Aparecen debajo de los de la biblioteca: solos si la biblioteca
-// no tiene la canción y, si la tiene, al pulsar «Buscar en YouTube». «Escuchar» abre el reproductor incrustado de YouTube y
-// empieza la descarga; «Descargar» solo la descarga. La descarga es la de Homeostasia (importYoutubeVideo).
+// no tiene la canción y, si la tiene, al pulsar «Buscar en YouTube». «Escuchar» descarga la canción y la pone en el reproductor
+// de siempre en cuanto hay bastante audio, y después sigue la biblioteca; el vídeo no se abre nunca. «Descargar» solo la descarga.
+// La descarga es la de Homeostasia (importYoutubeVideo).
 
 import {
   YOUTUBE_MIN_QUERY,
-  embedUrl,
   formatClock,
   searchYoutube,
   shouldSearchAutomatically,
@@ -12,7 +12,7 @@ import {
 } from '../youtube-search.js';
 import { el } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
-import { importYoutubeVideo } from './homeostasia.js';
+import { importYoutubeVideo, youtubeAudio } from './homeostasia.js';
 
 const DEBOUNCE_MS = 700;
 const CACHE_LIMIT = 30;
@@ -22,37 +22,21 @@ const cache = new Map();
 const downloads = new Map();
 let session = null;
 
-// El vídeo vive en un panel fijo fuera de los resultados: si el buscador se repinta (por ejemplo al abrirse «Subir
-// canciones» al empezar la descarga), el iframe no se destruye y la canción no se corta.
-const dock = { id: null, node: null };
+// Lo último que se ha pedido escuchar y aún se está preparando: { id, order, unprime }. `order` es la cuenta de lo que se ha
+// pedido poner (ctx.playOrder): si entretanto se pone otra cosa, esta ya no suena sola.
+let waiting = null;
+const isWaiting = (ctx, id) => waiting?.id === id && waiting.order === ctx.playOrder();
 
-function closeDock() {
-  dock.node?.remove();
-  dock.node = null;
-  dock.id = null;
-  for (const button of document.querySelectorAll('.yt-listen')) button.lastChild.textContent = 'Escuchar';
+function stopWaiting(id) {
+  if (waiting?.id !== id) return;
+  waiting.unprime();
+  waiting = null;
 }
 
-function openDock(ctx, item) {
-  closeDock();
-  // La música de la biblioteca se pausa para no sonar a la vez que el vídeo.
-  ctx.player?.pause?.();
-  dock.id = item.id;
-  dock.node = el('div', { class: 'yt-dock', role: 'region', 'aria-label': 'Reproductor de YouTube', 'data-testid': 'youtube-embed' },
-    el('div', { class: 'yt-dock-bar' },
-      el('p', { class: 'yt-dock-title' }, item.title),
-      el('button', { type: 'button', class: 'button button-text button-small', 'aria-label': 'Cerrar el reproductor de YouTube', on: { click: closeDock } }, 'Cerrar')),
-    el('iframe', {
-      src: embedUrl(item.id),
-      title: `Vídeo de YouTube: ${item.title}`,
-      allow: 'autoplay; encrypted-media; picture-in-picture',
-      allowfullscreen: true,
-      referrerpolicy: 'strict-origin-when-cross-origin',
-    }));
-  document.body.append(dock.node);
-  for (const button of document.querySelectorAll('.yt-listen')) {
-    button.lastChild.textContent = button.closest('.yt-row')?.dataset.videoId === item.id ? 'Cerrar' : 'Escuchar';
-  }
+// Fila → su función de pintar. Un vídeo puede tener una fila nueva si el buscador se ha repintado a media descarga.
+const painters = new WeakMap();
+function repaintRows() {
+  for (const row of document.querySelectorAll('.yt-row')) painters.get(row)?.();
 }
 
 function remember(query, items) {
@@ -162,24 +146,38 @@ function resultRow(ctx, item) {
     status, progress);
 
   const paint = () => {
-    listen.lastChild.textContent = dock.id === item.id ? 'Cerrar' : 'Escuchar';
+    const preparing = isWaiting(ctx, item.id);
+    listen.setAttribute('aria-disabled', String(preparing));
+    listen.lastChild.textContent = preparing ? 'Preparando…' : 'Escuchar';
     const state = downloads.get(item.id);
     download.disabled = state?.state === 'running' || state?.state === 'queued';
     download.lastChild.textContent = state?.state === 'queued' ? 'En cola' : state?.state === 'running' ? 'Descargando…' : state?.state === 'error' ? 'Reintentar' : 'Descargar';
-    status.textContent = state?.message ?? '';
+    const text = [state?.message, preparing ? 'Sonará sola en cuanto esté lista.' : ''].filter(Boolean).join(' ');
+    if (status.textContent !== text) status.textContent = text; // es una región viva: solo se anuncia lo que cambia
     progress.hidden = state?.state !== 'queued';
+  };
+
+  const play = (audio) => {
+    stopWaiting(item.id);
+    ctx.playYoutube({ videoId: item.id, title: item.title, artist: item.artist, durationS: audio.seconds ?? item.durationS, blob: audio.blob, partial: audio.partial });
   };
 
   const startDownload = async () => {
     if (downloads.get(item.id)?.state === 'running' || downloads.get(item.id)?.state === 'queued') return;
     downloads.set(item.id, { state: 'running', message: 'Preparando la descarga…' });
-    paint();
+    repaintRows();
     try {
       const result = await importYoutubeVideo(ctx, item.url, {
-        fallbackArtist: item.artist ?? '',
+        title: item.title,
+        artist: item.artist ?? '',
         onStatus: (message) => {
           downloads.set(item.id, { state: 'running', message });
-          if (row.isConnected) paint();
+          repaintRows();
+        },
+        onAudio: (audio) => {
+          if (isWaiting(ctx, item.id)) play(audio);
+          else if (!audio.partial) ctx.completeYoutube(item.id, audio.blob);
+          repaintRows();
         },
       });
       downloads.set(item.id, {
@@ -190,21 +188,33 @@ function resultRow(ctx, item) {
       });
     } catch (error) {
       downloads.set(item.id, { state: 'error', message: error?.message || 'No se pudo descargar la canción.' });
+      ctx.completeYoutube(item.id); // si sonaba su principio, no va a llegar más
     }
-    if (row.isConnected) paint();
+    stopWaiting(item.id);
+    repaintRows();
   };
 
-  const toggleEmbed = () => {
-    if (dock.id === item.id) closeDock();
-    else openDock(ctx, item);
+  const listenNow = async () => {
+    if (isWaiting(ctx, item.id) || ctx.resumeYoutube(item.id)) return;
+    if (waiting) stopWaiting(waiting.id);
+    waiting = { id: item.id, order: ctx.playOrder(), unprime: ctx.primeAudio() };
+    repaintRows();
+    if (downloads.get(item.id)?.state === 'queued') {
+      // Descargada hace un momento y todavía convirtiéndose para subirla: su audio está en este navegador.
+      const blob = await youtubeAudio(item.id);
+      if (blob) {
+        if (isWaiting(ctx, item.id)) play({ blob, partial: false });
+        repaintRows();
+        return;
+      }
+      downloads.delete(item.id);
+    }
+    startDownload();
   };
 
-  listen.addEventListener('click', () => {
-    const opening = dock.id !== item.id;
-    toggleEmbed();
-    if (opening) startDownload();
-  });
+  listen.addEventListener('click', listenNow);
   download.addEventListener('click', startDownload);
+  painters.set(row, paint);
   paint();
   return row;
 }

@@ -57,10 +57,8 @@ describe("_headers: Content-Security-Policy (ADR-0034)", () => {
     assert.deepEqual(directives.get("default-src"), ["'self'"]);
     assert.deepEqual(directives.get("object-src"), ["'none'"]);
     assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
-    // Solo el reproductor incrustado de YouTube sin cookies (buscador de la WEB, ADR-0021). Nota:
-    // en la APK retiramos este embed el 2026-12-20 (YoutubeEmbedDock); la web lo mantiene porque
-    // el buscador propio lo sigue mostrando como preview.
-    assert.deepEqual(directives.get("frame-src"), ["https://www.youtube-nocookie.com"]);
+    // Ningún vídeo incrustado: «Escuchar» de YouTube suena en el reproductor de siempre (ADR-0021).
+    assert.deepEqual(directives.get("frame-src"), ["'none'"]);
   });
 
   it("script-src admite blob: y wasm-unsafe-eval para ffmpeg-wasm del recortador (ADR-0053) + Cloudflare Analytics", () => {

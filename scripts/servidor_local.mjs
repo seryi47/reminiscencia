@@ -52,7 +52,7 @@ const readBody = async (request) => {
  * `env` tiene los buckets del Worker (PRIVATE_BUCKET y PUBLIC_BUCKET) para prepararlos y mirarlos desde Node; `log` es la
  * lista de peticiones atendidas: { method, path, status, ms }. `workerDir` permite probar otra copia del Worker.
  */
-export async function startLocalServer({ port = 0, delayMs = 0, songs = [], folders = [], onLog = () => {}, workerDir = path.join(ROOT, 'worker') } = {}) {
+export async function startLocalServer({ port = 0, delayMs = 0, songs = [], folders = [], onLog = () => {}, workerDir = path.join(ROOT, 'worker'), convertUpstreams = '' } = {}) {
   const workdir = await mkdtemp(path.join(tmpdir(), 'reminiscencia-local-'));
   // Uno detrás de otro: la primera vez, npx descarga wrangler, y dos descargas a la vez en la misma carpeta se estorban.
   const { Miniflare, convertV4MiniflareOptions } = await loadMiniflare();
@@ -74,7 +74,7 @@ export async function startLocalServer({ port = 0, delayMs = 0, songs = [], fold
     r2Buckets: ['PRIVATE_BUCKET', 'PUBLIC_BUCKET'],
     d1Databases: { RECOGNIZE_DB: 'local' },
     bindings: {
-      AUTH_PASSWORD: LOCAL_AUTH, ALLOW_LOCALHOST: '1', R2_ACCOUNT_ID: ACCOUNT, R2_ACCESS_KEY_ID: 'local', R2_SECRET_ACCESS_KEY: 'local', CONVERT_UPSTREAMS: '', YOUTUBE_UPSTREAMS: '', NTFY_TOPIC: '',
+      AUTH_PASSWORD: LOCAL_AUTH, ALLOW_LOCALHOST: '1', R2_ACCOUNT_ID: ACCOUNT, R2_ACCESS_KEY_ID: 'local', R2_SECRET_ACCESS_KEY: 'local', CONVERT_UPSTREAMS: convertUpstreams, YOUTUBE_UPSTREAMS: '', NTFY_TOPIC: '',
     },
   }));
   const upstream = await mf.ready;
@@ -128,8 +128,8 @@ export async function startLocalServer({ port = 0, delayMs = 0, songs = [], fold
       response.end();
       finish(answer.status);
     } catch (error) {
-      if (!response.headersSent) response.writeHead(502);
-      response.end();
+      // A medias, se corta la conexión: cerrarla como si hubiera terminado escondería el corte.
+      if (response.headersSent) response.destroy(); else response.writeHead(502).end();
       finish(abort.signal.aborted ? 499 : 502);
       if (!abort.signal.aborted) console.error('servidor local:', request.method, url.pathname, error?.message ?? error);
     }

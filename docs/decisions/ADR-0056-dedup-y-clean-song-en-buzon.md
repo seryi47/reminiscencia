@@ -5,6 +5,8 @@ Estado: aceptado
 
 > **Corrección (2026-12-28, [ADR-0061](ADR-0061-una-cancion-oculta-no-sale-del-servidor.md)).** Despublicar no quitaba nada de la vista: el Worker seguía sirviendo las filas con `public: false`. Desde ADR-0061 no las sirve. De las copias retiradas aquí, 17 volvieron a ser públicas.
 
+> **Ampliación (2026-12-29).** La regla no hacía nada si el artista ya venía, y de YouTube viene casi siempre (el nombre del canal): 110 canciones entraron como «KAROL G, Judeline, rusowsky - BbY WOW» de «KAROL G». Se han corregido, y ahora `cleanIncomingSong` quita del título lo que repite al artista, le pasa las colaboraciones («ft. SZA») y, si quien viene es un canal que no está en la biblioteca y el título empieza por un artista que sí, pone a ese (`knownArtists`). De las 110, 83 habrían entrado bien solas; las 668 que hay no cambian. Lo que no nombra a nadie conocido no se toca. Casos en `tests/web-unit/clean-incoming-song.test.mjs`.
+
 ## Contexto
 
 A) **Duplicados en la biblioteca.** Una auditoría manual sobre v2540 encontró 21 grupos de canciones con la misma firma (título+artista normalizados) y 47 registros implicados. 10 grupos eran copias defectuosas (una completa + una truncada por >=20 s, p. ej. «Mr. Fear» SIAMÉS 247 s vs 200 s, «Cantando Bajo la Vida» SFDK 239 s vs 157 s), 10 eran la misma grabación con metadatos ligeramente distintos (misma duración ±3 s), y 1 era un título con "Remix" que la regex de limpieza previa colapsaba incorrectamente sobre el original.
