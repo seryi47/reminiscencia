@@ -62,6 +62,11 @@ jobs:
       - name: Ejecutar pruebas de la web
         run: node --test "tests/web-unit/*.test.mjs"
 
+      # wrangler se descarga antes y una sola vez: cada fichero de pruebas corre en su proceso y, si lo bajan todos a la vez en
+      # una máquina limpia, npx falla.
+      - name: Preparar wrangler
+        run: npx --yes "$(sed -n "s/^const WRANGLER = '\(.*\)';$/\1/p" scripts/servidor_local.mjs)" --version
+
       # Publicar canciones de punta a punta con el Worker sobre workerd y R2 de Miniflare (ADR-0059): ninguna canción puede
       # verse en el catálogo antes de que suene. En local, sin credenciales y sin tocar producción.
       - name: Ejecutar pruebas del Worker sobre el motor real
