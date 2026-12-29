@@ -39,6 +39,14 @@ void main() {
       expect(isNewerVersion('android-v1.3.5', '1.3.4'), isTrue);
       expect(isNewerVersion('1.3.5+19', '1.3.4+18'), isTrue);
     });
+    // El aviso enseña el número tal como llega. Detrás puede llevar una frase, que es lo único que se le puede decir a una versión ya
+    // instalada (ADR-0062).
+    test('detrás del número puede ir una frase', () {
+      const version = '1.3.5, que trae una carta para ti 💌, ya está';
+      expect(isNewerVersion(version, '1.3.4'), isTrue);
+      expect(isNewerVersion(version, '1.3.5'), isFalse);
+      expect(isNewerVersion(version, '1.4.0'), isFalse);
+    });
   });
 
   group('checkForUpdate', () {

@@ -116,7 +116,7 @@ class Letter {
   }
 }
 
-/// El buzón de este teléfono: la carta que espera sin abrir y las ya leídas, que se quedan guardadas aquí. El servidor sabe para
+/// El buzón de este teléfono: la carta que espera sin abrir y las ya abiertas, que se quedan guardadas aquí. El servidor sabe para
 /// quién es cada una por el modelo del teléfono; aquí no hay cuentas.
 class LetterBox extends ChangeNotifier {
   LetterBox({
@@ -145,13 +145,26 @@ class LetterBox extends ChangeNotifier {
 
   SealedLetter? _waiting;
   List<Letter> _opened = const [];
-  bool _read = false;
+  final Set<String> _finished = {};
+  bool _loaded = false;
 
   /// La carta que hay sin abrir, o null.
   SealedLetter? get waiting => _waiting;
 
   /// Las cartas ya abiertas, la última primero.
   List<Letter> get opened => _opened;
+
+  /// Cuántas quedan por leer: la que está sin abrir y las que se cerraron sin llegar al final.
+  int get unread => _pending.length;
+
+  /// La que toca al abrir el buzón: la primera por leer y, si no queda ninguna, la última. Null si no hay cartas.
+  SealedLetter? get next => _pending.firstOrNull ?? _opened.firstOrNull?.sealed;
+
+  List<SealedLetter> get _pending => [
+    ?_waiting,
+    for (final letter in _opened)
+      if (!_finished.contains(letter.id)) letter.sealed,
+  ];
 
   /// La carta [id], si ya se ha abierto y está guardada aquí.
   Letter? saved(String id) =>
@@ -253,15 +266,30 @@ class LetterBox extends ChangeNotifier {
     }
   }
 
+  /// La carta [id] se ha leído hasta el final: deja de contar en el buzón.
+  Future<void> markRead(String id) async {
+    if (saved(id) == null || !_finished.add(id)) return;
+    notifyListeners();
+    try {
+      await _writeOpened();
+    } catch (error) {
+      debugPrint('cartas: no se ha podido apuntar como leída: $error');
+    }
+  }
+
   /// Si lo guardado no se puede leer, cuenta como que no hay cartas: no impide ver una nueva.
   Future<void> _readOpened() async {
-    if (_read) return;
-    _read = true;
+    if (_loaded) return;
+    _loaded = true;
     try {
       final file = await _file();
       if (!await file.exists()) return;
       final saved = jsonDecode(await file.readAsString());
-      final list = saved is Map<String, dynamic> ? saved['cartas'] : null;
+      if (saved is! Map<String, dynamic>) return;
+      if (saved['leidas'] case final List<dynamic> ids) {
+        _finished.addAll(ids.whereType<String>());
+      }
+      final list = saved['cartas'];
       _opened = [
         if (list is List)
           for (final item in list)
@@ -281,6 +309,7 @@ class LetterBox extends ChangeNotifier {
       jsonEncode({
         'version': 1,
         'cartas': [for (final letter in _opened) letter.toJson()],
+        'leidas': _finished.toList(),
       }),
       flush: true,
     );

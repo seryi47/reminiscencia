@@ -380,6 +380,11 @@ void main() {
       final again = letterBox();
       expect(await again.check(), isNull);
       expect(again.opened.single.text, 'Carta $run');
+      expect(again.unread, 1);
+      await again.markRead('carta-$run');
+      final read = letterBox();
+      await read.check();
+      expect([read.unread, read.next?.id], [0, 'carta-$run']);
     } finally {
       await client.delete(sobre.replace(queryParameters: {'id': 'carta-$run'}), headers: auth);
       client.close();

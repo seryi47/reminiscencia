@@ -68,7 +68,7 @@ class _HomeShellState extends State<HomeShell> {
     } catch (_) {
       // Sin preferencias, el throttle de onResume se saltará; no bloquea el flujo.
     }
-    final info = await checkForUpdate();
+    final info = await startupUpdateCheck();
     if (info == null || !mounted) return;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -88,22 +88,25 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
-  /// Al abrir la app y al volver a ella: si hay una versión nueva, se ofrece; después, si hay una carta esperando, sale (ADR-0062).
+  /// Al abrir la app y al volver a ella: si hay una carta esperando, sale ella (ADR-0062), y la versión nueva se ofrece la próxima vez.
+  /// Sin carta, se ofrece la versión nueva.
   Future<void> _greet(Future<void> Function() checkForUpdate) async {
     if (_greeting) return;
     _greeting = true;
     try {
-      // Se pregunta a la vez, para que la carta salga en cuanto se responda lo de la versión.
-      final sealed = widget.services.letters?.check();
-      await checkForUpdate();
-      await _showLetter(await sealed);
+      final sealed = await widget.services.letters?.check();
+      if (sealed != null && sealed.id != _letterShown) {
+        await _showLetter(sealed);
+      } else {
+        await checkForUpdate();
+      }
     } finally {
       _greeting = false;
     }
   }
 
-  Future<void> _showLetter(SealedLetter? sealed) async {
-    if (sealed == null || sealed.id == _letterShown || !mounted) return;
+  Future<void> _showLetter(SealedLetter sealed) async {
+    if (!mounted) return;
     _letterShown = sealed.id;
     final letters = widget.services.letters!;
     final list = await openLetterPage(context, widget.services, sealed: sealed);

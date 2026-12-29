@@ -7,6 +7,7 @@ import '../app_error.dart';
 import '../letters.dart';
 import '../services.dart';
 import '../song.dart';
+import '../theme.dart';
 import 'collection_page.dart';
 import 'collection_ref.dart';
 import 'common.dart';
@@ -136,12 +137,23 @@ class LetterPage extends StatefulWidget {
 class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
   static const _openingMs = 2100;
 
+  /// A diez palabras por segundo no lee nadie: si la cierra antes, la ha pasado deprisa.
+  static const _msPerWord = 100;
+
+  /// Lo que hay debajo del regalo, o de la firma: la cenefa y el margen.
+  static const _belowText = 160.0;
+
   /// Lo que no para: el salto del buzón y del regalo, y la flecha del bocadillo.
   late final AnimationController _idle;
   late final AnimationController _typing;
   late final AnimationController _opening;
   late final AnimationController _reading;
   late final AnimationController _unwrapping;
+
+  /// Mientras está en marcha no ha dado tiempo a leerla.
+  Timer? _skimming;
+  final _scroll = ScrollController();
+  bool _reachedEnd = false;
 
   late Letter? _letter = widget.letter;
 
@@ -174,7 +186,30 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
     _opening = _clock(_openingMs);
     _reading = _clock(0);
     _unwrapping = _clock(450);
-    if (_letter != null) _reading.value = 1; // al releerla no hay que esperar
+    _scroll.addListener(_noteEnd);
+    if (_letter case final letter?) {
+      _reading.value = 1; // al releerla no hay que esperar
+      _startReading(letter);
+    }
+  }
+
+  void _startReading(Letter letter) {
+    final words = letter.text.trim().split(RegExp(r'\s+')).length;
+    _skimming = Timer(Duration(milliseconds: words * _msPerWord), () {});
+  }
+
+  void _noteEnd() {
+    if (_scroll.hasClients && _scroll.position.extentAfter < _belowText) {
+      _reachedEnd = true;
+    }
+  }
+
+  /// Al cerrarla: solo deja de estar pendiente en el buzón de Inicio si ha llegado al final y le ha dado tiempo a leerla.
+  void _leave() {
+    final letter = _letter;
+    if (letter == null || _skimming!.isActive) return;
+    _noteEnd(); // si cabe entera, no se mueve
+    if (_reachedEnd) unawaited(widget.services.letters?.markRead(letter.id));
   }
 
   @override
@@ -198,6 +233,8 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
     for (final clock in [_idle, _typing, _opening, _reading, _unwrapping]) {
       clock.dispose();
     }
+    _skimming?.cancel();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -230,6 +267,7 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
       await flight;
       if (!mounted) return;
       setState(() => _letter = letter);
+      _startReading(letter);
       _reading.duration = Duration(
         milliseconds: 1050 + 400 * (letter.paragraphs.length + 3),
       );
@@ -307,23 +345,28 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final letter = _letter;
-    return Scaffold(
-      backgroundColor: const Color(0xFF6FC661),
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          const _Island(),
-          // Detrás de la carta, la isla se oscurece.
-          AnimatedOpacity(
-            opacity: letter == null ? 0 : 1,
-            duration: Duration(milliseconds: _calm ? 0 : 300),
-            child: const ColoredBox(color: Color(0x8C124A52)),
-          ),
-          if (letter == null)
-            LayoutBuilder(builder: (_, box) => _scene(widget.sealed!, box))
-          else
-            _sheet(letter),
-        ],
+    return PopScope<String>(
+      onPopInvokedWithResult: (closed, _) {
+        if (closed) _leave();
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFF6FC661),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            const _Island(),
+            // Detrás de la carta, la isla se oscurece.
+            AnimatedOpacity(
+              opacity: letter == null ? 0 : 1,
+              duration: Duration(milliseconds: _calm ? 0 : 300),
+              child: const ColoredBox(color: Color(0x8C124A52)),
+            ),
+            if (letter == null)
+              LayoutBuilder(builder: (_, box) => _scene(widget.sealed!, box))
+            else
+              _sheet(letter),
+          ],
+        ),
       ),
     );
   }
@@ -536,6 +579,7 @@ class _LetterPageState extends State<LetterPage> with TickerProviderStateMixin {
     ];
     return SingleChildScrollView(
       key: const Key('letter-paper'),
+      controller: _scroll,
       padding: EdgeInsets.fromLTRB(
         12,
         padding.top + 12,
@@ -1044,9 +1088,9 @@ class LettersPanel extends StatelessWidget {
   );
 }
 
-/// El buzón de Inicio, pequeño: está ahí mientras el teléfono tenga alguna carta. Con una sin abrir, el sobre asoma y da saltos. Al
-/// tocarlo se abre como la primera vez, para leerla con calma y las veces que haga falta. Si hay varias, es la última: las demás están
-/// en «Tu biblioteca».
+/// El buzón de Inicio, pequeño: está ahí mientras el teléfono tenga alguna carta. Con alguna por leer, dice cuántas en un globo rojo, el
+/// sobre asoma y da saltos; cuenta también la que se cerró sin acabar de leerla. Al tocarlo se abre como la primera vez, para leerla con
+/// calma y las veces que haga falta. Leídas todas, abre la última: las demás están en «Tu biblioteca».
 class MiniMailbox extends StatelessWidget {
   const MiniMailbox({super.key, required this.services});
 
@@ -1059,27 +1103,70 @@ class MiniMailbox extends StatelessWidget {
     return ListenableBuilder(
       listenable: letters,
       builder: (context, _) {
-        final waiting = letters.waiting;
-        final sealed = waiting ?? letters.opened.firstOrNull?.sealed;
+        final sealed = letters.next;
         if (sealed == null) return const SizedBox.shrink();
-        final mailbox = _Mailbox(width: 36, mail: waiting != null);
+        final unread = letters.unread;
+        final mailbox = _Mailbox(width: _width, mail: unread > 0);
         return IconButton(
           key: const Key('mini-mailbox'),
-          tooltip: waiting == null ? 'Tu buzón' : 'Tu buzón: tienes una carta',
+          tooltip: switch (unread) {
+            0 => 'Tu buzón',
+            1 => 'Tu buzón: tienes una carta por leer',
+            _ => 'Tu buzón: tienes $unread cartas por leer',
+          },
           padding: EdgeInsets.zero,
           onPressed: () => _openLetter(context, services, sealed: sealed),
-          icon: Badge(
-            isLabelVisible: waiting != null,
-            smallSize: 10,
-            backgroundColor: const Color(0xFFFF7F8E),
-            child: waiting == null || MediaQuery.disableAnimationsOf(context)
-                ? mailbox
-                : _Hopping(height: 36 * _Mailbox.aspect, child: mailbox),
+          icon: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              if (unread == 0 || MediaQuery.disableAnimationsOf(context))
+                mailbox
+              else
+                _Hopping(height: _width * _Mailbox.aspect, child: mailbox),
+              if (unread > 0)
+                Positioned(top: -7, right: -9, child: _Count(unread)),
+            ],
           ),
         );
       },
     );
   }
+
+  static const _width = 38.0;
+}
+
+/// Cuántas quedan por leer, como en los iconos del teléfono. No crece con la letra: el buzón ya dice lo mismo en su etiqueta.
+class _Count extends StatelessWidget {
+  const _Count(this.count);
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: Container(
+      key: const Key('mini-mailbox-count'),
+      height: 24,
+      constraints: const BoxConstraints(minWidth: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 5),
+      alignment: Alignment.center,
+      decoration: ShapeDecoration(
+        color: const Color(0xFFD32F2F),
+        shape: StadiumBorder(
+          side: BorderSide(color: paletteOf(context).background, width: 2),
+        ),
+      ),
+      child: Text(
+        '$count',
+        textScaler: TextScaler.noScaling,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 14,
+          height: 1,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    ),
+  );
 }
 
 /// Da un salto de vez en cuando.

@@ -25,6 +25,9 @@ import 'versos_romanticos.dart';
 /// dejar temporizadores pendientes; `checkForUpdate` en sí se puede probar directamente con un cliente simulado.
 bool updateCheckEnabled = true;
 
+/// La consulta que hace la app al abrirse. Las pruebas ponen una simulada.
+Future<UpdateInfo?> Function() startupUpdateCheck = checkForUpdate;
+
 /// Última release publicada del repositorio (pública; no necesita token). 60 peticiones/hora por IP sin autenticar, de
 /// sobra para un arranque ocasional. Es el fallback: el camino principal es el Worker.
 final Uri kReleasesLatestUrl =

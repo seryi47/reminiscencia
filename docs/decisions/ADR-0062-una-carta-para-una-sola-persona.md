@@ -1,7 +1,7 @@
 # ADR-0062: una carta para una sola persona
 
 **Fecha:** 2026-12-29
-**Estado:** Aceptado. La web ya la tiene; la APK, desde la 1.4.87, y el buzón de Inicio, desde la 1.4.88.
+**Estado:** Aceptado. La web ya la tiene; la APK, desde la 1.4.87; el buzón de Inicio, desde la 1.4.88, y su número, desde la 1.4.89.
 **Relacionados:** ADR-0015 (sin usuarios), ADR-0024 (bucket privado), ADR-0052 (el Worker, único escritor)
 
 ## Para qué
@@ -24,11 +24,21 @@ el catálogo y la APK son públicos.
   solo la descarga quien abre una carta.
 - **Las canciones van en una lista de su teléfono o de su navegador**, con la foto de portada si la hay. Es suya: la puede cambiar o
   borrar, y nadie más la ve.
-- **En la app sale sola una vez.** Al abrirla, después del aviso de versión nueva; si se cierra sin abrir la carta, vuelve a salir la
-  próxima vez. Una vez leída se queda guardada en el teléfono.
-- **Y se queda en un buzón pequeño, en la cabecera de Inicio** (`MiniMailbox`), para leerla con calma si se cerró deprisa. Con una
-  carta sin abrir, el sobre asoma y el buzón da saltos; ya leída, se abre igual que la primera vez, con su escena y su sonido, sin
-  pedírsela al servidor. Sin cartas no hay buzón. En «Tu biblioteca» están todas, y ahí se va directamente al papel.
+- **O para todos los teléfonos con la app, hasta un día** (`everyoneUntil`, a un mes como mucho). Entonces no se gasta: cada teléfono
+  abre la suya. A cambio la puede leer cualquiera que tenga la app, así que lleva fecha de fin para que no se quede puesta por olvido.
+  El índice guarda a qué horas se ha abierto (`openings`), sin decir en qué teléfono. La web no la enseña sin su enlace.
+- **En la app sale sola una vez, y antes que nada.** Si además hay una versión nueva, no se ofrece ese día: se ofrece al volver a la app.
+  Hasta la 1.4.88 el aviso de la versión iba primero. Si se cierra sin abrir la carta, vuelve a salir la próxima vez. Una vez abierta se
+  queda guardada en el teléfono.
+- **Y se queda en un buzón pequeño, en la cabecera de Inicio** (`MiniMailbox`), para leerla con calma si se cerró deprisa. Mientras quede
+  alguna por leer lleva un globo rojo con cuántas son, el sobre asoma y el buzón da saltos. Una carta deja de contar cuando se ha llegado
+  al final y ha dado tiempo a leerla (diez palabras por segundo): cerrada a la mitad, o bajando de un tirón, sigue pendiente. Se abre
+  siempre igual que la primera vez, con su escena y su sonido, sin pedírsela al servidor. Sin cartas no hay buzón. En «Tu biblioteca»
+  están todas, y ahí se va directamente al papel.
+- **Las versiones anteriores a la 1.4.87 no saben de cartas:** hay que actualizarlas. Lo único que enseñan del servidor es el número de la
+  versión nueva («Versión … disponible»), y lo leen quedándose con las cifras. Por eso, detrás del número, `latest-<arquitectura>.json`
+  puede llevar una frase («1.4.89, que trae una carta para ti 💌, ya está»), que se pone a mano en R2 y desaparece con la siguiente
+  versión que publique la CI. Con más cifras o puntos en la frase, el número se leería mal.
 - **Otra carta no necesita otra versión de la app.** Se guarda con `PUT /api/sobre` y se quita con `DELETE /api/sobre?id=…`, con
   `X-Auth`; `GET /api/sobre` con `X-Auth` dice si ya la han abierto. No tiene pantalla: los campos están en la cabecera de
   `letters.js`.
@@ -39,6 +49,7 @@ el catálogo y la APK son públicos.
   la carta se abre tocándola.
 - **Un álbum del catálogo:** lo verían todos, y el orden de un álbum (`track`) va en la canción, así que cambiaría el de su álbum.
 - **El texto dentro de la APK:** es pública y haría falta una versión por carta.
+- **Contarla como leída nada más abrirla.** Así era en la 1.4.88: a quien la cerraba enseguida, el buzón ya no le decía nada.
 - **Usuarios o cuentas:** ADR-0015 los retiró.
 
 ## Pruebas

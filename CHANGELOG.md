@@ -1,3 +1,10 @@
+## 2026-12-29: APK 1.4.89, la carta sale antes que la actualización y el buzón dice cuántas quedan por leer (ADR-0062)
+
+- **Si hay una carta, sale la carta.** El aviso de versión nueva espera a que vuelvas a la app. Antes salía él primero.
+- **El buzón de Inicio lleva un globo rojo con el número de cartas por leer.** Era un punto rosa que casi no se veía encima del buzón.
+- **Una carta cerrada deprisa sigue pendiente.** El número no se va al abrirla, sino al llegar al final y haberle dado tiempo a leerla.
+- **Una carta puede ser para todos los teléfonos con la app**, hasta el día que se diga. Cada uno abre la suya.
+
 ## 2026-12-29: APK 1.4.88, el buzón se queda en Inicio y «Escuchar» suena con cualquier vídeo de YouTube
 
 - **Un buzón pequeño en Inicio, arriba, mientras el teléfono tenga una carta** (ADR-0062). La carta sigue saliendo sola al abrir la app, pero si se cierra deprisa ya no hay que buscarla: el buzón da saltos con el sobre asomando y se abre desde ahí. Una vez leída sigue dentro, para volver a abrirla entera, con su sobre y su sonido, las veces que haga falta. Sin cartas, no hay buzón.

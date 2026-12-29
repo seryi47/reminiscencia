@@ -125,6 +125,58 @@ void main() {
     expect(letters.saved('otra'), isNull);
   });
 
+  test('cuenta las que quedan por leer, también al volver a abrir la app', () async {
+    final letters = box();
+    expect([letters.unread, letters.next], [0, null]);
+    await letters.markRead('uno');
+    expect(letters.unread, 0, reason: 'no hay ninguna carta «uno» todavía');
+
+    var changes = 0;
+    letters.addListener(() => changes += 1);
+    final sealed = (await letters.check())!;
+    expect(letters.unread, 1);
+    expect(letters.next, same(sealed));
+    await letters.markRead('uno');
+    expect(letters.unread, 1, reason: 'sin abrirla no se puede haber leído');
+
+    // Abierta y cerrada deprisa: sigue pendiente, hoy y otro día.
+    await letters.open(sealed);
+    expect([letters.unread, letters.next!.id], [1, 'uno']);
+    final later = box();
+    await later.check();
+    expect([later.unread, later.next!.id], [1, 'uno']);
+
+    // Con otra esperando, la primera es esa.
+    waiting = {..._sealed, 'id': 'dos'};
+    await later.check();
+    expect([later.unread, later.next!.id], [2, 'dos']);
+    waiting = _sealed;
+    await later.check();
+
+    changes = 0;
+    await letters.markRead('uno');
+    await letters.markRead('uno');
+    expect(changes, 1);
+    expect([letters.unread, letters.next!.id], [0, 'uno']);
+    final lastly = box();
+    await lastly.check();
+    expect([lastly.unread, lastly.next!.id], [0, 'uno']);
+    expect(lastly.opened.single.text, _content['text']);
+  });
+
+  test('las que guardó una versión anterior cuentan como por leer', () async {
+    await Directory('${dir.path}/dentro').create();
+    await File('${dir.path}/dentro/cartas.json').writeAsString(
+      jsonEncode({
+        'version': 1,
+        'cartas': [_content],
+      }),
+    );
+    final letters = box();
+    expect(await letters.check(), isNull);
+    expect(letters.unread, 1);
+  });
+
   test('si no se puede abrir, dice por qué y sigue esperando', () async {
     http.Response? next;
     final letters = box(

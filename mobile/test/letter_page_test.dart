@@ -7,6 +7,8 @@ import 'package:reminiscencia/app_error.dart';
 import 'package:reminiscencia/app_settings.dart';
 import 'package:reminiscencia/letters.dart';
 import 'package:reminiscencia/services.dart';
+import 'package:reminiscencia/update_check.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
 
@@ -16,6 +18,7 @@ class FakeLetterBox extends ChangeNotifier implements LetterBox {
 
   final Letter letter;
   bool _sealed = true;
+  bool _finished = false;
   int checks = 0;
   int sounds = 0;
 
@@ -32,6 +35,18 @@ class FakeLetterBox extends ChangeNotifier implements LetterBox {
 
   @override
   Letter? saved(String id) => _sealed ? null : letter;
+
+  @override
+  int get unread => _finished ? 0 : 1;
+
+  @override
+  SealedLetter? get next => letter.sealed;
+
+  @override
+  Future<void> markRead(String id) async {
+    _finished = true;
+    notifyListeners();
+  }
 
   @override
   Future<SealedLetter?> check() async {
@@ -57,11 +72,11 @@ class FakeLetterBox extends ChangeNotifier implements LetterBox {
 final _photo =
     'data:image/png;base64,${base64Encode(img.encodePng(img.Image(width: 40, height: 40)))}';
 
-Letter _letter() => Letter(
+Letter _letter({String more = ''}) => Letter(
   id: 'uno',
   to: 'Para alguien',
   from: 'De otra persona',
-  text: 'Hola.\n\nUna carta de prueba.\n\nAdiós',
+  text: 'Hola.\n\nUna carta de prueba.\n\nAdiós$more',
   photo: _photo,
   songs: const LetterSongs(
     name: 'Tu lista',
@@ -74,6 +89,7 @@ const _greeting = '¡Tienes una carta! Toca el buzón para abrirla.';
 const _again = 'Tu carta está aquí guardada. Toca el buzón para leerla otra vez.';
 const _hint = 'Tu carta se queda en el buzón de Inicio. Ábrela cuando quieras.';
 final _mini = find.byKey(const Key('mini-mailbox'));
+final _count = find.byKey(const Key('mini-mailbox-count'));
 final _mailbox = find.byKey(const Key('letter-open'));
 final _paper = find.byKey(const Key('letter-paper'));
 final _gift = find.byKey(const Key('letter-gift'));
@@ -181,16 +197,32 @@ void main() {
   );
 
   testWidgets(
-    'en Inicio hay un buzón pequeño: si la cierra deprisa, la abre y la lee desde ahí las veces que quiera',
+    'en Inicio hay un buzón pequeño que dice cuántas quedan por leer: si la cierra deprisa, la lee desde ahí las veces que quiera',
     (tester) async {
-      final letters = FakeLetterBox(_letter());
+      // Larga, para que no quepa en la pantalla: unas 50 palabras, 5 segundos.
+      final letters = FakeLetterBox(
+        _letter(more: '\n\nOtro párrafo.' * 22),
+      );
       final env = buildTestServices(songs: songs, settings: calm);
       await pumpApp(tester, _with(env.services, letters));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Cerrar'));
       await tester.pumpAndSettle();
       expect(find.text(_hint), findsOneWidget);
-      expect(find.byTooltip('Tu buzón: tienes una carta'), findsOneWidget);
+      void one({required bool unread}) {
+        expect(
+          find.byTooltip(
+            unread ? 'Tu buzón: tienes una carta por leer' : 'Tu buzón',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: _count, matching: find.text('1')),
+          unread ? findsOneWidget : findsNothing,
+        );
+      }
+
+      one(unread: true);
       await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
       await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
 
@@ -203,23 +235,42 @@ void main() {
       expect(find.text('Una carta de prueba.'), findsOneWidget);
       await tester.tap(find.byTooltip('Cerrar'));
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Tu buzón'), findsOneWidget);
+      one(unread: true);
 
-      // Ya leída se abre igual, con su sobre y su sonido, y el regalo sigue dentro.
-      for (var times = 2; times <= 3; times += 1) {
+      // Se abre igual cada vez, con su sobre y su sonido. Sigue pendiente si la cierra a la mitad, aunque la haya tenido un rato delante,
+      // y si baja hasta el final de un tirón; leída entera, ya no.
+      Future<void> read({required bool toEnd, required bool slowly}) async {
         await tester.tap(_mini);
         await tester.pumpAndSettle();
         expect(find.text(_again), findsOneWidget);
         expect(_paper, findsNothing);
+        final sounds = letters.sounds;
         await tester.tap(_mailbox);
         await tester.pumpAndSettle();
-        expect(letters.sounds, times);
+        expect(letters.sounds, sounds + 1);
         expect(find.text('Una carta de prueba.'), findsOneWidget);
-        if (times == 2) {
-          await tester.tap(find.byTooltip('Cerrar'));
-          await tester.pumpAndSettle();
+        if (toEnd) {
+          await tester.ensureVisible(_gift);
+          await tester.pump();
         }
+        if (slowly) await tester.pump(const Duration(seconds: 6));
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(_paper, findsNothing);
       }
+
+      await read(toEnd: false, slowly: true);
+      one(unread: true);
+      await read(toEnd: true, slowly: false);
+      one(unread: true);
+      await read(toEnd: true, slowly: true);
+      one(unread: false);
+
+      // Ya leída, el buzón se queda y el regalo sigue dentro.
+      await tester.tap(_mini);
+      await tester.pumpAndSettle();
+      await tester.tap(_mailbox);
+      await tester.pumpAndSettle();
       await tester.ensureVisible(_gift);
       await tester.pumpAndSettle();
       await tester.tap(_gift);
@@ -236,6 +287,60 @@ void main() {
     expect(_mini, findsNothing);
     expect(find.text(_hint), findsNothing);
     expect(find.byTooltip('Ajustes'), findsOneWidget);
+  });
+
+  group('con una versión nueva publicada', () {
+    const offer = 'Hay una actualización';
+    var asked = 0;
+    setUp(() {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      asked = 0;
+      updateCheckEnabled = true;
+      startupUpdateCheck = () async {
+        asked += 1;
+        return const UpdateInfo(version: '99.0.0', url: 'https://x/y.apk');
+      };
+    });
+    tearDown(() {
+      updateCheckEnabled = false;
+      startupUpdateCheck = checkForUpdate;
+    });
+
+    testWidgets(
+      'sale la carta en vez del aviso, que se ofrece al volver a la app',
+      (tester) async {
+        final env = buildTestServices(songs: songs, settings: calm);
+        await pumpApp(tester, _with(env.services, FakeLetterBox(_letter())));
+        await tester.pumpAndSettle();
+        expect(find.text(_greeting), findsOneWidget);
+        expect(find.text(offer), findsNothing);
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pumpAndSettle();
+        expect(find.text(offer), findsNothing);
+        expect(asked, 0);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(offer), findsOneWidget);
+        expect(_mailbox, findsNothing);
+        await tester.tap(find.text('Ahora no'));
+        await tester.pumpAndSettle();
+        expect(_count, findsOneWidget);
+      },
+    );
+
+    testWidgets('sin carta, el aviso sale al abrir', (tester) async {
+      final env = buildTestServices(songs: songs, settings: calm);
+      await pumpApp(tester, _with(env.services, _NoLetters()));
+      await tester.pumpAndSettle();
+      expect(find.text(offer), findsOneWidget);
+      expect(asked, 1);
+    });
   });
 
   testWidgets(
@@ -303,6 +408,12 @@ class _NoLetters extends FakeLetterBox {
 
   @override
   List<Letter> get opened => const [];
+
+  @override
+  int get unread => 0;
+
+  @override
+  SealedLetter? get next => null;
 }
 
 AppServices _with(AppServices services, LetterBox letters) => AppServices(
