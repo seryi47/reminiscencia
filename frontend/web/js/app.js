@@ -98,6 +98,7 @@ const askDuplicate = (arg) => import('./views/upload.js').then((m) => m.askDupli
 const lazyOpenHomeostasia = (ctx) => import('./views/homeostasia.js').then((m) => m.openHomeostasiaSheet(ctx));
 const lazyOpenRecognize = (ctx) => import('./views/recognize.js').then((m) => m.openRecognizeSheet(ctx));
 const lazyOpenTransferir = (ctx) => import('./views/transferir.js').then((m) => m.openTransferirSheet(ctx));
+const lazyOpenLetter = (ctx, link) => import('./views/letter.js').then((m) => m.openLetter(ctx, link));
 
 const DATA_URLS = Object.freeze({ songs: 'data/songs.json', folders: 'data/folders.json' });
 const CATALOG_URL = '/api/catalogo/latest';
@@ -616,6 +617,60 @@ function primeAudio() {
     URL.revokeObjectURL(url);
     if (audio.src === url) audio.removeAttribute('src');
   };
+}
+
+// ---- Sobres (ADR-0062) ----
+
+let letterOpen = false;
+
+/** Se abre encima de lo que haya. La dirección no cambia hasta cerrarlo: si la página se recarga, el sobre sigue ahí. */
+function openLetterFromHash() {
+  const link = /^#\/sobre\/([\w-]{16,64})$/.exec(location.hash)?.[1];
+  if (!link || letterOpen) return;
+  letterOpen = true;
+  lazyOpenLetter(ctx, link).catch((error) => {
+    console.error('sobre:', error);
+    toast('No se ha podido abrir el sobre. Comprueba la conexión y vuelve a entrar en el enlace.');
+  }).finally(() => {
+    letterOpen = false;
+    if (location.hash.startsWith('#/sobre/')) goTo('#/', { replace: true });
+  });
+}
+/** Resuelve cuando la biblioteca está cargada (un sobre puede abrirse antes). */
+async function whenReady() {
+  for (let waited = 0; !state.ready && waited < 20_000; waited += 100) await new Promise((resolve) => { setTimeout(resolve, 100); });
+  return state.ready;
+}
+
+/** Pone una canción de la biblioteca por su id. Resuelve false si no está. */
+async function playSong(songId) {
+  const song = songId && await whenReady() ? state.catalog.songs.find((item) => item.id === songId) : null;
+  if (!song) return false;
+  playFound(song);
+  return true;
+}
+
+/** Crea la lista que venía en un sobre (o usa la que ya se creó), la abre y la pone desde el principio, en su orden. */
+async function openGiftList({ name, description = '', songs, cover = null }) {
+  if (!await whenReady()) { toast('La biblioteca no se ha podido cargar. Prueba en un momento.'); return false; }
+  const available = songs.filter((id) => state.catalog.songs.some((song) => song.id === id));
+  requestPersistence();
+  try {
+    let list = state.playlists.find((item) => item.name === name && available.every((id) => item.songIds.includes(id)));
+    if (!list) {
+      list = await library.createPlaylist(name, available);
+      await library.updatePlaylist(list.id, { description, cover });
+      await refreshLibrary();
+    }
+    goTo(`#/lista/${encodeURIComponent(list.id)}`, { replace: true });
+    player.setShuffle(false);
+    playContext(`lista:${list.id}`);
+    return true;
+  } catch (error) {
+    console.error('sobre: lista', error);
+    toast('No se ha podido crear la lista en este navegador.');
+    return false;
+  }
 }
 
 function playContext(contextId) {
@@ -1347,6 +1402,8 @@ const ctx = {
   completeYoutube,
   resumeYoutube,
   primeAudio,
+  playSong,
+  openGiftList,
   playOrder: () => playOrders,
   playEntry: (key) => {
     playOrders += 1;
@@ -2042,6 +2099,7 @@ async function start() {
       history.replaceState(null, '', '#/');
       lazyOpenTransferir(ctx);
     }
+    openLetterFromHash();
     onRoute();
   });
   // Un clic en un enlace interno cuenta como navegación (aunque lleve al mismo hash).
@@ -2072,10 +2130,12 @@ async function start() {
   state.route = parseRoute(location.hash);
   render();
   if (openTransferirOnLoad) lazyOpenTransferir(ctx);
+  openLetterFromHash();
 
   registerPwa({
-    // Con una canción cargada (sonando o en pausa) o preparándose («Escuchar»), una versión nueva no recarga la página.
-    hasMedia: () => Boolean(player?.getState().track) || pageHasMedia(),
+    // Con una canción cargada (sonando o en pausa) o preparándose («Escuchar»), o leyendo una carta, una versión nueva no
+    // recarga la página.
+    hasMedia: () => Boolean(player?.getState().track) || pageHasMedia() || letterOpen,
     onUpdate: showUpdateNotice,
   }).catch(() => {});
   library = await openLocalLibrary();

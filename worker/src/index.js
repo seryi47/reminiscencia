@@ -67,6 +67,7 @@ import { handleRescateRoute, isRescateRoute } from './rescate.js';
 import { reconcileOrphanedUploads, readReconcilerMetrics } from './reconciler.js';
 import { listUploads } from './upload-audio.js';
 import { isAuthorized as isAuthorizedForHealth } from './auth.js';
+import { handleLetterRoute, isLetterRoute } from './letters.js';
 import { handleStorageReport } from './storage-report.js';
 import { handleAuditoria, isAuditoriaRoute } from './auditoria.js';
 import { traceFor, traceLog } from './trace.js';
@@ -608,6 +609,10 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   // nuevo; el Worker valida, sube a R2 (misma key) y dispara `replace_song_audio` sobre el catálogo.
   if (isReplaceAudioRoute(path)) {
     return finish(await handleReplaceAudio(request, env), origin, [], trace);
+  }
+  // Sobres: un mensaje para una sola persona (ADR-0062).
+  if (isLetterRoute(path)) {
+    return finish(await handleLetterRoute(path, request, env), origin, [], trace);
   }
   // Rutas push FCM (ADR-0052): /api/push/health público, /api/push/test con X-Auth.
   if (isPushRoute(path)) {

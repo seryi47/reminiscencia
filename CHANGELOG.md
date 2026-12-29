@@ -1,3 +1,7 @@
+## 2026-12-29: un sobre para una sola persona (web, ADR-0062)
+
+- **Una carta dentro de la aplicación, solo para quien es.** Con su enlace sale un sobre cerrado que se abre con una respuesta que solo sabe esa persona. Dentro está la carta, escrita a mano y con una canción de fondo, y un botón que le crea su propia lista de canciones. El contenido está en el servidor, en privado: ni en el repositorio ni en el catálogo.
+
 ## 2026-12-29: «Escuchar» de YouTube sin ventana de vídeo, y las descargas llegan enteras (web)
 
 - **«Escuchar» ya no abre el vídeo de YouTube.** En la web salía una ventana flotante con su reproductor, y la música se paraba al acabar. Ahora suena en el reproductor de siempre a los 12 segundos, más o menos, y después sigue con el resto de la biblioteca. El botón pone «Preparando…» mientras tanto; si pones otra canción, esa manda.

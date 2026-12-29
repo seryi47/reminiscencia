@@ -4151,3 +4151,227 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- Sobres (ADR-0062): un sobre cerrado, su pregunta y la carta escrita a mano ---- */
+
+.dialog-letter {
+  width: 100vw;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  overflow-y: auto;
+  border-radius: 0;
+  background: radial-gradient(circle at 50% 28%, #4a2033 0%, #210f18 58%, #0f070b 100%);
+}
+
+.letter-close {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.letter-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: auto;
+  padding: 88px 20px 40px;
+  gap: 12px;
+  text-align: center;
+}
+
+.letter-to {
+  margin-top: 24px;
+  font-family: 'Caveat', cursive;
+  font-size: 44px;
+  font-weight: 500;
+  line-height: 1.1;
+}
+
+.letter-from {
+  color: #e6cfd8;
+}
+
+.letter-ask {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(340px, 100%);
+  margin-top: 20px;
+  gap: 12px;
+}
+
+.letter-prompt {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.letter-input {
+  width: 100%;
+  height: 52px;
+  padding: 0 16px;
+  border: 1px solid #c79aac;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  font: inherit;
+  font-size: 20px;
+  text-align: center;
+}
+
+.letter-error {
+  min-height: 24px;
+  color: #ffc2cf;
+}
+
+.envelope {
+  position: relative;
+  width: min(300px, 76vw);
+  aspect-ratio: 3 / 2;
+  filter: drop-shadow(0 18px 30px rgba(0, 0, 0, 0.55));
+  perspective: 900px;
+  animation: letter-float 5s ease-in-out infinite;
+}
+
+.envelope > * {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+}
+
+.envelope-back {
+  background: #cdb488;
+}
+
+.envelope-sheet {
+  inset: 7% 6% 5%;
+  background: #fffaf0;
+  transition: transform 0.9s 0.5s ease-out;
+}
+
+.envelope-front {
+  background: linear-gradient(0deg, #f0dfbd, #e6d1a7);
+  clip-path: polygon(0 0, 50% 58%, 100% 0, 100% 100%, 0 100%);
+}
+
+.envelope-flap {
+  background: linear-gradient(180deg, #ddc597, #d3b988);
+  clip-path: polygon(0 0, 100% 0, 50% 64%);
+  transform-origin: top;
+  transition: transform 0.6s ease-in;
+}
+
+.envelope .envelope-seal {
+  inset: 60% auto auto 50%;
+  display: grid;
+  width: 56px;
+  height: 56px;
+  margin: -28px;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #dd3f5b, #8e142b);
+  color: #ffe1e6;
+  transition: opacity 0.3s;
+}
+
+.letter-opening .envelope {
+  animation: none;
+}
+
+.letter-opening .envelope-seal {
+  opacity: 0;
+}
+
+.letter-opening .envelope-flap {
+  z-index: -1;
+  transform: rotateX(180deg);
+}
+
+.letter-opening .envelope-sheet {
+  transform: translateY(-52%);
+}
+
+.letter-wrong {
+  animation: letter-shake 0.4s;
+}
+
+.letter-paper {
+  width: min(580px, calc(100% - 24px));
+  margin: 72px auto 40px;
+  padding: 36px 28px 40px;
+  border-radius: 6px;
+  background: #fffaf0;
+  color: #2b2320;
+  font-family: 'Caveat', cursive;
+  font-size: 27px;
+  line-height: 1.32;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+.letter-paper > * {
+  animation: letter-in 0.9s ease-out both;
+  animation-delay: calc(var(--i, 0) * 0.55s);
+}
+
+.letter-heading {
+  margin-bottom: 0.6em;
+  font-size: 38px;
+  font-weight: 500;
+  outline: none;
+}
+
+.letter-paper p {
+  margin-bottom: 0.8em;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.letter-photo {
+  width: min(280px, 78%);
+  margin: 0 auto 28px;
+  padding: 10px 10px 36px;
+  background: #ffffff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  rotate: -2deg;
+}
+
+.letter-photo img {
+  display: block;
+  width: 100%;
+}
+
+.letter-list {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 12px;
+  gap: 8px;
+  font-family: var(--font);
+  font-size: var(--text-m);
+}
+
+@keyframes letter-float {
+  50% { transform: translateY(-8px); }
+}
+
+@keyframes letter-shake {
+  25% { transform: translateX(-8px); }
+  75% { transform: translateX(8px); }
+}
+
+@keyframes letter-in {
+  from { opacity: 0; transform: translateY(10px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .envelope,
+  .envelope > *,
+  .letter-wrong,
+  .letter-paper > * {
+    animation: none;
+    transition: none;
+  }
+}

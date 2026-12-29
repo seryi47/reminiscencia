@@ -42,7 +42,7 @@ Contrastes medidos: `#b3b3b3` sobre `#121212` 8,9:1 y sobre `#282828` 7,0:1; `#1
 
 ## 3. Tipografía
 
-Figtree (SIL OFL 1.1), autoalojada en `frontend/web/fonts/figtree-{400,600,700,800}.woff2`, con la licencia en `fonts/LICENSE-figtree.txt` (subconjunto latino de Fontsource 5.3.0). Se precargan 400 y 700.
+Figtree (SIL OFL 1.1), autoalojada en `frontend/web/fonts/figtree-{400,600,700,800}.woff2`, con la licencia en `fonts/LICENSE-figtree.txt` (subconjunto latino de Fontsource 5.3.0). Se precargan 400 y 700. Las cartas van en Caveat (SIL OFL 1.1, `fonts/LICENSE-caveat.txt`), que solo se descarga al abrir un sobre (§12.1).
 
 | Uso | Tamaño | Peso |
 |---|---|---|
@@ -184,6 +184,10 @@ Quien tiene permiso de escritura puede seguir subiendo desde la página de GitHu
 
 Antes de la cola, cada archivo se compara con la biblioteca y con los de la misma tanda; si parece repetido (regla común de `tests/contrato/duplicados.json`), el diálogo «Posible duplicado» pregunta «Subir igualmente» / «Quitar de la cola» (ADR-0026).
 
+### 12.1 Un sobre para una persona (ADR-0062)
+
+`#/sobre/<enlace>` abre a pantalla completa un sobre cerrado, encima de lo que haya: para quién es, de quién, una pregunta y «Abrir» (`js/views/letter.js`). Con otra respuesta tiembla y sale la pista. Con la buena empieza su canción, el sobre se abre y aparece la carta: papel crema, letra manuscrita, la foto como una instantánea y los párrafos de uno en uno. «Escuchar tu disco» crea la lista en ese navegador, con la foto de portada, y la pone desde la primera canción y en su orden; si ya se creó, usa la misma. La dirección no cambia hasta cerrarlo: si la página se recarga, el sobre sigue ahí. Con movimiento reducido no hay animaciones.
+
 ## 13. Sin conexión
 
 - `sw.js` precarga el shell (`SHELL_ASSETS` de `js/offline-core.js`; al cambiarlo se sube `SHELL_VERSION`), pide los datos (`data/*.json`) siempre primero a la red y sin la caché HTTP (`cache: 'no-store'`; la copia guardada solo responde sin conexión), guarda las portadas al verse y sirve el audio descargado desde `reminiscencia-audio-v1`, con rangos. Al llegar una versión nueva, la página se recarga una vez si no hay nada cargado en el reproductor; si hay una canción (sonando o en pausa) o el vídeo de YouTube, no recarga y avisa «Hay una versión nueva de Reminiscencia.» con «Recargar» (`update-notice`, `role="status"`; `js/pwa.js`, ADR-0036).
@@ -219,6 +223,7 @@ Antes de la cola, cada archivo se compara con la biblioteca y con los de la mism
 | Álbumes, selección y orden (ADR-0026) | `album-select`, `album-select-panel`, `album-select-count`, `album-select-all`, `album-select-none`, `album-select-remove`, `album-select-move`, `album-select-cancel`, `album-select-list`, `album-select-option`, `album-select-check`, `menu-album-select`, `menu-album-order`, `album-remove-many(-text/-save/-cancel)`, `album-move-many(-option/-save)`, `album-order`, `album-order-list`, `album-order-row`, `album-order-up`, `album-order-down`, `album-order-live`, `album-order-save(-status)`, `album-order-too-many` |
 | Duplicados (ADR-0026) | `duplicate-dialog`, `duplicate-file`, `duplicate-message`, `duplicate-keep`, `duplicate-drop` |
 | Ediciones pendientes (ADR-0027) | `badge-edit`, `track-edit-pending`, `collection-edit-pending`, `sidebar-edits`, `library-page-edits`, `edits-sheet`, `edits-list`, `edits-item`, `edits-state`, `edits-retry`, `edits-discard`, `edits-status`, `edits-empty` |
+| Sobre (ADR-0062) | `letter`, `letter-answer`, `letter-open`, `letter-error`, `letter-paper`, `letter-list`, `letter-close` |
 | Diálogos | `confirm`, `confirm-ok`, `confirm-cancel`, `prompt`, `prompt-input`, `prompt-ok`, `<diálogo>-close` |
 
 ## 16. Medidas comprobadas

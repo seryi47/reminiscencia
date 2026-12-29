@@ -515,6 +515,9 @@ describe('cobertura de SHELL_ASSETS', () => {
     '/js/views/homeostasia.js',
     '/js/views/transferir.js',
     '/js/views/recognize.js',
+    // La carta de un sobre y su letra manuscrita (ADR-0062): solo las pide quien abre uno.
+    '/js/views/letter.js',
+    '/fonts/caveat-500.woff2',
     '/js/cuidador/incidencias.js',
     '/js/cuidador/subida-local.js',
     '/js/cuidador/subida-publica.js',
@@ -581,7 +584,7 @@ describe('cobertura de SHELL_ASSETS', () => {
     }
     assert.ok(referenced.includes('/fonts/figtree-400.woff2'), 'las hojas deben enlazar las fuentes');
     for (const weight of [400, 600, 700, 800]) assert.ok(referenced.includes(`/fonts/figtree-${weight}.woff2`), `peso ${weight}`);
-    assert.deepEqual(referenced.filter((path) => !SHELL_ASSETS.includes(path)), []);
+    assert.deepEqual(referenced.filter((path) => !SHELL_ASSETS.includes(path) && !LAZY_LOADED.has(path)), []);
   });
 
   test('no vuelve a precargar los ficheros de la página de escucha retirada', () => {

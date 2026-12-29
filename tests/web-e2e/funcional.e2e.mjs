@@ -34,6 +34,7 @@ import {
 import { capture, launchBrowser, VIEWPORTS, withPage } from "./helpers/navegador.mjs";
 import { startStaticServer } from "./helpers/servidor.mjs";
 import { buildZip } from "./helpers/zip.mjs";
+import { handleLetterRoute } from "../../worker/src/letters.js";
 
 let server;
 let browser;
@@ -859,6 +860,101 @@ describe("Listas locales y «Me gusta»", () => {
 //      con screenshot/trace del browser en el instante del timeout. Requiere ~3h.
 // Sin resolver (2), 8-9 de los 10 subtests de este bloque fallan por timeout. Solo "Una canción subida a
 // este navegador no se edita en GitHub" pasa sin saveEdit.
+describe("Un sobre para una sola persona (ADR-0062)", () => {
+  const LINK = "enlace-de-prueba-0001";
+  const SONGS = [12, 3, 20].map((n) => `S${String(n).padStart(16, "0")}`);
+  const LETTER = {
+    id: "prueba", to: "Para alguien", from: "De otra persona", prompt: "¿Contraseña?", hint: "La de los cuentos", answers: ["Ábrete, sésamo"], link: LINK,
+    text: "Hola.\n\nUna línea\ny la siguiente, con eñes.\n\nFirma", photo: `data:image/png;base64,${pngImage(60, 60).toString("base64")}`,
+    song: "S0000000000000007", list: { name: "Para alguien", description: "De arriba abajo.", songs: [...SONGS, "Sffffffffffffffff"] },
+  };
+
+  // El código de verdad del Worker, con el bucket privado en memoria.
+  before(async () => {
+    const files = new Map();
+    const env = {
+      AUTH_PASSWORD: "prueba",
+      PRIVATE_BUCKET: {
+        get: async (key) => (files.has(key) ? { json: async () => JSON.parse(files.get(key)) } : null),
+        put: async (key, value) => { files.set(key, value); },
+      },
+    };
+    const handler = (path) => async ({ method, headers, body, query }) => {
+      const init = { method, headers: { "x-auth": headers["x-auth"] ?? "" }, ...(method === "GET" ? {} : { body }) };
+      const response = await handleLetterRoute(path, new Request(`http://prueba${path}?${query}`, init), env);
+      return { status: response.status, json: await response.json() };
+    };
+    funciones.set("/api/sobre", Object.assign(handler("/api/sobre"), { acceptsGet: true }));
+    funciones.set("/api/sobre/abrir", handler("/api/sobre/abrir"));
+    const saved = await fetch(`${server.url}api/sobre`, { method: "PUT", headers: { "x-auth": "prueba" }, body: JSON.stringify(LETTER) });
+    assert.equal(saved.status, 200);
+  });
+  after(() => {
+    funciones.delete("/api/sobre");
+    funciones.delete("/api/sobre/abrir");
+  });
+
+  const answer = async (page, text) => {
+    await page.$eval('[data-testid="letter-answer"]', (input) => { input.value = ""; });
+    await page.type('[data-testid="letter-answer"]', text);
+    await clickTestid(page, "letter-open", "botón Abrir");
+  };
+
+  prueba("Se abre con la respuesta, suena su canción y el botón crea la lista, en su orden y con su foto", () =>
+    withPage(browser, VIEWPORTS.telefono, async (page) => {
+      await openApp(page, server.url, `#/sobre/${LINK}`);
+      await waitVisible(page, "letter", { context: "sobre cerrado" });
+      assert.match(await textOf(page, "letter"), /Para alguien[\s\S]*De otra persona[\s\S]*¿Contraseña\?/);
+      assert.deepEqual(await wcagViolations(page), []);
+
+      await answer(page, "pimienta");
+      await page.waitForFunction(() => document.querySelector('[data-testid="letter-error"]').textContent === "La de los cuentos");
+      assert.equal(await page.evaluate(() => document.getElementById("audio").getAttribute("src")), null, "con otra respuesta no suena nada");
+      assert.equal(await page.$('[data-testid="letter-paper"]'), null);
+
+      await answer(page, "¡abrete SÉSAMO!");
+      await waitVisible(page, "letter-paper", { context: "carta" });
+      await waitPlaying(page, testSong(7), "mini-title");
+      assert.deepEqual(await page.$$eval('[data-testid="letter-paper"] p', (all) => all.map((p) => p.textContent)), ["Hola.", "Una línea\ny la siguiente, con eñes.", "Firma"]);
+      assert.equal(await page.evaluate(() => document.fonts.check("27px Caveat")), true, "la letra manuscrita se carga");
+      await page.waitForFunction(() => document.querySelector(".letter-paper").getAnimations({ subtree: true }).every((a) => a.playState === "finished"));
+      assert.deepEqual(await wcagViolations(page), []);
+
+      // Si la página se recarga, el sobre sigue ahí.
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await waitVisible(page, "letter-answer", { context: "sobre tras recargar" });
+      await answer(page, "ábrete sésamo");
+      await clickTestid(page, "letter-list", "Escuchar tu disco");
+      await waitHidden(page, "letter");
+      await waitPlaying(page, testSong(12), "mini-title");
+      assert.match(await page.evaluate(() => location.hash), /^#\/lista\//);
+      // La cuarta ya no está en la biblioteca: la lista sale sin ella.
+      assert.deepEqual(await page.$$eval('[data-testid="track-row"] .track-title', (all) => all.map((title) => title.textContent)), [12, 3, 20].map(testSong));
+      assert.match(await textOf(page, "collection-title"), /Para alguien/);
+
+      // Abrirlo otra vez usa la misma lista.
+      await page.evaluate((hash) => { location.hash = hash; }, `#/sobre/${LINK}`);
+      await waitVisible(page, "letter-answer", { context: "sobre otra vez" });
+      await answer(page, "ábrete sésamo");
+      await clickTestid(page, "letter-list", "Escuchar tu disco");
+      await waitHidden(page, "letter");
+      await goSection(page, "biblioteca", VIEWPORTS.telefono);
+      assert.equal((await textOf(page, "view-library")).split("Para alguien").length, 2, "una sola lista");
+    }));
+
+  prueba("Se puede cerrar sin abrirlo, y un enlace que ya no vale lo dice", () =>
+    withPage(browser, VIEWPORTS.escritorio, async (page) => {
+      await openApp(page, server.url, `#/sobre/${LINK}`);
+      await clickTestid(page, "letter-close", "cerrar el sobre");
+      await waitHidden(page, "letter");
+      await page.waitForFunction(() => location.hash === "#/");
+      await page.evaluate(() => { location.hash = "#/sobre/enlace-que-no-existe"; });
+      await page.waitForFunction(() => /Este sobre ya no está/.test(document.body.textContent));
+      assert.equal(await page.evaluate(() => location.hash), "#/");
+      await waitVisible(page, "view-home");
+    }));
+});
+
 describe("Editar canciones y álbumes (se guardan por /api/editar, sin GitHub)", () => {
   prueba("«Editar detalles» de una canción guarda edit_song con el título y el artista, sin abrir GitHub", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
