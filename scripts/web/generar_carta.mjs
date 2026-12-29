@@ -1,8 +1,9 @@
-// Lo que las cartas (ADR-0062) no pueden dibujar solas: su sonido, y los dibujos de la web en PNG para la app.
+// Lo que las cartas (ADR-0062) no pueden dibujar solas: su sonido, los dibujos de la web en WebP para la app y la imagen de la
+// notificación.
 //
 //   node scripts/web/generar_carta.mjs      (necesita ffmpeg, Chrome y `npm ci` en tests/web-e2e)
 //
-// Escribe frontend/web/carta/carta.mp3 y mobile/assets/carta/. Los dibujos se cambian en frontend/web/carta/*.svg. Todo es propio: del
+// Escribe frontend/web/carta/carta.mp3 y aviso.jpg, y mobile/assets/carta/. Los dibujos se cambian en frontend/web/carta/*.svg. Todo es propio: del
 // juego que lo inspira no hay ni un dibujo ni un sonido.
 
 import { execFileSync } from 'node:child_process';
@@ -85,6 +86,21 @@ try {
     await page.waitForFunction(() => document.images[0].complete);
     await page.screenshot({ path: path.join(APP, `${name}.webp`), type: 'webp', quality: 92, omitBackground: true });
   }
+  // La de la notificación (worker/src/fcm.js, sendNotice). Plegada solo se ve el centro: ahí va el buzón, con su carta asomando.
+  const drawing = async (name) => `data:image/svg+xml;base64,${(await readFile(path.join(WEB, `${name}.svg`))).toString('base64')}`;
+  await page.setViewport({ width: 1024, height: 512, deviceScaleFactor: 1 });
+  await page.setContent(`<body style="margin:0;height:512px;background:url(${await drawing('escena')}) 50% 82% / auto 800px repeat-x">
+    <div style="position:absolute;left:356px;top:62px;width:312px;height:370px">
+      <img style="display:block;width:100%;height:100%" src="${await drawing('buzon')}">
+      <div style="position:absolute;left:30%;top:6%;width:40%;height:28.5%;overflow:hidden">
+        <svg viewBox="0 0 120 80" style="position:absolute;left:8%;bottom:-26%;width:84%;transform:rotate(-5deg)">
+          <rect width="120" height="80" rx="5" fill="#fff2d6"/><path d="M0 0h120L60 51z" fill="#f3d49f"/><circle cx="60" cy="48" r="11.5" fill="#ff7f8e"/>
+          <path d="M60 54c-12-8-5-16 0-9.500c5-6.500 12 1.500 0 9.500" fill="#fff"/>
+        </svg>
+      </div>
+    </div>`);
+  await page.waitForFunction(() => document.images[0].complete);
+  await page.screenshot({ path: path.join(WEB, 'aviso.jpg'), type: 'jpeg', quality: 88 });
 } finally {
   await browser.close();
 }

@@ -4,6 +4,7 @@
 - **El buzón de Inicio lleva un globo rojo con el número de cartas por leer.** Era un punto rosa que casi no se veía encima del buzón.
 - **Una carta cerrada deprisa sigue pendiente.** El número no se va al abrirla, sino al llegar al final y haberle dado tiempo a leerla.
 - **Una carta puede ser para todos los teléfonos con la app**, hasta el día que se diga. Cada uno abre la suya.
+- **Y se puede avisar con una notificación**, que sale aunque la app esté cerrada o sin actualizar.
 
 ## 2026-12-29: APK 1.4.88, el buzón se queda en Inicio y «Escuchar» suena con cualquier vídeo de YouTube
 

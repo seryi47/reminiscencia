@@ -197,6 +197,7 @@ test('push: POST /api/push/test con X-Auth → 200 y dispara el push', async () 
 test('push: isPushRoute reconoce /api/push/health y /api/push/test', () => {
   assert.equal(isPushRoute('/api/push/health'), true);
   assert.equal(isPushRoute('/api/push/test'), true);
+  assert.equal(isPushRoute('/api/push/aviso'), true);
   assert.equal(isPushRoute('/api/push/otro'), false);
   assert.equal(isPushRoute('/api/catalogo/latest'), false);
 });
@@ -204,6 +205,44 @@ test('push: isPushRoute reconoce /api/push/health y /api/push/test', () => {
 test('push: handlePushRoute enruta correctamente', async () => {
   const response = await handlePushRoute('/api/push/health', new Request('https://x/api/push/health'), {});
   assert.equal(response.status, 503); // sin secretos
+});
+
+test('push: POST /api/push/aviso enseña una notificación a todos o a un solo teléfono, y hay que decir a quién', async () => {
+  _resetCache();
+  const { pem } = await generateRsaPemPair();
+  const env = { FCM_SERVICE_ACCOUNT: fakeServiceAccount(pem), FCM_PROJECT_ID: 'reminiscencia-music', AUTH_PASSWORD: 'secreto-prueba' };
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = makeMockFetch(calls);
+  const phone = `${'a'.repeat(22)}:${'B-_9'.repeat(35)}`;
+  const notice = { title: 'Un título', body: 'Un texto', to: phone };
+  const ask = async (body, { auth = 'secreto-prueba', method = 'POST' } = {}) => {
+    const response = await handlePushRoute('/api/push/aviso', new Request('https://x/api/push/aviso', {
+      method, headers: { 'X-Auth': auth }, body: method === 'POST' ? JSON.stringify(body) : undefined,
+    }), env);
+    return { status: response.status, ...await response.json() };
+  };
+  const sent = () => calls.filter((call) => call.url.includes('fcm.googleapis.com')).map((call) => JSON.parse(call.init.body).message);
+  try {
+    assert.equal((await ask(notice, { auth: 'otra' })).status, 401);
+    assert.equal((await ask(undefined, { method: 'GET' })).status, 405);
+    for (const wrong of [{ to: undefined }, { to: '' }, { to: 'todos' }, { to: 'catalog-changes' }, { title: ' ' }, { title: 'x'.repeat(81) }, { body: '' }, { image: 'http://x/y.png' }]) {
+      assert.equal((await ask({ ...notice, ...wrong })).status, 400, JSON.stringify(wrong));
+    }
+    assert.equal(sent().length, 0, 'hasta aquí no ha salido nada');
+
+    assert.deepEqual(await ask(notice), { status: 200, ok: true, to: 'phone' });
+    assert.deepEqual(await ask({ ...notice, image: 'https://x/y.png', to: 'all' }), { status: 200, ok: true, to: 'all' });
+    const [one, all] = sent();
+    assert.deepEqual([one.token, one.topic], [phone, undefined], 'la de prueba no llega a nadie más');
+    assert.deepEqual([all.token, all.topic], [undefined, CATALOG_TOPIC]);
+    assert.deepEqual(one.notification, { title: 'Un título', body: 'Un texto' });
+    assert.deepEqual(all.notification, { title: 'Un título', body: 'Un texto', image: 'https://x/y.png' });
+    assert.equal(all.android.notification.icon, 'splash_mark');
+    assert.notEqual(all.data.type, 'catalog-updated', 'no es un cambio del catálogo');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('index: isCatalogWriteRoute identifica solo escrituras POST del catálogo', () => {

@@ -614,7 +614,7 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
   if (isLetterRoute(path)) {
     return finish(await handleLetterRoute(path, request, env), origin, [], trace);
   }
-  // Rutas push FCM (ADR-0052): /api/push/health público, /api/push/test con X-Auth.
+  // Rutas push FCM (ADR-0052): /api/push/health público; /api/push/test y /api/push/aviso, con X-Auth.
   if (isPushRoute(path)) {
     return finish(await handlePushRoute(path, request, env), origin, [], trace);
   }

@@ -39,6 +39,10 @@ el catálogo y la APK son públicos.
   versión nueva («Versión … disponible»), y lo leen quedándose con las cifras. Por eso, detrás del número, `latest-<arquitectura>.json`
   puede llevar una frase («1.4.89, que trae una carta para ti 💌, ya está»), que se pone a mano en R2 y desaparece con la siguiente
   versión que publique la CI. Con más cifras o puntos en la frase, el número se leería mal.
+- **Se puede avisar con una notificación** (`POST /api/push/aviso`, con `X-Auth`). La enseña Android con la app cerrada, también en las
+  versiones que no saben de cartas, y al tocarla se abre la app. FCM no guarda aquí los teléfonos uno a uno, así que va a todos los que
+  tienen la app (`to: 'all'`) o a uno del que se sepa el token, para probarla antes. Quien escribe la carta ve el texto antes de que salga.
+  La imagen es `frontend/web/carta/aviso.jpg`.
 - **Otra carta no necesita otra versión de la app.** Se guarda con `PUT /api/sobre` y se quita con `DELETE /api/sobre?id=…`, con
   `X-Auth`; `GET /api/sobre` con `X-Auth` dice si ya la han abierto. No tiene pantalla: los campos están en la cabecera de
   `letters.js`.
@@ -54,6 +58,6 @@ el catálogo y la APK son públicos.
 
 ## Pruebas
 
-`tests/worker-e2e/sobres.test.mjs` (el Worker de verdad), «Una carta para una sola persona» en `tests/web-e2e/funcional.e2e.mjs`
+`tests/worker-e2e/sobres.test.mjs` (el Worker de verdad), `tests/web-unit/fcm.test.mjs` (la notificación), «Una carta para una sola persona» en `tests/web-e2e/funcional.e2e.mjs`
 (Chrome, con el código del servidor y accesibilidad), `mobile/test/letters_test.dart` con `mobile/test/letter_page_test.dart` y, en un
 Android de verdad, la última de `mobile/integration_test/subida_test.dart`.
