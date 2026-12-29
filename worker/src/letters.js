@@ -1,7 +1,7 @@
-// Cartas (ADR-0062): un mensaje para una sola persona dentro de la app.
+// Cartas (ADR-0062): un mensaje dentro de la app, para una sola persona o, si se pide, para todos los que la tienen.
 //
 // El repositorio y el catálogo son públicos, así que aquí no hay nada de ninguna carta: todo está en el bucket privado.
-//   sobres/indice.json   [{ id, to, from, models, link, openedAt }]
+//   sobres/indice.json   [{ id, to, from, models, everyoneUntil, link, openedAt, openings }]
 //   sobres/<id>.json     { text, photo, list: { name, description, songs } }
 //
 //   GET    /api/sobre         ¿Hay una carta para este teléfono? Por su modelo (X-Modelo). Devuelve solo el sobre: { id, to, from }.
@@ -11,6 +11,9 @@
 //
 // El enlace no lo puede adivinar nadie, pero el modelo lo puede decir cualquiera: por el modelo, la carta se abre una vez. Queda una
 // hora más (REOPEN_MS) por si se corta la conexión a mitad; después, ese teléfono ya tiene la suya guardada.
+//
+// Con everyoneUntil (una fecha, a un mes como mucho), hasta ese día es para todos los teléfonos con la app: cada uno abre la suya, sin
+// gastarla para los demás. openings son las horas a las que se ha abierto, sin decir en qué teléfono.
 
 import { isAuthorized } from './auth.js';
 
@@ -21,6 +24,8 @@ const SONG_ID = /^[SL][0-9a-f]{16}$/;
 const PHOTO = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
 const MAX_BYTES = 1_500_000;
 const REOPEN_MS = 60 * 60 * 1000;
+const EVERYONE_MAX_MS = 31 * 24 * 60 * 60 * 1000;
+const OPENINGS_KEPT = 100;
 
 const json = (status, data) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -33,16 +38,19 @@ const readJson = async (bucket, key, fallback) => (await bucket.get(key))?.json(
 const writeJson = (bucket, key, data) => bucket.put(key, JSON.stringify(data), { httpMetadata: { contentType: 'application/json' } });
 
 /** ¿Es para ese teléfono? El modelo vale por el principio: una letra final distinta es el mismo teléfono de otro país. */
-const isForPhone = (letter, model, now) => model !== '' && letter.models.some((prefix) => model.startsWith(prefix))
-  && (!letter.openedAt || now - Date.parse(letter.openedAt) < REOPEN_MS);
+const isForPhone = (letter, model, now) => model !== '' && (Date.parse(letter.everyoneUntil) > now
+  || (letter.models.some((prefix) => model.startsWith(prefix)) && (!letter.openedAt || now - Date.parse(letter.openedAt) < REOPEN_MS)));
 
-function problemWith(letter) {
+function problemWith(letter, now) {
   if (!LETTER_ID.test(letter?.id ?? '')) return 'id';
   if (!isText(letter.to, 80) || !isText(letter.from ?? ' .', 80)) return 'to o from';
   if (!isText(letter.text, 8000)) return 'text';
   const models = letter.models ?? [];
   // Con menos de tres letras valdría para casi cualquier teléfono.
   if (!Array.isArray(models) || models.length > 20 || !models.every((model) => isText(model, 40) && model.length >= 3)) return 'models';
+  // Con fecha y corta: una carta para todos no se puede quedar puesta por olvido.
+  const { everyoneUntil } = letter;
+  if (everyoneUntil !== undefined && !(isText(everyoneUntil, 40) && Date.parse(everyoneUntil) - now <= EVERYONE_MAX_MS)) return 'everyoneUntil';
   if (letter.link !== undefined && !/^[\w-]{16,64}$/.test(letter.link)) return 'link';
   if (letter.photo != null && !PHOTO.test(letter.photo)) return 'photo';
   const songs = letter.list?.songs;
@@ -64,8 +72,10 @@ export async function handleLetterRoute(path, request, env, now = Date.now()) {
     const letter = index.find((item) => (byLink ? item.link === asked.enlace : item.id === asked.id && isForPhone(item, model, now)));
     const content = letter && await readJson(bucket, contentKey(letter.id), null);
     if (!content) return json(404, { ok: false, error: 'Esta carta ya no está.' });
-    if (!byLink && !letter.openedAt) {
-      letter.openedAt = new Date(now).toISOString();
+    if (!byLink) {
+      const time = new Date(now).toISOString();
+      letter.openedAt ??= time;
+      letter.openings = [...letter.openings ?? [], time].slice(-OPENINGS_KEPT);
       await writeJson(bucket, INDEX_KEY, index);
     }
     return json(200, { ok: true, carta: { id: letter.id, to: letter.to, from: letter.from, ...content } });
@@ -91,11 +101,11 @@ export async function handleLetterRoute(path, request, env, now = Date.now()) {
   const raw = await request.text();
   let letter = null;
   try { letter = raw.length <= MAX_BYTES ? JSON.parse(raw) : null; } catch { /* no es JSON */ }
-  const problem = letter ? problemWith(letter) : 'el JSON (1,5 MB como mucho)';
+  const problem = letter ? problemWith(letter, now) : 'el JSON (1,5 MB como mucho)';
   if (problem) return json(400, { ok: false, error: `Falta o no vale: ${problem}.` });
-  const { id, to, from = '', models = [], link, text, photo = null, list = null } = letter;
+  const { id, to, from = '', models = [], everyoneUntil, link, text, photo = null, list = null } = letter;
   // El contenido, antes que el índice: nunca se anuncia un sobre vacío.
   await writeJson(bucket, contentKey(id), { text, photo, list });
-  await writeJson(bucket, INDEX_KEY, [{ id, to, from, models, link }, ...index.filter((item) => item.id !== id)]);
+  await writeJson(bucket, INDEX_KEY, [{ id, to, from, models, everyoneUntil, link }, ...index.filter((item) => item.id !== id)]);
   return json(200, { ok: true, id });
 }

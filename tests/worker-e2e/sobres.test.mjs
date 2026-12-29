@@ -77,6 +77,39 @@ describe('cartas', () => {
     assert.equal((await openIt(120)).status, 200);
   });
 
+  test('para todos: cada teléfono abre la suya sin gastarla para los demás, y al pasar la fecha se acaba', async () => {
+    const files = new Map();
+    const env = {
+      AUTH_PASSWORD: 'x',
+      PRIVATE_BUCKET: { get: async (key) => (files.has(key) ? { json: async () => JSON.parse(files.get(key)) } : null), put: async (key, value) => { files.set(key, value); } },
+    };
+    const start = Date.parse('2026-01-01T10:00:00Z');
+    const DAY = 24 * 60;
+    const ask = async (path, init, minutes) => {
+      const response = await handleLetterRoute(path, new Request(`http://x${path}`, init), env, start + minutes * 60_000);
+      return { status: response.status, ...await response.json() };
+    };
+    const sees = async (model, minutes) => (await ask('/api/sobre', { headers: model ? { 'X-Modelo': model } : {} }, minutes)).sobre?.id ?? null;
+    const opens = async (model, minutes) => (await ask('/api/sobre/abrir', { method: 'POST', headers: { 'X-Modelo': model }, body: '{"id":"prueba"}' }, minutes)).status;
+    const put = (everyoneUntil) => ask('/api/sobre', { method: 'PUT', headers: { 'X-Auth': 'x' }, body: JSON.stringify({ ...LETTER, everyoneUntil }) }, 0);
+    for (const wrong of ['mañana', '', 7, null, '2026-02-02T10:00:00Z']) assert.equal((await put(wrong)).status, 400, `${wrong}`);
+    assert.equal((await put('2026-01-08T10:00:00Z')).status, 200);
+    for (const [model, minutes] of [['Pixel 9', 0], ['SM-X123F', 5], ['Pixel 9', 3 * DAY], ['Otro', 6 * DAY]]) {
+      assert.equal(await sees(model, minutes), 'prueba', `${model} al minuto ${minutes}`);
+      assert.equal(await opens(model, minutes), 200, `${model} al minuto ${minutes}`);
+    }
+    assert.equal(await sees('', 1), null, 'sin decir el teléfono, no: por ahí pasa la web');
+    const [saved] = (await ask('/api/sobre', { headers: { 'X-Auth': 'x' } }, 1)).sobres;
+    assert.equal(saved.openedAt, '2026-01-01T10:00:00.000Z');
+    assert.deepEqual(saved.openings, ['2026-01-01T10:00:00.000Z', '2026-01-01T10:05:00.000Z', '2026-01-04T10:00:00.000Z', '2026-01-07T10:00:00.000Z']);
+    assert.doesNotMatch(files.get('sobres/indice.json'), /Pixel|X123F|Otro/, 'no se guarda quién la ha abierto');
+    // Pasada la fecha manda otra vez la regla de siempre: su teléfono, y una sola vez.
+    for (const model of ['Pixel 9', 'SM-X123F']) {
+      assert.equal(await sees(model, 7 * DAY), null, model);
+      assert.equal(await opens(model, 7 * DAY), 404, model);
+    }
+  });
+
   test('guardar, quitar y ver el índice piden la contraseña, y no se guarda una carta a medias', async () => {
     assert.equal((await call('/api/sobre', { method: 'PUT', body: LETTER })).status, 401);
     assert.equal((await call('/api/sobre?id=prueba', { method: 'DELETE' })).status, 401);
