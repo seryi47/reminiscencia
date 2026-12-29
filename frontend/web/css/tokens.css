@@ -1,6 +1,6 @@
 /* Tokens de Reminiscencia (DESIGN §2). Tema oscuro único, con la distribución y los colores del reproductor web de Spotify.
-   Figtree (SIL OFL 1.1, fonts/LICENSE-figtree.txt), autoalojada en los pesos 400, 600, 700 y 800. Caveat (SIL OFL 1.1,
-   fonts/LICENSE-caveat.txt), manuscrita, solo para las cartas (ADR-0062): no se descarga hasta que se abre una. */
+   Figtree (SIL OFL 1.1, fonts/LICENSE-figtree.txt), autoalojada en los pesos 400, 600, 700 y 800. Nunito (SIL OFL 1.1,
+   fonts/LICENSE-nunito.txt), redondeada, solo para las cartas (ADR-0062): no se descarga hasta que se abre una. */
 
 @font-face {
   font-family: 'Figtree';
@@ -31,11 +31,11 @@
   src: url('../fonts/figtree-800.woff2') format('woff2');
 }
 @font-face {
-  font-family: 'Caveat';
+  font-family: 'Nunito';
   font-style: normal;
-  font-weight: 500;
+  font-weight: 700;
   font-display: swap;
-  src: url('../fonts/caveat-500.woff2') format('woff2');
+  src: url('../fonts/nunito-700.woff2') format('woff2');
 }
 
 :root {

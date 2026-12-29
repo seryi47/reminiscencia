@@ -1,4 +1,4 @@
-// La carta de un sobre (ADR-0062). El resto se prueba en Chrome: tests/web-e2e/funcional.e2e.mjs.
+// Las cartas (ADR-0062). El resto se prueba en Chrome: tests/web-e2e/funcional.e2e.mjs.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 

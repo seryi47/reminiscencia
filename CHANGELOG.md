@@ -1,6 +1,6 @@
-## 2026-12-29: un sobre para una sola persona (web, ADR-0062)
+## 2026-12-29: una carta para una sola persona (web, ADR-0062)
 
-- **Una carta dentro de la aplicación, solo para quien es.** Con su enlace sale un sobre cerrado que se abre con una respuesta que solo sabe esa persona. Dentro está la carta, escrita a mano y con una canción de fondo, y un botón que le crea su propia lista de canciones. El contenido está en el servidor, en privado: ni en el repositorio ni en el catálogo.
+- **Una carta dentro de la aplicación, solo para quien es.** Con su enlace sale un buzón junto al mar con correo dentro; al tocarlo, el sobre sale volando, se abre y aparece la carta en su papel, como en Animal Crossing. Puede llevar un regalo, que al abrirlo le crea su propia lista de canciones. El contenido está en el servidor, en privado: ni en el repositorio ni en el catálogo.
 
 ## 2026-12-29: «Escuchar» de YouTube sin ventana de vídeo, y las descargas llegan enteras (web)
 

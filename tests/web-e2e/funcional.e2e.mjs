@@ -860,13 +860,13 @@ describe("Listas locales y «Me gusta»", () => {
 //      con screenshot/trace del browser en el instante del timeout. Requiere ~3h.
 // Sin resolver (2), 8-9 de los 10 subtests de este bloque fallan por timeout. Solo "Una canción subida a
 // este navegador no se edita en GitHub" pasa sin saveEdit.
-describe("Un sobre para una sola persona (ADR-0062)", () => {
+describe("Una carta para una sola persona (ADR-0062)", () => {
   const LINK = "enlace-de-prueba-0001";
   const SONGS = [12, 3, 20].map((n) => `S${String(n).padStart(16, "0")}`);
   const LETTER = {
-    id: "prueba", to: "Para alguien", from: "De otra persona", prompt: "¿Contraseña?", hint: "La de los cuentos", answers: ["Ábrete, sésamo"], link: LINK,
-    text: "Hola.\n\nUna línea\ny la siguiente, con eñes.\n\nFirma", photo: `data:image/png;base64,${pngImage(60, 60).toString("base64")}`,
-    song: "S0000000000000007", list: { name: "Para alguien", description: "De arriba abajo.", songs: [...SONGS, "Sffffffffffffffff"] },
+    id: "prueba", to: "Para alguien", from: "Otra persona", link: LINK,
+    text: "Hola.\n\nUna línea\ny la siguiente, con eñes.\n\nAdiós", photo: `data:image/png;base64,${pngImage(60, 60).toString("base64")}`,
+    list: { name: "Para alguien", description: "De arriba abajo.", songs: [...SONGS, "Sffffffffffffffff"] },
   };
 
   // El código de verdad del Worker, con el bucket privado en memoria.
@@ -884,7 +884,7 @@ describe("Un sobre para una sola persona (ADR-0062)", () => {
       const response = await handleLetterRoute(path, new Request(`http://prueba${path}?${query}`, init), env);
       return { status: response.status, json: await response.json() };
     };
-    funciones.set("/api/sobre", Object.assign(handler("/api/sobre"), { acceptsGet: true }));
+    funciones.set("/api/sobre", handler("/api/sobre"));
     funciones.set("/api/sobre/abrir", handler("/api/sobre/abrir"));
     const saved = await fetch(`${server.url}api/sobre`, { method: "PUT", headers: { "x-auth": "prueba" }, body: JSON.stringify(LETTER) });
     assert.equal(saved.status, 200);
@@ -894,37 +894,27 @@ describe("Un sobre para una sola persona (ADR-0062)", () => {
     funciones.delete("/api/sobre/abrir");
   });
 
-  const answer = async (page, text) => {
-    await page.$eval('[data-testid="letter-answer"]', (input) => { input.value = ""; });
-    await page.type('[data-testid="letter-answer"]', text);
-    await clickTestid(page, "letter-open", "botón Abrir");
-  };
-
-  prueba("Se abre con la respuesta, suena su canción y el botón crea la lista, en su orden y con su foto", () =>
+  prueba("Se toca el buzón y la carta sale del sobre; su regalo es una lista, en su orden y con su foto", () =>
     withPage(browser, VIEWPORTS.telefono, async (page) => {
       await openApp(page, server.url, `#/sobre/${LINK}`);
-      await waitVisible(page, "letter", { context: "sobre cerrado" });
-      assert.match(await textOf(page, "letter"), /Para alguien[\s\S]*De otra persona[\s\S]*¿Contraseña\?/);
+      await waitVisible(page, "letter-open", { context: "el buzón" });
+      assert.match(await textOf(page, "letter"), /Otra persona[\s\S]*¡Tienes una carta!/);
       assert.deepEqual(await wcagViolations(page), []);
 
-      await answer(page, "pimienta");
-      await page.waitForFunction(() => document.querySelector('[data-testid="letter-error"]').textContent === "La de los cuentos");
-      assert.equal(await page.evaluate(() => document.getElementById("audio").getAttribute("src")), null, "con otra respuesta no suena nada");
-      assert.equal(await page.$('[data-testid="letter-paper"]'), null);
-
-      await answer(page, "¡abrete SÉSAMO!");
-      await waitVisible(page, "letter-paper", { context: "carta" });
-      await waitPlaying(page, testSong(7), "mini-title");
-      assert.deepEqual(await page.$$eval('[data-testid="letter-paper"] p', (all) => all.map((p) => p.textContent)), ["Hola.", "Una línea\ny la siguiente, con eñes.", "Firma"]);
-      assert.equal(await page.evaluate(() => document.fonts.check("27px Caveat")), true, "la letra manuscrita se carga");
-      await page.waitForFunction(() => document.querySelector(".letter-paper").getAnimations({ subtree: true }).every((a) => a.playState === "finished"));
+      await clickTestid(page, "letter-open", "el buzón");
+      await waitVisible(page, "letter-paper", { context: "la carta" });
+      assert.deepEqual(await page.$$eval('[data-testid="letter-paper"] p', (all) => all.map((p) => p.textContent)), ["Hola.", "Una línea\ny la siguiente, con eñes.", "Adiós", "Otra persona"]);
+      assert.equal(await page.evaluate(() => document.fonts.check("700 19px Nunito")), true, "su letra se carga");
+      assert.deepEqual(await page.evaluate(() => performance.getEntriesByType("resource").filter((entry) => entry.name.includes("/carta/") && entry.responseStatus >= 400).map((entry) => entry.name)), []);
+      await page.waitForFunction(() => document.querySelector(".letter-paper").getAnimations({ subtree: true }).every((a) => a.playState === "finished" || a.effect.getTiming().iterations === Infinity));
       assert.deepEqual(await wcagViolations(page), []);
+      // La carta entera se puede leer: el papel no se corta con la pantalla.
+      assert.equal(await page.evaluate(() => { const paper = document.querySelector(".letter-paper"); return paper.scrollHeight <= paper.clientHeight; }), true);
 
-      // Si la página se recarga, el sobre sigue ahí.
+      // Si la página se recarga, la carta sigue ahí.
       await page.reload({ waitUntil: "domcontentloaded" });
-      await waitVisible(page, "letter-answer", { context: "sobre tras recargar" });
-      await answer(page, "ábrete sésamo");
-      await clickTestid(page, "letter-list", "Escuchar tu disco");
+      await clickTestid(page, "letter-open", "el buzón tras recargar");
+      await clickTestid(page, "letter-gift", "el regalo");
       await waitHidden(page, "letter");
       await waitPlaying(page, testSong(12), "mini-title");
       assert.match(await page.evaluate(() => location.hash), /^#\/lista\//);
@@ -934,22 +924,21 @@ describe("Un sobre para una sola persona (ADR-0062)", () => {
 
       // Abrirlo otra vez usa la misma lista.
       await page.evaluate((hash) => { location.hash = hash; }, `#/sobre/${LINK}`);
-      await waitVisible(page, "letter-answer", { context: "sobre otra vez" });
-      await answer(page, "ábrete sésamo");
-      await clickTestid(page, "letter-list", "Escuchar tu disco");
+      await clickTestid(page, "letter-open", "el buzón otra vez");
+      await clickTestid(page, "letter-gift", "el regalo otra vez");
       await waitHidden(page, "letter");
       await goSection(page, "biblioteca", VIEWPORTS.telefono);
       assert.equal((await textOf(page, "view-library")).split("Para alguien").length, 2, "una sola lista");
     }));
 
-  prueba("Se puede cerrar sin abrirlo, y un enlace que ya no vale lo dice", () =>
+  prueba("Se puede cerrar sin abrirla, y un enlace que ya no vale lo dice", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
       await openApp(page, server.url, `#/sobre/${LINK}`);
-      await clickTestid(page, "letter-close", "cerrar el sobre");
+      await clickTestid(page, "letter-close", "cerrar la carta");
       await waitHidden(page, "letter");
       await page.waitForFunction(() => location.hash === "#/");
       await page.evaluate(() => { location.hash = "#/sobre/enlace-que-no-existe"; });
-      await page.waitForFunction(() => /Este sobre ya no está/.test(document.body.textContent));
+      await page.waitForFunction(() => /Esta carta ya no está/.test(document.body.textContent));
       assert.equal(await page.evaluate(() => location.hash), "#/");
       await waitVisible(page, "view-home");
     }));

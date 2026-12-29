@@ -619,38 +619,31 @@ function primeAudio() {
   };
 }
 
-// ---- Sobres (ADR-0062) ----
+// ---- Cartas (ADR-0062) ----
 
 let letterOpen = false;
 
-/** Se abre encima de lo que haya. La dirección no cambia hasta cerrarlo: si la página se recarga, el sobre sigue ahí. */
+/** Se abre encima de lo que haya. La dirección no cambia hasta cerrarla: si la página se recarga, la carta sigue ahí. */
 function openLetterFromHash() {
   const link = /^#\/sobre\/([\w-]{16,64})$/.exec(location.hash)?.[1];
   if (!link || letterOpen) return;
   letterOpen = true;
   lazyOpenLetter(ctx, link).catch((error) => {
-    console.error('sobre:', error);
-    toast('No se ha podido abrir el sobre. Comprueba la conexión y vuelve a entrar en el enlace.');
+    console.error('carta:', error);
+    toast('No se ha podido abrir la carta. Comprueba la conexión y vuelve a entrar en el enlace.');
   }).finally(() => {
     letterOpen = false;
     if (location.hash.startsWith('#/sobre/')) goTo('#/', { replace: true });
   });
 }
-/** Resuelve cuando la biblioteca está cargada (un sobre puede abrirse antes). */
+
+/** Resuelve cuando la biblioteca está cargada (una carta puede abrirse antes). */
 async function whenReady() {
   for (let waited = 0; !state.ready && waited < 20_000; waited += 100) await new Promise((resolve) => { setTimeout(resolve, 100); });
   return state.ready;
 }
 
-/** Pone una canción de la biblioteca por su id. Resuelve false si no está. */
-async function playSong(songId) {
-  const song = songId && await whenReady() ? state.catalog.songs.find((item) => item.id === songId) : null;
-  if (!song) return false;
-  playFound(song);
-  return true;
-}
-
-/** Crea la lista que venía en un sobre (o usa la que ya se creó), la abre y la pone desde el principio, en su orden. */
+/** Crea la lista que venía de regalo en una carta (o usa la que ya se creó), la abre y la pone desde el principio, en su orden. */
 async function openGiftList({ name, description = '', songs, cover = null }) {
   if (!await whenReady()) { toast('La biblioteca no se ha podido cargar. Prueba en un momento.'); return false; }
   const available = songs.filter((id) => state.catalog.songs.some((song) => song.id === id));
@@ -667,7 +660,7 @@ async function openGiftList({ name, description = '', songs, cover = null }) {
     playContext(`lista:${list.id}`);
     return true;
   } catch (error) {
-    console.error('sobre: lista', error);
+    console.error('carta: lista', error);
     toast('No se ha podido crear la lista en este navegador.');
     return false;
   }
@@ -1402,7 +1395,6 @@ const ctx = {
   completeYoutube,
   resumeYoutube,
   primeAudio,
-  playSong,
   openGiftList,
   playOrder: () => playOrders,
   playEntry: (key) => {

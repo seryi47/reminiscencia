@@ -515,9 +515,11 @@ describe('cobertura de SHELL_ASSETS', () => {
     '/js/views/homeostasia.js',
     '/js/views/transferir.js',
     '/js/views/recognize.js',
-    // La carta de un sobre y su letra manuscrita (ADR-0062): solo las pide quien abre uno.
+    // Las cartas y su letra (ADR-0062): solo las pide quien abre una.
     '/js/views/letter.js',
-    '/fonts/caveat-500.woff2',
+    '/fonts/nunito-700.woff2',
+    '/carta/escena.svg',
+    '/carta/cenefa.svg',
     '/js/cuidador/incidencias.js',
     '/js/cuidador/subida-local.js',
     '/js/cuidador/subida-publica.js',

@@ -4152,7 +4152,7 @@ button:disabled {
   }
 }
 
-/* ---- Sobres (ADR-0062): un sobre cerrado, su pregunta y la carta escrita a mano ---- */
+/* ---- Cartas (ADR-0062): un buzón con correo, el sobre que se abre y la carta en su papel ---- */
 
 .dialog-letter {
   width: 100vw;
@@ -4161,9 +4161,18 @@ button:disabled {
   height: 100dvh;
   max-height: none;
   margin: 0;
-  overflow-y: auto;
+  overflow: hidden auto;
   border-radius: 0;
-  background: radial-gradient(circle at 50% 28%, #4a2033 0%, #210f18 58%, #0f070b 100%);
+  background: #6fc661 url('../carta/escena.svg') center bottom / auto 100% repeat-x;
+  color: #6b4f3a;
+  font-family: 'Nunito', var(--font);
+  font-weight: 700;
+}
+
+/* La isla, quieta y más oscura detrás de la carta. */
+.letter-reading {
+  background: linear-gradient(rgba(18, 74, 82, 0.55), rgba(18, 74, 82, 0.55)), #6fc661 url('../carta/escena.svg') center bottom / auto 100% repeat-x;
+  background-attachment: fixed;
 }
 
 .letter-close {
@@ -4171,171 +4180,260 @@ button:disabled {
   top: 12px;
   right: 12px;
   z-index: 2;
-  background: rgba(0, 0, 0, 0.45);
+  background: #fffbe9;
+  color: #6b4f3a;
+  box-shadow: 0 3px 0 rgba(107, 79, 58, 0.25);
+}
+
+.letter-close:hover {
+  background: #fff;
+  color: #6b4f3a;
 }
 
 .letter-stage {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin: auto;
-  padding: 88px 20px 40px;
-  gap: 12px;
-  text-align: center;
-}
-
-.letter-to {
-  margin-top: 24px;
-  font-family: 'Caveat', cursive;
-  font-size: 44px;
-  font-weight: 500;
-  line-height: 1.1;
-}
-
-.letter-from {
-  color: #e6cfd8;
-}
-
-.letter-ask {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: min(340px, 100%);
-  margin-top: 20px;
-  gap: 12px;
-}
-
-.letter-prompt {
-  font-size: 20px;
-  font-weight: 600;
-}
-
-.letter-input {
-  width: 100%;
-  height: 52px;
-  padding: 0 16px;
-  border: 1px solid #c79aac;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.35);
-  color: var(--text);
-  font: inherit;
-  font-size: 20px;
-  text-align: center;
-}
-
-.letter-error {
-  min-height: 24px;
-  color: #ffc2cf;
-}
-
-.envelope {
   position: relative;
-  width: min(300px, 76vw);
+  outline: none;
+  width: 100%;
+  height: 100%;
+  min-height: 480px;
+  overflow: hidden;
+}
+
+.letter-mailbox {
+  position: absolute;
+  bottom: 27%;
+  left: 50%;
+  width: min(230px, 30vh);
+  aspect-ratio: 320 / 380;
+  translate: -50%;
+  border-radius: 40px;
+  transform-origin: 50% 94%;
+  animation: letter-hop 2.4s 1s infinite;
+}
+
+.letter-mailbox > img {
+  display: block;
+  width: 100%;
+}
+
+/* Justo encima de la ranura: el sobre asoma y lo de abajo no se ve. */
+.letter-peek {
+  position: absolute;
+  inset: 6% 30% 65.5%;
+  overflow: hidden;
+}
+
+.letter-peek > .envelope {
+  position: absolute;
+  bottom: -26%;
+  left: 8%;
+  width: 84%;
+  rotate: -5deg;
+}
+
+.letter-bubble {
+  position: absolute;
+  bottom: 5%;
+  left: 50%;
+  width: min(560px, calc(100% - 32px));
+  padding: 34px 32px 38px;
+  translate: -50%;
+  border-radius: 52px / 46px;
+  background: #fffbe9;
+  text-align: left;
+  animation: letter-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.letter-bubble::after {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  width: 22px;
+  height: 13px;
+  margin-left: -11px;
+  background: #f5b73c;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  animation: letter-next 0.9s ease-in-out infinite;
+  content: '';
+}
+
+.letter-name {
+  position: absolute;
+  top: -18px;
+  left: 26px;
+  max-width: calc(100% - 60px);
+  padding: 5px 20px 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #ff9f5a;
+  color: #5a2f10;
+  font-size: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  rotate: -3deg;
+}
+
+.letter-says {
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.letter-typed > span {
+  animation: letter-type 1ms linear calc(0.45s + var(--i) * 32ms) both;
+}
+
+/* El sobre. El pequeño asoma del buzón; el grande espera donde está el pequeño y sale volando al tocarlo. */
+.envelope {
   aspect-ratio: 3 / 2;
-  filter: drop-shadow(0 18px 30px rgba(0, 0, 0, 0.55));
   perspective: 900px;
-  animation: letter-float 5s ease-in-out infinite;
 }
 
 .envelope > * {
   position: absolute;
   inset: 0;
-  border-radius: 6px;
+  border-radius: 4% / 6%;
 }
 
 .envelope-back {
-  background: #cdb488;
+  background: #efd9b0;
 }
 
 .envelope-sheet {
   inset: 7% 6% 5%;
-  background: #fffaf0;
-  transition: transform 0.9s 0.5s ease-out;
+  background: linear-gradient(#a5dfc4 26%, #fffdf2 26%);
 }
 
 .envelope-front {
-  background: linear-gradient(0deg, #f0dfbd, #e6d1a7);
+  background: linear-gradient(0deg, #fff6df, #fbe9c6);
   clip-path: polygon(0 0, 50% 58%, 100% 0, 100% 100%, 0 100%);
 }
 
 .envelope-flap {
-  background: linear-gradient(180deg, #ddc597, #d3b988);
+  background: linear-gradient(180deg, #f7dfb4, #f3d49f);
   clip-path: polygon(0 0, 100% 0, 50% 64%);
   transform-origin: top;
-  transition: transform 0.6s ease-in;
 }
 
 .envelope .envelope-seal {
   inset: 60% auto auto 50%;
   display: grid;
-  width: 56px;
-  height: 56px;
-  margin: -28px;
+  width: 19%;
+  aspect-ratio: 1;
+  translate: -50% -50%;
   place-items: center;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #dd3f5b, #8e142b);
-  color: #ffe1e6;
-  transition: opacity 0.3s;
+  background: #ff7f8e;
+  color: #fff;
 }
 
-.letter-opening .envelope {
-  animation: none;
+.envelope-seal > svg {
+  width: 52%;
+  height: 52%;
 }
 
-.letter-opening .envelope-seal {
-  opacity: 0;
+.letter-flying {
+  position: absolute;
+  top: 34%;
+  left: 50%;
+  width: min(300px, 74vw);
+  margin-left: calc(min(300px, 74vw) / -2);
+  visibility: hidden;
+  filter: drop-shadow(0 14px 18px rgba(30, 80, 60, 0.35));
 }
 
-.letter-opening .envelope-flap {
-  z-index: -1;
-  transform: rotateX(180deg);
+.letter-opening .letter-mailbox {
+  animation: letter-squash 0.45s ease-out;
 }
 
-.letter-opening .envelope-sheet {
-  transform: translateY(-52%);
+.letter-opening .letter-peek > .envelope {
+  animation: letter-leave 0.2s ease-in both;
 }
 
-.letter-wrong {
-  animation: letter-shake 0.4s;
+.letter-opening .letter-bubble {
+  animation: letter-away 0.25s ease-in both;
 }
 
+.letter-opening .letter-flying {
+  visibility: visible;
+  animation: letter-fly 0.75s 0.12s cubic-bezier(0.3, 1.4, 0.6, 1) backwards;
+}
+
+.letter-opening .letter-flying > .envelope-seal {
+  animation: letter-unseal 0.22s 0.95s ease-out both;
+}
+
+.letter-opening .letter-flying > .envelope-flap {
+  animation: letter-flap 0.45s 1.05s ease-in both;
+}
+
+.letter-opening .letter-flying > .envelope-sheet {
+  animation: letter-rise 0.6s 1.45s cubic-bezier(0.3, 1.3, 0.6, 1) both;
+}
+
+/* La carta: papel crema con una cenefa de hojas y flores arriba y abajo. */
 .letter-paper {
-  width: min(580px, calc(100% - 24px));
-  margin: 72px auto 40px;
-  padding: 36px 28px 40px;
-  border-radius: 6px;
-  background: #fffaf0;
-  color: #2b2320;
-  font-family: 'Caveat', cursive;
-  font-size: 27px;
-  line-height: 1.32;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  flex: none;
+  width: min(600px, calc(100% - 24px));
+  margin: 68px auto 40px;
+  overflow: hidden;
+  border-radius: 30px;
+  background: #fffdf2;
+  box-shadow: 0 10px 0 rgba(60, 90, 80, 0.25), 0 24px 50px rgba(10, 50, 50, 0.35);
+  animation: letter-pop 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
-.letter-paper > * {
-  animation: letter-in 0.9s ease-out both;
-  animation-delay: calc(var(--i, 0) * 0.55s);
+.letter-paper::before,
+.letter-paper::after {
+  display: block;
+  height: 64px;
+  background: url('../carta/cenefa.svg') center / 160px 64px repeat-x;
+  content: '';
+}
+
+.letter-paper::after {
+  transform: scaleY(-1);
+}
+
+.letter-text {
+  display: flex;
+  flex-direction: column;
+  padding: 18px 28px 26px;
+  gap: 18px;
+  font-size: 19px;
+  line-height: 1.55;
+}
+
+.letter-text > * {
+  animation: letter-in 0.7s ease-out both;
+  animation-delay: calc(0.35s + var(--i) * 0.4s);
 }
 
 .letter-heading {
-  margin-bottom: 0.6em;
-  font-size: 38px;
-  font-weight: 500;
+  color: #2c8f73;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1.25;
   outline: none;
 }
 
-.letter-paper p {
-  margin-bottom: 0.8em;
-  overflow-wrap: anywhere;
+.letter-text p {
   white-space: pre-line;
 }
 
+.letter-sign {
+  align-self: flex-end;
+  color: #2c8f73;
+  font-size: 22px;
+}
+
 .letter-photo {
-  width: min(280px, 78%);
-  margin: 0 auto 28px;
-  padding: 10px 10px 36px;
-  background: #ffffff;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  align-self: center;
+  width: 78%;
+  margin: 6px 0;
+  padding: 10px 10px 32px;
+  background: #fff;
+  box-shadow: 0 6px 16px rgba(60, 90, 80, 0.3);
   rotate: -2deg;
 }
 
@@ -4344,22 +4442,90 @@ button:disabled {
   width: 100%;
 }
 
-.letter-list {
-  display: inline-flex;
+.letter-gift {
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  margin-top: 12px;
-  gap: 8px;
-  font-family: var(--font);
-  font-size: var(--text-m);
+  align-self: center;
+  color: #6b4f3a;
+  font: inherit;
 }
 
-@keyframes letter-float {
-  50% { transform: translateY(-8px); }
+.letter-gift > img {
+  transform-origin: 50% 90%;
+  animation: letter-hop 2.4s 2s infinite;
 }
 
-@keyframes letter-shake {
-  25% { transform: translateX(-8px); }
-  75% { transform: translateX(8px); }
+.letter-gift > span {
+  padding: 10px 26px 12px;
+  border-radius: 999px;
+  background: #ffd564;
+  box-shadow: 0 4px 0 #e3ae35;
+}
+
+.letter-gift:hover > span {
+  background: #ffdf85;
+}
+
+.letter-gift-open > img {
+  animation: letter-unwrap 0.45s ease-in both;
+}
+
+@keyframes letter-hop {
+  0%, 24%, 100% { transform: none; }
+  4% { transform: scale(1.05, 0.93); }
+  9% { transform: translateY(-7%) rotate(-5deg) scale(0.98, 1.03); }
+  14% { transform: rotate(4deg); }
+  18% { transform: scale(1.03, 0.97); }
+}
+
+@keyframes letter-squash {
+  30% { transform: scale(1.1, 0.86); }
+  60% { transform: scale(0.95, 1.06); }
+}
+
+@keyframes letter-leave {
+  to { opacity: 0; transform: translateY(-70%); }
+}
+
+@keyframes letter-away {
+  to { opacity: 0; transform: translateY(40%) scale(0.9); }
+}
+
+@keyframes letter-fly {
+  from { opacity: 0; transform: translateY(12vh) scale(0.2) rotate(-14deg); }
+  25% { opacity: 1; }
+}
+
+@keyframes letter-unseal {
+  to { opacity: 0; transform: scale(1.7); }
+}
+
+@keyframes letter-flap {
+  49% { z-index: 1; }
+  50% { z-index: -1; }
+  to { z-index: -1; transform: rotateX(180deg); }
+}
+
+@keyframes letter-rise {
+  to { transform: translateY(-56%); }
+}
+
+@keyframes letter-unwrap {
+  40% { transform: scale(1.18, 0.8); }
+  to { opacity: 0; transform: translateY(-20%) scale(1.5); }
+}
+
+@keyframes letter-pop {
+  from { opacity: 0; transform: translateY(30px) scale(0.7); }
+}
+
+@keyframes letter-type {
+  from { opacity: 0; }
+}
+
+@keyframes letter-next {
+  50% { transform: translateY(5px); }
 }
 
 @keyframes letter-in {
@@ -4367,11 +4533,8 @@ button:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .envelope,
-  .envelope > *,
-  .letter-wrong,
-  .letter-paper > * {
-    animation: none;
-    transition: none;
+  .dialog-letter * ,
+  .letter-bubble::after {
+    animation: none !important;
   }
 }

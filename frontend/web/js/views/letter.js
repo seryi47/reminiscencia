@@ -1,103 +1,99 @@
-// Un sobre con una carta para una sola persona (ADR-0062). Se llega por el enlace que se le manda, #/sobre/<enlace>, se abre con
-// una respuesta que solo sabe ella y termina en una lista de canciones hecha para ella, que se guarda solo en su navegador.
-// Nada de la carta está aquí: el servidor la da cuando la respuesta es buena (worker/src/letters.js).
+// Una carta para una sola persona (ADR-0062), como las de Animal Crossing: hay correo en el buzón, se toca, el sobre sale volando, se
+// abre y la carta aparece en su papel. Puede traer un regalo, una lista de canciones que se guarda solo en su navegador. Se llega por el
+// enlace que se le manda, #/sobre/<enlace>. De la carta no hay nada aquí: la da el servidor (worker/src/letters.js). Los dibujos y el
+// sonido, propios, están en carta/ y los usa también la app.
 
 import { api } from '../api-config.js';
 import { el, iconButton, toast, uid } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
 
-const OPENING_MS = 1500; // lo que tarda el sobre en abrirse (css/app.css)
+const OPENING_MS = 2100; // de tocar el buzón a la carta abierta (css/app.css, .letter-opening)
+const UNWRAPPING_MS = 450; // lo que tarda en abrirse el regalo (.letter-gift-open)
 
 /** Párrafos de la carta: una línea en blanco los separa. */
 export const paragraphsOf = (text) => String(text ?? '').split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
 
-async function ask(path, init) {
-  const response = await api.fetch(path, init);
-  const data = await response.json().catch(() => null);
-  return { status: response.status, data };
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** Texto que se escribe letra a letra. Un lector de pantalla lo lee entero. */
+function typed(text) {
+  const letters = [...text].map((char, i) => {
+    const span = el('span', {}, char);
+    span.style.setProperty('--i', String(i));
+    return span;
+  });
+  return [el('span', { class: 'sr-only' }, text), el('span', { class: 'letter-typed', 'aria-hidden': 'true' }, letters)];
 }
 
-function envelope() {
-  return el('div', { class: 'envelope', 'aria-hidden': 'true' },
-    el('div', { class: 'envelope-back' }), el('div', { class: 'envelope-sheet' }), el('div', { class: 'envelope-front' }), el('div', { class: 'envelope-flap' }),
-    el('div', { class: 'envelope-seal' }, icon('heart-filled', { size: 24 })));
-}
+const envelope = (extra) => el('div', { class: `envelope ${extra}`, 'aria-hidden': 'true' },
+  el('div', { class: 'envelope-back' }), el('div', { class: 'envelope-sheet' }), el('div', { class: 'envelope-front' }), el('div', { class: 'envelope-flap' }),
+  el('div', { class: 'envelope-seal' }, icon('heart-filled', { size: 24 })));
 
-/** Abre el sobre del enlace. Resuelve al cerrarlo (o enseguida, si ese sobre ya no está). */
+/** Abre la carta del enlace. Resuelve al cerrarla (o enseguida, si esa carta ya no está). */
 export async function openLetter(ctx, link) {
-  const { data } = await ask(`/api/sobre?enlace=${encodeURIComponent(link)}`).catch(() => ({ data: null }));
-  const sealed = data?.sobre;
-  if (!sealed) {
-    toast(data ? 'Este sobre ya no está.' : 'No se ha podido abrir el sobre. Comprueba la conexión y vuelve a entrar en el enlace.');
+  const letter = await api.fetch('/api/sobre/abrir', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enlace: link }),
+  }).then((response) => response.json()).then((data) => (data?.ok ? data.carta : null), () => undefined);
+  if (!letter) {
+    toast(letter === null ? 'Esta carta ya no está.' : 'No se ha podido traer la carta. Comprueba la conexión y vuelve a entrar en el enlace.');
     return;
   }
 
-  const titleId = uid('sobre');
-  const inputId = uid('respuesta');
-  const errorId = uid('error');
-  const title = el('h2', { id: titleId, class: 'letter-to' }, sealed.to);
-  const input = el('input', { id: inputId, class: 'letter-input', type: 'text', maxlength: 100, autocomplete: 'off', autocapitalize: 'none', enterkeyhint: 'go', 'data-testid': 'letter-answer' });
-  const error = el('p', { id: errorId, class: 'letter-error', role: 'alert', 'data-testid': 'letter-error' });
-  const submit = el('button', { type: 'submit', class: 'button button-primary', 'data-testid': 'letter-open' }, 'Abrir');
-  const form = el('form', { class: 'letter-ask', novalidate: true }, el('label', { class: 'letter-prompt', for: inputId }, sealed.prompt), input, error, submit);
-  const stage = el('div', { class: 'letter-stage' }, envelope(), title, sealed.from ? el('p', { class: 'letter-from' }, sealed.from) : null, form);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const sound = new Audio('carta/carta.mp3');
+  const titleId = uid('carta');
+  const mailbox = el('button', { type: 'button', class: 'letter-mailbox', 'aria-label': 'Abrir la carta', 'data-testid': 'letter-open' },
+    el('img', { src: 'carta/buzon.svg', alt: '' }), el('span', { class: 'letter-peek' }, envelope('')));
+  const stage = el('div', { class: 'letter-stage', tabindex: '-1' }, mailbox, envelope('letter-flying'),
+    el('div', { class: 'letter-bubble' },
+      letter.from ? el('p', { class: 'letter-name' }, letter.from) : null,
+      el('h2', { id: titleId, class: 'letter-says' }, typed('¡Tienes una carta! Toca el buzón para abrirla.'))));
   const dialog = el('dialog', { class: 'dialog dialog-letter', 'aria-labelledby': titleId, 'data-testid': 'letter' },
     iconButton('close', 'Cerrar', { class: 'letter-close', 'data-testid': 'letter-close', on: { click: () => dialog.close() } }), stage);
-
   const closed = new Promise((resolve) => {
     dialog.addEventListener('close', () => { dialog.remove(); resolve(); });
   });
 
-  let busy = false;
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (busy) return;
-    busy = true;
-    // En el toque: Safari no deja empezar la música después de esperar al servidor.
-    const unprime = ctx.primeAudio();
-    const { status, data: answer } = await ask('/api/sobre/abrir', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: sealed.id, enlace: link, respuesta: input.value }),
-    }).catch(() => ({ status: 0, data: null }));
-    busy = false;
-    if (status !== 200) {
-      unprime();
-      error.textContent = status === 0 ? 'No hay conexión. Prueba otra vez.' : answer?.error ?? 'Ahora no se puede abrir. Prueba en un momento.';
-      input.setAttribute('aria-invalid', 'true');
-      input.setAttribute('aria-describedby', errorId);
-      stage.classList.remove('letter-wrong');
-      void stage.offsetWidth; // para que vuelva a temblar
-      stage.classList.add('letter-wrong');
-      input.select();
-      return;
-    }
-    if (!(await ctx.playSong(answer.carta.song))) unprime();
-    form.remove();
+  mailbox.addEventListener('click', async () => {
+    if (stage.classList.contains('letter-opening')) return;
     stage.classList.add('letter-opening');
-    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    setTimeout(() => showLetter(answer.carta), calm ? 0 : OPENING_MS);
+    sound.play().catch(() => {}); // sin sonido se abre igual
+    await wait(calm ? 0 : OPENING_MS);
+    if (dialog.isConnected) read();
   });
 
-  const showLetter = (letter) => {
-    if (!dialog.isConnected) return;
+  const openGift = async (event) => {
+    const gift = event.currentTarget;
+    if (gift.classList.contains('letter-gift-open')) return;
+    gift.classList.add('letter-gift-open');
+    const unprime = ctx.primeAudio();
+    await wait(calm ? 0 : UNWRAPPING_MS);
+    if (await ctx.openGiftList({ ...letter.list, cover: letter.photo })) dialog.close();
+    else {
+      unprime();
+      gift.classList.remove('letter-gift-open');
+    }
+  };
+
+  const read = () => {
     const heading = el('h2', { id: titleId, class: 'letter-heading', tabindex: '-1' }, letter.to);
-    const listen = letter.list && el('button', {
-      type: 'button', class: 'button button-primary letter-list', 'data-testid': 'letter-list',
-      on: { click: async () => { if (await ctx.openGiftList({ ...letter.list, cover: letter.photo })) dialog.close(); } },
-    }, icon('play', { size: 20 }), 'Escuchar tu disco');
     const parts = [
-      letter.photo ? el('figure', { class: 'letter-photo' }, el('img', { src: letter.photo, alt: '' })) : null,
       heading,
+      letter.photo ? el('figure', { class: 'letter-photo' }, el('img', { src: letter.photo, alt: '' })) : null,
       ...paragraphsOf(letter.text).map((text) => el('p', {}, text)),
-      listen,
+      letter.from ? el('p', { class: 'letter-sign' }, letter.from) : null,
+      letter.list ? el('button', { type: 'button', class: 'letter-gift', 'data-testid': 'letter-gift', on: { click: openGift } },
+        el('img', { src: 'carta/regalo.svg', alt: '', width: 112, height: 112 }), el('span', {}, 'Abre tu regalo')) : null,
     ].filter(Boolean);
     parts.forEach((part, i) => part.style.setProperty('--i', String(i)));
-    stage.replaceWith(el('article', { class: 'letter-paper', 'data-testid': 'letter-paper' }, parts));
+    stage.replaceWith(el('article', { class: 'letter-paper', 'data-testid': 'letter-paper' }, el('div', { class: 'letter-text' }, parts)));
+    dialog.classList.add('letter-reading');
     dialog.scrollTop = 0;
     heading.focus({ preventScroll: true });
   };
 
   document.body.append(dialog);
   dialog.showModal();
-  input.focus();
+  stage.focus(); // y no el botón de cerrar
   await closed;
 }

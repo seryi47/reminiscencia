@@ -1,94 +1,92 @@
-// Sobres (ADR-0062) con el Worker de verdad (workerd y R2 de Miniflare). Se ejecuta con:
+// Cartas (ADR-0062) con el Worker de verdad (workerd y R2 de Miniflare). Se ejecuta con:
 //   node --test tests/worker-e2e/sobres.test.mjs
 
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 
 import { LOCAL_AUTH, startLocalServer } from '../../scripts/servidor_local.mjs';
-import { sameAnswer } from '../../worker/src/letters.js';
+import { handleLetterRoute } from '../../worker/src/letters.js';
 
 const LINK = 'enlace-de-prueba-0001';
 const LETTER = {
-  id: 'prueba', to: 'Para alguien', from: 'De otro', prompt: '¿Contraseña?', hint: 'La de los cuentos', answers: ['Ábrete, sésamo', 'sésamo'],
-  models: ['SM-X12'], link: LINK, text: 'Texto secreto.\n\nSegundo párrafo.', photo: 'data:image/jpeg;base64,/9j/4AAQ', song: `S${'a'.repeat(16)}`,
+  id: 'prueba', to: 'Para alguien', from: 'Otra persona', models: ['SM-X12'], link: LINK, text: 'Texto secreto.\n\nSegundo párrafo.', photo: 'data:image/jpeg;base64,/9j/4AAQ',
   list: { name: 'Para ti', description: 'De arriba abajo', songs: [`S${'a'.repeat(16)}`, `S${'b'.repeat(16)}`] },
 };
+const PHONE = { 'X-Modelo': 'SM-X123F' };
 
 let local;
 const call = (path, { method = 'GET', body, headers = {}, auth = false } = {}) => fetch(local.url + path, {
   method, headers: { 'Content-Type': 'application/json', ...(auth ? { 'X-Auth': LOCAL_AUTH } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
 });
 const open = (body, headers) => call('/api/sobre/abrir', { method: 'POST', body, headers });
+const save = (letter) => call('/api/sobre', { method: 'PUT', body: letter, auth: true });
 
 before(async () => {
   local = await startLocalServer();
-  assert.equal((await call('/api/sobre', { method: 'PUT', body: LETTER, auth: true })).status, 200);
+  assert.equal((await save(LETTER)).status, 200);
 });
 after(() => local?.stop());
 
-describe('sobres', () => {
-  test('solo lo ve quien tiene el teléfono o el enlace, y por fuera no se lee nada de dentro', async () => {
-    for (const request of [call('/api/sobre', { headers: { 'X-Modelo': 'SM-X123F' } }), call(`/api/sobre?enlace=${LINK}`)]) {
-      const response = await request;
-      assert.equal(response.headers.get('cache-control'), 'no-store');
-      assert.deepEqual(await response.json(), { ok: true, sobre: { id: 'prueba', to: 'Para alguien', from: 'De otro', prompt: '¿Contraseña?', hint: 'La de los cuentos' } });
-    }
-    for (const request of [call('/api/sobre'), call('/api/sobre', { headers: { 'X-Modelo': 'SM-Z999' } }), call('/api/sobre?enlace=otro'), call('/api/sobre?enlace=')]) {
-      assert.deepEqual(await (await request).json(), { ok: true, sobre: null });
+describe('cartas', () => {
+  test('el teléfono sabe que tiene una carta, y hasta abrirla solo ve el sobre', async () => {
+    const response = await call('/api/sobre', { headers: PHONE });
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { ok: true, sobre: { id: 'prueba', to: 'Para alguien', from: 'Otra persona' } });
+    for (const headers of [{}, { 'X-Modelo': 'SM-Z999' }, { 'X-Modelo': 'SM-X1' }]) {
+      assert.deepEqual(await (await call('/api/sobre', { headers })).json(), { ok: true, sobre: null });
     }
   });
 
-  test('con la respuesta se abre; sin ella, sale la pista y nada más', async () => {
-    const wrong = await open({ id: 'prueba', enlace: LINK, respuesta: 'pimienta' });
-    assert.equal(wrong.status, 403);
-    assert.deepEqual(await wrong.json(), { ok: false, error: 'La de los cuentos' });
-
-    const right = await open({ id: 'prueba', enlace: LINK, respuesta: '¡¡Ábrete sésamoooo!!' });
-    assert.equal(right.status, 200);
-    const { carta } = await right.json();
-    assert.equal(carta.text, LETTER.text);
-    assert.equal(carta.photo, LETTER.photo);
-    assert.deepEqual(carta.list, LETTER.list);
-    assert.equal('answers' in carta || 'models' in carta || 'link' in carta, false);
-    assert.equal((await open({ id: 'prueba', respuesta: 'SESAMO' }, { 'X-Modelo': 'SM-X12' })).status, 200);
+  test('con el enlace se abre las veces que haga falta, y no cuenta como abierta', async () => {
+    for (let i = 0; i < 2; i += 1) {
+      const response = await open({ enlace: LINK });
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).carta, { id: 'prueba', to: 'Para alguien', from: 'Otra persona', text: LETTER.text, photo: LETTER.photo, list: LETTER.list });
+    }
+    assert.equal((await (await call('/api/sobre', { auth: true })).json()).sobres.find((item) => item.id === 'prueba').openedAt, undefined);
   });
 
-  test('la respuesta no sirve sin ser de quien es', async () => {
-    assert.equal((await open({ id: 'prueba', respuesta: 'sésamo' })).status, 404);
-    assert.equal((await open({ id: 'prueba', enlace: 'otro', respuesta: 'sésamo' }, { 'X-Modelo': 'Pixel' })).status, 404);
-    assert.equal((await open({ id: 'otra', enlace: LINK, respuesta: 'sésamo' })).status, 404);
+  test('sin el enlace ni el teléfono no se abre', async () => {
+    for (const [body, headers] of [[{ id: 'prueba' }], [{ enlace: 'otro' }], [{ enlace: '' }], [{ id: 'prueba', enlace: 'otro' }, PHONE], [{ id: 'prueba' }, { 'X-Modelo': 'Pixel' }], [{ id: 'otra' }, PHONE], [undefined, PHONE]]) {
+      assert.equal((await open(body, headers)).status, 404, JSON.stringify([body, headers]));
+    }
   });
 
-  test('el modelo del teléfono lo puede decir cualquiera: tras 30 respuestas malas ya solo vale el enlace', async () => {
-    const letter = { ...LETTER, id: 'intentos', models: ['SM-Y34'], link: 'enlace-de-prueba-0003' };
-    assert.equal((await call('/api/sobre', { method: 'PUT', body: letter, auth: true })).status, 200);
-    const phone = { 'X-Modelo': 'SM-Y345B' };
-    assert.equal((await open({ id: 'intentos', enlace: letter.link, respuesta: 'pimienta' })).status, 403, 'por el enlace no cuenta');
-    for (let i = 0; i < 30; i += 1) assert.equal((await open({ id: 'intentos', respuesta: `pimienta ${i}` }, phone)).status, 403);
-    assert.deepEqual(await (await call('/api/sobre', { headers: phone })).json(), { ok: true, sobre: null });
-    assert.equal((await open({ id: 'intentos', respuesta: 'sésamo' }, phone)).status, 404);
-    assert.equal((await open({ id: 'intentos', enlace: letter.link, respuesta: 'sésamo' })).status, 200);
-    // Guardarlo otra vez empieza la cuenta de nuevo.
-    assert.equal((await call('/api/sobre', { method: 'PUT', body: letter, auth: true })).status, 200);
-    assert.equal((await open({ id: 'intentos', respuesta: 'sésamo' }, phone)).status, 200);
+  test('el teléfono la abre una vez: queda una hora por si se cortó la conexión, y después ya no sale para nadie', async () => {
+    const files = new Map();
+    const env = {
+      AUTH_PASSWORD: 'x',
+      PRIVATE_BUCKET: { get: async (key) => (files.has(key) ? { json: async () => JSON.parse(files.get(key)) } : null), put: async (key, value) => { files.set(key, value); } },
+    };
+    const start = Date.parse('2026-01-01T10:00:00Z');
+    const ask = async (path, init, minutes) => {
+      const response = await handleLetterRoute(path, new Request(`http://x${path}`, init), env, start + minutes * 60_000);
+      return { status: response.status, ...await response.json() };
+    };
+    const openIt = (minutes) => ask('/api/sobre/abrir', { method: 'POST', headers: PHONE, body: '{"id":"prueba"}' }, minutes);
+    const put = () => ask('/api/sobre', { method: 'PUT', headers: { 'X-Auth': 'x' }, body: JSON.stringify(LETTER) }, 0);
+    assert.equal((await put()).status, 200);
+    assert.equal((await openIt(0)).carta.text, LETTER.text);
+    assert.equal((await openIt(59)).status, 200);
+    assert.equal((await openIt(61)).status, 404);
+    assert.equal((await ask('/api/sobre', { headers: PHONE }, 61)).sobre, null);
+    assert.equal((await ask('/api/sobre', { headers: { 'X-Auth': 'x' } }, 61)).sobres[0].openedAt, '2026-01-01T10:00:00.000Z');
+    assert.equal((await ask('/api/sobre/abrir', { method: 'POST', body: JSON.stringify({ enlace: LINK }) }, 61)).status, 200, 'por el enlace, siempre');
+    // Guardarla otra vez la deja sin abrir.
+    assert.equal((await put()).status, 200);
+    assert.equal((await openIt(120)).status, 200);
   });
 
-  test('guardar y quitar piden la contraseña, y no se guarda un sobre a medias', async () => {
+  test('guardar, quitar y ver el índice piden la contraseña, y no se guarda una carta a medias', async () => {
     assert.equal((await call('/api/sobre', { method: 'PUT', body: LETTER })).status, 401);
     assert.equal((await call('/api/sobre?id=prueba', { method: 'DELETE' })).status, 401);
-    for (const wrong of [{ text: '' }, { answers: [] }, { id: '../x' }, { song: 'x' }, { link: 'corto' }, { photo: 'https://x/y.jpg' }, { list: { name: 'Vacía', songs: [] } }]) {
-      assert.equal((await call('/api/sobre', { method: 'PUT', body: { ...LETTER, ...wrong }, auth: true })).status, 400, JSON.stringify(wrong));
+    assert.equal((await call('/api/sobre', { headers: { 'X-Auth': 'otra' } })).status, 401);
+    for (const wrong of [{ text: '' }, { id: '../x' }, { link: 'corto' }, { models: ['S'] }, { models: 'SM-X12' }, { photo: 'https://x/y.jpg' }, { list: { name: 'Vacía', songs: [] } }]) {
+      assert.equal((await save({ ...LETTER, ...wrong })).status, 400, JSON.stringify(wrong));
     }
-    assert.equal((await call('/api/sobre', { method: 'PUT', body: { ...LETTER, id: 'temporal', link: 'enlace-de-prueba-0002', models: [] }, auth: true })).status, 200);
+    assert.equal((await save({ ...LETTER, id: 'temporal', link: 'enlace-de-prueba-0002', models: [] })).status, 200);
     assert.equal((await call('/api/sobre?id=temporal', { method: 'DELETE', auth: true })).status, 200);
-    assert.deepEqual(await (await call('/api/sobre?enlace=enlace-de-prueba-0002')).json(), { ok: true, sobre: null });
-    assert.equal((await call(`/api/sobre?enlace=${LINK}`).then((r) => r.json())).sobre.id, 'prueba', 'el otro sigue');
-  });
-
-  test('compara la respuesta como la escribiría una persona', () => {
-    assert.ok(sameAnswer('  ÁBRETE!! ', ['abrete']));
-    assert.ok(sameAnswer('síiiii', ['Si']));
-    assert.equal(sameAnswer('', ['']), false);
-    assert.equal(sameAnswer('🎵', ['si']), false);
+    assert.equal((await open({ enlace: 'enlace-de-prueba-0002' })).status, 404);
+    assert.equal((await open({ enlace: LINK })).status, 200, 'la otra sigue');
   });
 });
