@@ -869,6 +869,9 @@ describe("Una carta para una sola persona (ADR-0062)", () => {
     list: { name: "Para alguien", description: "De arriba abajo.", songs: [...SONGS, "Sffffffffffffffff"] },
   };
 
+  /** Espera a que acabe de aparecer: a medias, el contraste es el de un texto casi transparente. */
+  const appeared = (page, selector) => page.waitForFunction((css) => document.querySelector(css).getAnimations({ subtree: true }).every((a) => a.playState === "finished" || a.effect.getTiming().iterations === Infinity), {}, selector);
+
   // El código de verdad del Worker, con el bucket privado en memoria.
   before(async () => {
     const files = new Map();
@@ -899,6 +902,7 @@ describe("Una carta para una sola persona (ADR-0062)", () => {
       await openApp(page, server.url, `#/sobre/${LINK}`);
       await waitVisible(page, "letter-open", { context: "el buzón" });
       assert.match(await textOf(page, "letter"), /Otra persona[\s\S]*¡Tienes una carta!/);
+      await appeared(page, '[data-testid="letter"]');
       assert.deepEqual(await wcagViolations(page), []);
 
       await clickTestid(page, "letter-open", "el buzón");
@@ -906,7 +910,7 @@ describe("Una carta para una sola persona (ADR-0062)", () => {
       assert.deepEqual(await page.$$eval('[data-testid="letter-paper"] p', (all) => all.map((p) => p.textContent)), ["Hola.", "Una línea\ny la siguiente, con eñes.", "Adiós", "Otra persona"]);
       assert.equal(await page.evaluate(() => document.fonts.check("700 19px Nunito")), true, "su letra se carga");
       assert.deepEqual(await page.evaluate(() => performance.getEntriesByType("resource").filter((entry) => entry.name.includes("/carta/") && entry.responseStatus >= 400).map((entry) => entry.name)), []);
-      await page.waitForFunction(() => document.querySelector(".letter-paper").getAnimations({ subtree: true }).every((a) => a.playState === "finished" || a.effect.getTiming().iterations === Infinity));
+      await appeared(page, ".letter-paper");
       assert.deepEqual(await wcagViolations(page), []);
       // La carta entera se puede leer: el papel no se corta con la pantalla.
       assert.equal(await page.evaluate(() => { const paper = document.querySelector(".letter-paper"); return paper.scrollHeight <= paper.clientHeight; }), true);
@@ -983,20 +987,18 @@ describe("Editar canciones y álbumes (se guardan por /api/editar, sin GitHub)",
       await pickMenu(page, "menu-edit-song");
       await waitVisible(page, "edit-song");
       await page.setRequestInterception(true);
-      const handler = (request) => {
-        if (request.url().endsWith("/api/editar")) {
-          page.off("request", handler);
-          return request.respond({ status: 500, contentType: "application/json", body: JSON.stringify({ ok: false, error: "El servidor no tiene permiso." }) });
-        }
-        return request.continue();
-      };
-      page.on("request", handler);
+      // Hasta el final: con las peticiones interceptadas, la que no contesta nadie se queda colgada.
+      page.on("request", (request) =>
+        request.url().endsWith("/api/editar")
+          ? request.respond({ status: 500, contentType: "application/json", body: JSON.stringify({ ok: false, error: "El servidor no tiene permiso." }) })
+          : request.continue());
       await fillField(await waitVisible(page, "edit-song-title"), "Otro título");
       await page.waitForFunction(() => document.querySelector('[data-testid="edit-song-save"]').getAttribute("aria-disabled") === "false");
       await page.$eval('[data-testid="edit-song-save"]', (b) => b.click());
-      await page.waitForFunction(() => /no tiene permiso/.test(document.querySelector('[data-testid="edit-song-save-status"]').textContent), { timeout: 5000 });
+      await page.waitForFunction(() => /no tiene permiso/.test(document.querySelector('[data-testid="edit-song-save-status"]').textContent)).catch(async (error) => {
+        throw new Error(`${error.message} La hoja dice: «${await textOf(page, "edit-song-save-status")}»`);
+      });
       assert.equal(await page.$eval('[data-testid="edit-song-save"]', (b) => b.getAttribute("aria-disabled")), "false");
-      await page.setRequestInterception(false);
     }),
   );
 
