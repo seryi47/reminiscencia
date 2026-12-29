@@ -1,3 +1,8 @@
+## 2026-12-29: la búsqueda de YouTube solo enseña lo que se puede descargar (web y todas las versiones de la APK)
+
+- **Ya no salen vídeos que en España no se pueden usar.** La búsqueda la hace un servidor de Estados Unidos y ofrecía alguno que solo se ve allí: al escucharlo o descargarlo fallaba siempre, con «yt-dlp exit 1 … Video unavailable». Ahora el servidor lo comprueba antes de enseñar la lista. Funciona sin actualizar la app.
+- **Si una descarga no se puede hacer, el motivo se entiende**: «YouTube no deja usar ese vídeo desde aquí. Prueba con otro vídeo de la misma canción.», en vez del texto en inglés del programa que descarga.
+
 ## 2026-12-29: APK 1.4.90, al tocar la notificación sale la carta y su regalo puede ser un álbum (ADR-0062)
 
 - **Al tocar la notificación sale la carta, siempre.** Antes solo salía si estaba sin abrir: a quien ya la había leído se le abría la app y nada más. Si la notificación llega con la app delante, donde Android no la enseña, sale la carta.

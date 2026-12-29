@@ -6,6 +6,7 @@ import {
   fetchWithTimeout,
   json,
   publicError,
+  rawUpstreamMessage,
   safeUpstreamMessage,
   upstreamHeaders,
   validJobId,
@@ -42,6 +43,7 @@ export async function handleStatus(request, { fetchImpl = globalThis.fetch, env 
       logStatus(diagnostic, {
         upstreamStatus,
         status: 'error',
+        detail: rawUpstreamMessage(data),
         durationMs: Date.now() - startedAt,
       });
       return json(200, { status: 'error', error: safeUpstreamMessage(data) });

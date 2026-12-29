@@ -266,9 +266,28 @@ export function publicError(error) {
   return json(500, { ok: false, error: 'No se pudo completar la operación de YouTube.' });
 }
 
-export function safeUpstreamMessage(data) {
+const OTHER_VIDEO = 'Prueba con otro vídeo de la misma canción.';
+/** Lo que contesta yt-dlp cuando no puede con un vídeo, dicho para quien estaba eligiendo una canción (ADR-0021). Con
+ *  `OTHER_VIDEO`, la web prueba sola la siguiente versión si la tiene (`esErrorDeCandidatoEquivocado`). */
+const CONVERTER_ERRORS = Object.freeze([
+  [/private video|been removed|removed by|terminated|no longer available/i, `Ese vídeo ya no está en YouTube. ${OTHER_VIDEO}`],
+  [/video (?:is )?unavailable|video is not available|available in your country/i, `YouTube no deja usar ese vídeo desde aquí. ${OTHER_VIDEO}`],
+  [/sign in to confirm|members-only|join this channel/i, `YouTube pide iniciar sesión para ese vídeo. ${OTHER_VIDEO}`],
+  [/audio truncado/i, `Ese vídeo es muy corto o ha llegado cortado. ${OTHER_VIDEO}`],
+  // El resto de fallos del programa: su texto (en inglés, con rutas del servidor) no le dice nada a nadie.
+  [/^(?:yt-dlp exit|Command ')/i, 'YouTube no ha dejado descargar ese vídeo. Inténtalo otra vez dentro de un rato.'],
+]);
+
+/** El motivo tal como lo da el conversor: para los registros, no para la pantalla. */
+export function rawUpstreamMessage(data) {
   const message = data?.errorText || data?.error || data?.message;
-  return typeof message === 'string' && message.trim() ? message.trim().slice(0, 300) : 'El conversor no pudo completar el trabajo.';
+  return typeof message === 'string' ? message.trim().slice(0, 300) : '';
+}
+
+export function safeUpstreamMessage(data) {
+  const message = rawUpstreamMessage(data);
+  if (!message) return 'El conversor no pudo completar el trabajo.';
+  return CONVERTER_ERRORS.find(([pattern]) => pattern.test(message))?.[1] ?? message;
 }
 
 export function diagnosticContext(request) {

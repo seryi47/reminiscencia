@@ -804,7 +804,7 @@ export function wavLayout(head) {
  *  entregó un WAV basura): si hay URL alternativa (ADR-0046 ampliado 2026-12-23), merece la pena probar otra subida de
  *  YouTube antes de rendirse con la pista entera. Un 429/503 o un timeout son de pool, no de match: NO se reintenta
  *  con otro vídeo, se reintenta con el mismo. */
-function esErrorDeCandidatoEquivocado(error) {
+export function esErrorDeCandidatoEquivocado(error) {
   const msg = String(error?.message ?? '').toLowerCase();
   if (error?.status === 502) return true;
   return msg.includes('demasiado corta')
@@ -812,6 +812,7 @@ function esErrorDeCandidatoEquivocado(error) {
     || msg.includes('wav descargado no tiene un tamaño')
     || msg.includes('video is unavailable')
     || msg.includes('video unavailable')
+    || msg.includes('otro vídeo de la misma canción') // así acaban los motivos del servidor (youtube-common.js)
     || msg.includes('no se pudo descargar el wav');
 }
 

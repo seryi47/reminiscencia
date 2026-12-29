@@ -77,6 +77,7 @@ import {
   handleCacheCheck, isCacheCheckRoute,
 } from './youtube-cache-handlers.js';
 import { extractPlaylistId, playlistCacheGet, playlistCachePut } from './youtube-cache.js';
+import { withoutUnavailable } from './youtube-availability.js';
 import { handleSearch, isSearchRoute } from './search.js';
 
 export const SERVICE = 'reminiscencia-api';
@@ -387,6 +388,24 @@ async function forwardYoutube(request, env, fetchImpl) {
   return jsonResponse(502, { ok: false, error: 'El servicio de YouTube no responde ahora mismo. Inténtalo más tarde.' });
 }
 
+/** Búsqueda para la web y la app: lo que traiga el reenvío, sin los vídeos que YouTube no deja usar aquí (ADR-0021).
+ *  «Transferir música» no pasa por aquí: hace muchas búsquedas en una sola petición y ya prueba otra versión si una falla. */
+async function searchYoutube(request, env, fetchImpl) {
+  const response = await forwardYoutube(request, env, fetchImpl);
+  if (request.method !== 'GET' || response.status !== 200) return response;
+  let body = await response.text();
+  let data = null;
+  try { data = JSON.parse(body); } catch { /* no es JSON: pasa tal cual */ }
+  if (Array.isArray(data?.items) && data.items.length > 0) {
+    const items = await withoutUnavailable(data.items, { fetchImpl });
+    if (items.length < data.items.length) body = JSON.stringify({ ...data, items });
+  }
+  // El cuerpo ya no es el que midió y comprimió el upstream.
+  const headers = new Headers(response.headers);
+  for (const name of ['content-length', 'content-encoding', 'etag']) headers.delete(name);
+  return new Response(body, { status: response.status, headers });
+}
+
 const SPOTIFY_PREFIX = '/api/spotify/';
 
 /**
@@ -585,6 +604,7 @@ export async function handleRequest(request, env = {}, { fetchImpl = (...args) =
       if (ctx?.waitUntil) ctx.waitUntil(savePlaylistCache(request, env, response.clone()).catch(() => {}));
       return finish(response, origin, [], trace);
     }
+    if (name === 'search') return finish(await searchYoutube(request, env, fetchImpl), origin, [], trace);
     return finish(await forwardYoutube(request, env, fetchImpl), origin, [], trace);
   }
   if (path.startsWith(SPOTIFY_PREFIX)) {
