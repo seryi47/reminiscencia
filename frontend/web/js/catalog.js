@@ -192,6 +192,15 @@ export function recentSongs(catalog, limit = 20) {
   return [...dated, ...undated].slice(0, limit);
 }
 
+/**
+ * Cola para una canción encontrada buscando: ella, las que la siguen en `songs` y, al llegar al final, las de antes. Así no se
+ * para sola aunque sea de las últimas (las recién añadidas lo son), y cada una suena una vez.
+ */
+export function queueFrom(songs, song) {
+  const at = songs.findIndex((item) => item.id === song.id);
+  return at < 0 ? [song] : [...songs.slice(at), ...songs.slice(0, at)];
+}
+
 // ---------------------------------------------------------------------------
 // Textos
 // ---------------------------------------------------------------------------

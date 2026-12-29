@@ -249,10 +249,11 @@ export function likeButton(ctx, song, { testid = 'like-button', size = 16, extra
  * Tabla de canciones de una colección: cabecera fija (#, Título, Álbum y reloj) y filas de 56 px; la que suena va en
  * verde (syncPlaying en app.js). Pulsar la fila (o el título, que es un botón) reproduce la colección desde esa canción.
  * showAlbum: columna «Álbum» (no en la página de un álbum). showCover: portada de 40 px en la fila. albumId: el álbum
- * que se está viendo (el menú de la fila ofrece «Quitar de este álbum»).
+ * que se está viendo (el menú de la fila ofrece «Quitar de este álbum»). onPlay(song): qué hacer al pulsar una fila si las
+ * que se ven no son la colección entera (lo encontrado buscando).
  */
 export function trackTable(ctx, songs, {
-  contextId, playlistId = null, albumId = null, showAlbum = true, showCover = true, testid = 'track-table', caption, queue = songs, offset = 0,
+  contextId, playlistId = null, albumId = null, showAlbum = true, showCover = true, testid = 'track-table', caption, onPlay = null, offset = 0,
 }) {
   const head = el('thead', {},
     el('tr', {},
@@ -265,7 +266,9 @@ export function trackTable(ctx, songs, {
     const position = offset + index;
     const playable = ctx.isPlayable(song);
     const albumName = song.folderId ? ctx.folderName(song.folderId) : null;
-    const play = () => ctx.playSongs(queue, position, { contextId });
+    // Una subida lleva su estado («Publicándose…») en lugar del artista: en verde solo si está en marcha.
+    const upload = song.pending ? ctx.uploadStatus(song) : null;
+    const play = () => (onPlay ? onPlay(song) : ctx.playSongs(songs, index, { contextId }));
     const row = el('tr', {
       class: `track-row${playable ? '' : ' is-unavailable'}`,
       'data-testid': 'track-row',
@@ -292,9 +295,8 @@ export function trackTable(ctx, songs, {
         },
         el('span', { class: 'track-title' }, song.title),
         el('span', { class: 'track-artist' },
-          // Una subida que se está publicando lleva su estado («Publicándose…») en lugar del artista.
-          song.pending
-            ? el('span', { class: 'badge badge-pending', 'data-testid': 'track-pending' }, ctx.uploadLabel(song))
+          upload
+            ? el('span', { class: upload.active ? 'badge badge-pending' : 'badge', 'data-testid': 'track-pending' }, upload.text)
             : (song.local ? el('span', { class: 'badge' }, 'En este navegador') : null),
           // Un cambio enviado que aún no ha llegado al catálogo (ADR-0027): se ve ya, con la marca «Pendiente».
           song.pendingEdit && !song.pending ? el('span', { class: 'badge badge-edit', 'data-testid': 'track-edit-pending' }, 'Pendiente') : null,

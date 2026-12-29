@@ -20,6 +20,7 @@ import {
   normalizeSong,
   normalizeText,
   normalizeThumbPath,
+  queueFrom,
   recentSongs,
   searchCatalog,
   songCountText,
@@ -148,6 +149,38 @@ describe('carpetas y colecciones', () => {
   test('added_at del catálogo, si existe, ordena las públicas', () => {
     const dated = buildCatalog([song(1, { added_at: '2026-01-01T00:00:00Z' }), song(2, { added_at: '2026-06-01T00:00:00Z' }), song(3)]);
     assert.deepEqual(recentSongs(dated).map((item) => item.id), ['S0000000000000002', 'S0000000000000001', 'S0000000000000003']);
+  });
+});
+
+describe('cola de una canción encontrada buscando (queueFrom)', () => {
+  const songs = [1, 2, 3, 4].map((n) => song(n));
+  const ids = (queue) => queue.map((item) => Number(item.id.slice(1)));
+
+  test('empieza por ella, sigue con las siguientes y termina con las de antes', () => {
+    assert.deepEqual(ids(queueFrom(songs, songs[1])), [2, 3, 4, 1]);
+  });
+
+  test('la primera deja la lista en su orden', () => {
+    assert.deepEqual(ids(queueFrom(songs, songs[0])), [1, 2, 3, 4]);
+  });
+
+  test('la última (las recién añadidas lo son) sigue por el principio, no se queda sola', () => {
+    assert.deepEqual(ids(queueFrom(songs, songs[3])), [4, 1, 2, 3]);
+  });
+
+  test('la reconoce por su id, aunque sea otra copia del objeto (el catálogo se vuelve a leer)', () => {
+    assert.deepEqual(ids(queueFrom(songs, { ...songs[2], title: 'Otro título' })), [3, 4, 1, 2]);
+  });
+
+  test('si ya no está en la lista, suena ella sola', () => {
+    assert.deepEqual(ids(queueFrom(songs, song(9))), [9]);
+    assert.deepEqual(ids(queueFrom([], song(9))), [9]);
+  });
+
+  test('no cambia la lista de la biblioteca', () => {
+    const before = [...songs];
+    queueFrom(songs, songs[2]).pop();
+    assert.deepEqual(songs, before);
   });
 });
 

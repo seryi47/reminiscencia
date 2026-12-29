@@ -126,6 +126,8 @@ async function completeMultipart({ presign, parts, authFetch }) {
 
 /**
  * Sube un Opus directo a R2 vía URL firmada. Devuelve { r2Key, sha256, sizeBytes, mensaje }.
+ * onUploadId recibe la carpeta que ha elegido el servidor (`entrada/<id>/`) antes de mandar el audio: si luego se pierde la
+ * respuesta, el audio ha podido llegar igual y hay que saber dónde está.
  * Lanza PresignedUploadError si algún paso falla. El caller debe decidir si cae al flujo chunked clásico.
  */
 export async function sendOpusPresigned(bytes, {
@@ -135,12 +137,14 @@ export async function sendOpusPresigned(bytes, {
   album,
   authFetch,
   onProgress = () => {},
+  onUploadId = () => {},
   fetchImpl = globalThis.fetch,
 } = {}) {
   if (!authFetch) throw new PresignedUploadError('Falta authFetch (con X-Auth).', { phase: 'config' });
   const sizeBytes = bytes.length;
   const sha256 = await sha256Hex(bytes);
   const presign = await requestPresign({ fileName, sizeBytes, title, artist, album, authFetch });
+  onUploadId(presign.uploadId);
   const { parts } = await putToR2({ bytes, presign, onProgress, fetchImpl });
   // Con un solo PUT no hay nada que cerrar: el audio ya está. Pedirlo igual hacía que un corte justo ahí lo mandara dos veces.
   if (presign.mode === 'multipart') await completeMultipart({ presign, parts, authFetch });

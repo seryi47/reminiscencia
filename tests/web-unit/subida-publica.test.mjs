@@ -292,6 +292,33 @@ describe('sendOpusSmart (presigned-first + fallback chunked)', () => {
     });
   });
 
+  test('avisa de cada carpeta del servidor antes de usarla: la de la firma y, si acaba yendo por trozos, la suya', async () => {
+    const cases = [
+      { name: 'directo', put: 200, expected: ['firma', 'carpeta de-la-firma', 'PUT'] },
+      { name: 'el PUT falla y va por trozos', put: 403, expected: ['firma', 'carpeta de-la-firma', 'PUT', 'carpeta u1', 'trozo'] },
+      { name: 'sin URL firmadas', presign: 503, expected: ['firma', 'carpeta u1', 'trozo'] },
+    ];
+    for (const { name, presign = 200, put, expected } of cases) {
+      await withFakeCrypto(async () => {
+        const order = [];
+        const authFetch = async (path) => {
+          assert.equal(path, '/api/upload/presign');
+          order.push('firma');
+          return presign === 200
+            ? okJson({ ok: true, mode: 'simple', uploadId: 'de-la-firma', uploadUrl: 'https://r2.example/u', r2Key: 'entrada/de-la-firma/a.opus' })
+            : errJson(presign);
+        };
+        const fetchImpl = async (url) => {
+          if (url === 'https://r2.example/u') { order.push('PUT'); return put === 200 ? okJson({}) : errJson(put); }
+          order.push('trozo');
+          return okJson({ ok: true, mensaje: 'ok', completa: true });
+        };
+        await sendOpusSmart(new Uint8Array(10), { fileName: 'a.opus', uploadId: 'u1', authFetch, fetchImpl, onUploadId: (id) => order.push(`carpeta ${id}`) });
+        assert.deepEqual(order, expected, name);
+      });
+    }
+  });
+
   test('sin authFetch: va directo al chunked, nunca intenta presign', async () => {
     const touched = [];
     const fetchImpl = async (url) => { touched.push(url); return okJson({ ok: true, mensaje: 'ok', completa: true }); };

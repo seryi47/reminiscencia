@@ -34,6 +34,7 @@ import {
   summaryText,
   titleCandidates,
   transition,
+  unpublishedItems,
 } from '../../frontend/web/js/cuidador/subida-estado.js';
 import { sendOpus } from '../../frontend/web/js/cuidador/subida-publica.js';
 
@@ -308,11 +309,11 @@ class FakeUploadError extends Error {
   }
 }
 
-function setup({ songs = [{ id: 'S1', title: 'Tono de prueba' }], send, storage = fakeStorage(), convert, publishToCatalog = null } = {}) {
+function setup({ songs = [{ id: 'S1', title: 'Tono de prueba' }], send, storage = fakeStorage(), convert, publishToCatalog = null, discardUpload = async () => {} } = {}) {
   const timers = fakeTimers();
   const clock = { now: 1_000 };
   const server = { songs: [...songs], fetches: 0, fail: false };
-  const calls = { convert: 0, send: [], copies: [], published: [] };
+  const calls = { convert: 0, send: [], copies: [], shown: [], published: [], droppedCopies: [], discarded: [], discardFailures: 0 };
   let localSeq = 0;
   const tracker = createUploadTracker({
     convert: convert ?? (async (file, { onProgress }) => {
@@ -327,9 +328,14 @@ function setup({ songs = [{ id: 'S1', title: 'Tono de prueba' }], send, storage 
       calls.copies.push(song);
       return song;
     },
+    onCopy: (song) => calls.shown.push(song.id),
     readCopy: async () => new Uint8Array([9, 9]),
-    send: send ?? (async (bytes, { fileName, uploadId, album, artist, onChunk }) => {
+    dropCopy: async (id) => { calls.droppedCopies.push(id); },
+    discardUpload: async (id) => { calls.discarded.push(id); await discardUpload(id); },
+    onDiscardFailed: () => { calls.discardFailures += 1; },
+    send: send ?? (async (bytes, { fileName, uploadId, album, artist, onChunk, onUploadId }) => {
       calls.send.push({ fileName, uploadId, bytes: [...bytes], album, artist });
+      onUploadId(uploadId);
       for (let index = 0; index < 3; index += 1) onChunk({ index, total: 3 });
       return { ok: true, nombre: fileName.replace(/\.[^.]*$/, '.opus') };
     }),
@@ -1070,5 +1076,278 @@ describe('publicar lo que ya está subido', () => {
     release();
     await publishing();
     assert.deepEqual(states(tracker), [S.PUBLISHED]);
+  });
+});
+
+// El botón de antes borraba la cola pero no paraba lo que estaba en marcha, dejaba el audio en el servidor (que lo publica
+// solo a los 10 minutos) y se llevaba por delante las canciones que solo estaban en el navegador.
+describe('vaciar el historial de subidas', () => {
+  /** Unas vueltas al bucle: la publicación va en su propia fila, fuera de idle(). */
+  const turns = async () => {
+    for (let turn = 0; turn < 5; turn += 1) {
+      await new Promise((resolve) => { setImmediate(resolve); });
+      await settle();
+    }
+  };
+  const add = (tracker, ...names) => tracker.add(names.map((name) => ({ name: `${name}.wav` })), { titleOf: (file) => file.name.replace(/\.wav$/, '') });
+  /** Envíos que esperan a que la prueba los termine, con la carpeta del servidor que les ha tocado. */
+  function heldSends() {
+    const held = new Map();
+    return {
+      held,
+      send: (bytes, { fileName, onUploadId }) => {
+        const title = fileName.replace(/\.wav$/, '');
+        const { promise, resolve } = deferred();
+        held.set(title, () => resolve({ ok: true, via: 'presigned', r2Key: `entrada/carpeta-de-${title}/cancion.opus` }));
+        onUploadId(`carpeta-de-${title}`);
+        return promise;
+      },
+    };
+  }
+
+  test('quita la cola entera: lo que se enviaba termina y se tira, y no se publica nada', async () => {
+    const { held, send } = heldSends();
+    let published = 0;
+    const { tracker, calls, storage, timers } = setup({ send, publishToCatalog: async () => { published += 1; return { songId: 'S9' }; } });
+    add(tracker, 'a', 'b', 'c', 'd');
+    // a y b enviándose, c convertida esperando hueco y d sin empezar.
+    await until(tracker, (items) => held.size === 2 && items[2].state === S.SENDING);
+    assert.deepEqual(states(tracker), [S.SENDING, S.SENDING, S.SENDING, S.QUEUED]);
+    assert.equal(tracker.busy(), true);
+
+    tracker.clearAll();
+    assert.deepEqual(tracker.items(), []);
+    assert.equal(tracker.busy(), false, 'se puede cerrar la página sin avisar');
+    assert.equal(storage.getItem(STORAGE_KEY), null);
+    assert.deepEqual(calls.discarded, [], 'a medio enviar aún no hay nada entero que tirar');
+
+    held.get('b')();
+    held.get('a')();
+    await turns();
+    assert.deepEqual(calls.discarded, ['carpeta-de-b', 'carpeta-de-a']);
+    assert.equal(calls.convert, 3, 'd no se llega a convertir');
+    assert.equal(held.size, 2, 'c no se llega a enviar');
+    assert.equal(published, 0);
+    assert.deepEqual(tracker.items(), [], 'nada vuelve a la lista');
+    assert.deepEqual(timers.pending(), [], 'ni se queda mirando el catálogo');
+    assert.equal(calls.discardFailures, 0);
+  });
+
+  test('un envío que falla después de vaciar también se tira, y su error no se enseña', async () => {
+    const { promise, resolve } = deferred();
+    const { tracker, calls, history } = setup({
+      send: async (bytes, { onUploadId }) => {
+        onUploadId('u-1');
+        await promise;
+        throw new FakeUploadError('Se ha cortado la conexión.', { stop: true });
+      },
+    });
+    add(tracker, 'a');
+    await until(tracker, (items) => items[0].uploadIds.length === 1);
+    tracker.clearAll();
+    const before = history.length;
+    resolve();
+    await turns();
+    assert.deepEqual(calls.discarded, ['u-1'], 'pudo llegar entero aunque se perdiera la respuesta');
+    assert.equal(history.length, before);
+  });
+
+  test('las que esperaban turno para publicarse no se publican', async () => {
+    const gate = deferred();
+    const asked = [];
+    const { tracker, calls } = setup({
+      publishToCatalog: async ({ item }) => { asked.push(item.title); await gate.promise; return { songId: 'S9' }; },
+    });
+    add(tracker, 'a', 'b', 'c');
+    await turns();
+    assert.deepEqual(asked, ['a'], 'van de una en una');
+    const ids = tracker.items().map((item) => item.uploadIds);
+    assert.deepEqual(ids, calls.send.map((call) => [call.uploadId]));
+
+    tracker.clearAll();
+    gate.resolve();
+    await turns();
+    assert.deepEqual(asked, ['a']);
+    assert.deepEqual(calls.discarded, ids.flat(), 'las tres se tiran del servidor');
+    assert.deepEqual(tracker.items(), []);
+    assert.deepEqual(calls.published, []);
+  });
+
+  test('la publicación que se estaba reintentando se para', async () => {
+    let attempts = 0;
+    const { tracker, timers } = setup({ publishToCatalog: async () => { attempts += 1; throw Object.assign(new Error('Prueba en un momento.'), { status: 503 }); } });
+    add(tracker, 'a');
+    await turns();
+    assert.equal(attempts, 1);
+    tracker.clearAll();
+    timers.run(1000);
+    await turns();
+    assert.equal(attempts, 1);
+    assert.deepEqual(tracker.items(), []);
+  });
+
+  test('la que falló al publicarse se tira del servidor, también después de recargar y con cada reintento', async () => {
+    const storage = fakeStorage();
+    const rejected = async () => { throw Object.assign(new Error('No vale.'), { status: 400 }); };
+    const first = setup({ storage, publishToCatalog: rejected });
+    const [key] = add(first.tracker, 'a');
+    await turns();
+    assert.equal(first.tracker.retry(key), true);
+    await turns();
+    const sent = first.calls.send.map((call) => call.uploadId);
+    assert.equal(new Set(sent).size, 2);
+    first.tracker.dispose();
+
+    const second = setup({ storage });
+    second.tracker.restore();
+    await turns();
+    assert.deepEqual(second.tracker.items().map((item) => [item.state, item.uploadIds]), [[S.ERROR, sent]]);
+    second.tracker.clearAll();
+    await turns();
+    assert.deepEqual(second.calls.discarded, sent);
+    assert.equal(storage.getItem(STORAGE_KEY), null);
+
+    const third = setup({ storage });
+    third.tracker.restore();
+    await turns();
+    assert.deepEqual(third.tracker.items(), [], 'al volver a abrir la página no está');
+  });
+
+  test('si se cerró la página a medio enviar, al volver aún se sabe qué tirar', async () => {
+    const storage = fakeStorage();
+    const { send } = heldSends();
+    const first = setup({ storage, send });
+    add(first.tracker, 'a');
+    await until(first.tracker, (items) => items[0].uploadIds.length === 1);
+    first.tracker.dispose();
+    live.delete(first.tracker); // su envío no acaba nunca
+
+    const second = setup({ storage });
+    second.tracker.restore();
+    await turns();
+    assert.deepEqual(second.tracker.items().map((item) => item.error), [INTERRUPTED_TEXT]);
+    second.tracker.clearAll();
+    await turns();
+    assert.deepEqual(second.calls.discarded, ['carpeta-de-a']);
+  });
+
+  test('de una ya publicada solo se olvida el seguimiento: en el servidor no se toca nada', async () => {
+    const { tracker, calls } = setup({
+      publishToCatalog: async (_payload, { server }) => { server.songs.push({ id: 'S9', title: 'a' }); return { songId: 'S9' }; },
+    });
+    add(tracker, 'a');
+    await turns();
+    assert.deepEqual(states(tracker), [S.PUBLISHED]);
+    tracker.clearAll();
+    await turns();
+    assert.deepEqual(tracker.items(), []);
+    assert.deepEqual(calls.discarded, []);
+  });
+
+  test('si se vacía mientras se convierte, no se envía, y la copia que se estaba guardando se borra', async () => {
+    const saving = deferred();
+    const started = deferred();
+    const shown = [];
+    const dropped = [];
+    let sent = 0;
+    const tracker = createUploadTracker({
+      convert: async () => ({ bytes: new Uint8Array([1]), durationS: 1, channels: 1, bitrate: 32000 }),
+      saveCopy: async () => { started.resolve(); await saving.promise; return { id: 'L00000000000000aa' }; },
+      onCopy: (song) => shown.push(song.id),
+      dropCopy: async (id) => { dropped.push(id); },
+      send: async () => { sent += 1; return {}; },
+    });
+    live.add(tracker);
+    add(tracker, 'a');
+    await started.promise;
+    tracker.clearAll();
+    saving.resolve();
+    await turns();
+    assert.deepEqual(dropped, ['L00000000000000aa']);
+    assert.deepEqual(shown, [], 'no vuelve a salir en «Tus subidas»');
+    assert.equal(sent, 0);
+    assert.deepEqual(tracker.items(), []);
+  });
+
+  for (const [moment, wait] of [['con una convertida esperando turno', true], ['justo al acabar una conversión', false]]) {
+    test(`después de vaciar ${moment} se puede seguir subiendo`, async () => {
+      const { held, send } = heldSends();
+      const { tracker, calls } = setup({ send, publishToCatalog: async ({ item }, { server }) => { server.songs.push({ id: `S-${item.title}`, title: item.title }); return { songId: `S-${item.title}` }; } });
+      add(tracker, 'a', 'b', 'c');
+      await until(tracker, (items) => held.size === 2 && items[2].state === S.SENDING);
+      if (wait) await new Promise((resolve) => { setImmediate(resolve); });
+      tracker.clearAll();
+      // La convertida ya no ocupa el sitio de espera: la nueva se convierte al momento. Los dos huecos de envío siguen
+      // ocupados por las que se han quitado, y entra en cuanto se libera uno.
+      add(tracker, 'nueva');
+      await until(tracker, (items) => items[0].state === S.SENDING);
+      held.get('a')();
+      await until(tracker, () => held.has('nueva'));
+      held.get('b')();
+      held.get('nueva')();
+      await turns();
+      assert.deepEqual(tracker.items().map((item) => [item.title, item.state]), [['nueva', S.PUBLISHED]]);
+      assert.deepEqual(calls.discarded.sort(), ['carpeta-de-a', 'carpeta-de-b']);
+      assert.deepEqual([...held.keys()], ['a', 'b', 'nueva'], 'c no se llega a enviar');
+    });
+  }
+
+  test('si el servidor no responde, se intenta con todas y se avisa una sola vez', async () => {
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      const { tracker, calls } = setup({ discardUpload: async () => { throw new Error('Sin conexión'); } });
+      add(tracker, 'a', 'b');
+      await turns();
+      tracker.clearAll();
+      await turns();
+      assert.equal(calls.discarded.length, 2);
+      assert.equal(calls.discardFailures, 1);
+      assert.deepEqual(tracker.items(), []);
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  test('las comprobaciones que ya estaban en marcha no resucitan nada', async () => {
+    const reading = deferred();
+    let reads = 0;
+    const id = await expectedSongId(new Uint8Array([9, 9]));
+    const published = [];
+    const tracker = createUploadTracker({
+      convert: async () => { throw new Error('no toca'); },
+      send: async () => { throw new Error('no toca'); },
+      readCopy: async () => new Uint8Array([9, 9]),
+      fetchSongs: async () => { reads += 1; await reading.promise; return [{ id, title: 'Pendiente' }]; },
+      onPublished: (found) => published.push(found),
+      storage: fakeStorage({ [STORAGE_KEY]: serializeItems([{ ...createItem({ key: 'k', name: 'p.wav', title: 'Pendiente' }), state: S.PUBLISHING, savedAt: Date.now(), localId: 'L0000000000000001', knownIds: [] }]) }),
+    });
+    live.add(tracker);
+    tracker.restore({ pendingCopies: [{ id: 'L0000000000000002', title: 'Fallida' }] });
+    assert.ok(reads > 0);
+    tracker.clearAll();
+    reading.resolve();
+    await turns();
+    assert.deepEqual(tracker.items(), []);
+    assert.deepEqual(published, []);
+  });
+
+  test('unpublishedItems: todo lo que aún puede acabar en la biblioteca', () => {
+    const item = (state, extra) => ({ ...createItem({ key: state, name: 'x', title: 'x' }), state, ...extra });
+    const alive = [S.QUEUED, S.CONVERTING, S.SENDING, S.SAVED, S.PUBLISHING, S.SLOW].map((state) => item(state));
+    const failed = item(S.ERROR, { retryable: true });
+    assert.deepEqual(unpublishedItems([...alive, failed, item(S.PUBLISHED), item(S.ERROR)]), [...alive, failed]);
+    assert.deepEqual(unpublishedItems(undefined), []);
+  });
+
+  test('las carpetas del servidor se guardan con la subida, y lo que no lo parece se descarta', () => {
+    const item = { ...createItem({ key: 'k', name: 'a.wav', title: 'a' }), state: S.ERROR, localId: 'L0000000000000001', uploadIds: ['019a5b2c-3d4e-7000-bfff-ffffffffffff'] };
+    assert.deepEqual(parseItems(serializeItems([item]))[0].uploadIds, item.uploadIds);
+    const stored = JSON.parse(serializeItems([item]));
+    stored.items[0].uploadIds = ['../otra', '', 7, null, 'buena_1'];
+    assert.deepEqual(parseItems(JSON.stringify(stored))[0].uploadIds, ['buena_1']);
+    // Guardado por una versión anterior, sin el campo.
+    delete stored.items[0].uploadIds;
+    assert.deepEqual(parseItems(JSON.stringify(stored))[0].uploadIds, []);
   });
 });

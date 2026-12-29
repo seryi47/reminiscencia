@@ -24,6 +24,7 @@ import {
   openCollectionMenu,
   openRowMenu,
   openUpload,
+  opusUnsupportedText,
   pickMenu,
   playRow,
   search,
@@ -87,6 +88,9 @@ async function fakeEditFunction({ method, headers, body, query }) {
 }
 fakeEditFunction.acceptsGet = true;
 
+// Una prueba puede añadir otra función al servidor mientras dura.
+const funciones = new Map([["/api/subir", fakeUploadFunction], ["/api/editar", fakeEditFunction]]);
+
 // El catálogo de prueba se puede cambiar durante una prueba: así se simula que el workflow publica una subida.
 let catalogo;
 let cancionesBase;
@@ -102,7 +106,7 @@ before(async () => {
       { id: "aaaaaaaaaaa", url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", title: "Tema de YouTube dos", artist: "Artista Dos", durationS: 95 },
     ] }),
   });
-  server = await startStaticServer({ overrides: catalogo, functions: new Map([["/api/subir", fakeUploadFunction], ["/api/editar", fakeEditFunction]]) });
+  server = await startStaticServer({ overrides: catalogo, functions: funciones });
   browser = await launchBrowser();
 });
 
@@ -122,6 +126,40 @@ const audioState = (page) => page.evaluate(() => {
   const audio = document.getElementById("audio");
   return { paused: audio.paused, src: audio.src, volume: audio.volume, error: audio.error?.code ?? null };
 });
+
+const testSong = (n) => `Canción de prueba ${String(n).padStart(2, "0")}`;
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => testSong(from + i));
+
+/** Espera a que suene esa canción: el título del reproductor y el audio en marcha. */
+const waitPlaying = (page, title, testid = "player-title") => page.waitForFunction(
+  (id, expected) => document.querySelector(`[data-testid="${id}"]`)?.textContent === expected && !document.getElementById("audio").paused,
+  { timeout: 10000 }, testid, title,
+);
+
+/** Busca la canción n y espera a que sea el resultado principal: en el teléfono llega un poco después de escribir. */
+async function searchSong(page, n) {
+  await search(page, `cancion de prueba ${String(n).padStart(2, "0")}`);
+  await page.waitForFunction((title) => document.querySelector('[data-testid="top-result"] .top-title')?.textContent === title, { timeout: 8000 }, testSong(n));
+}
+
+/** Lleva la canción casi al final y la deja terminar sola, como quien la escucha entera. */
+async function letItEnd(page) {
+  await page.waitForFunction(() => Number.isFinite(document.getElementById("audio").duration), { timeout: 10000 });
+  await page.evaluate(() => {
+    const audio = document.getElementById("audio");
+    audio.currentTime = audio.duration - 0.3;
+  });
+}
+
+/** Lo que dice la cola que viene después: de qué colección es y sus canciones, en orden. */
+async function queueNext(page) {
+  if (!(await isVisible(page, "now-panel", 200))) await clickTestid(page, "player-queue", "botón Cola");
+  await waitVisible(page, "queue-next", { context: "canciones que siguen" });
+  return page.$eval('[data-testid="queue-next"]', (list) => ({
+    heading: list.previousElementSibling.textContent,
+    titles: [...list.querySelectorAll(".add-title")].map((title) => title.textContent),
+  }));
+}
 
 // PNG RGB de width × height: la mitad izquierda roja y la derecha azul (para la foto de una lista).
 function pngImage(width, height) {
@@ -447,6 +485,81 @@ describe("Buscar", () => {
       await search(page, "cancion de prueba 03");
       await playRow(page, 0);
       assert.match((await audioState(page)).src, /S0000000000000003\.opus$/);
+    }),
+  );
+});
+
+describe("Una canción encontrada buscando sigue con las demás", () => {
+  prueba("Desde el buscador sigue como «Todas las canciones»; si es la última, por el principio de la biblioteca", () =>
+    withPage(browser, VIEWPORTS.escritorio, async (page) => {
+      await openApp(page, server.url);
+      // La 20 es la última del catálogo, como cualquier canción recién añadida: detrás no hay ninguna.
+      await searchSong(page, 20);
+      await playRow(page, 0);
+      await waitPlaying(page, testSong(20));
+      assert.deepEqual(await queueNext(page), { heading: "A continuación de: Todas las canciones", titles: range(1, 19) });
+      await letItEnd(page);
+      await waitPlaying(page, testSong(1));
+      await letItEnd(page);
+      await waitPlaying(page, testSong(2));
+      // Una de en medio sigue con las que tiene detrás y termina con las de antes.
+      await searchSong(page, 10);
+      await playRow(page, 0);
+      await waitPlaying(page, testSong(10));
+      assert.deepEqual((await queueNext(page)).titles, [...range(11, 20), ...range(1, 9)]);
+    }),
+  );
+
+  prueba("El botón verde del resultado principal hace lo mismo, también en el teléfono", () =>
+    withPage(browser, VIEWPORTS.telefono, async (page) => {
+      await openApp(page, server.url);
+      await goSection(page, "buscar", VIEWPORTS.telefono);
+      await searchSong(page, 20);
+      await clickTestid(page, "top-result-play", "botón del resultado principal");
+      await waitPlaying(page, testSong(20), "mini-title");
+      await letItEnd(page);
+      await waitPlaying(page, testSong(1), "mini-title");
+      await clickTestid(page, "mini-open", "minirreproductor");
+      await waitVisible(page, "full-player", { context: "reproducción a pantalla completa" });
+      assert.match(await textOf(page, "full-player"), /Todas las canciones/);
+    }),
+  );
+
+  prueba("Con el aleatorio puesto suena primero la encontrada y después las demás, sin repetir ninguna", () =>
+    withPage(browser, VIEWPORTS.escritorio, async (page) => {
+      await openApp(page, server.url);
+      await clickTestid(page, "player-shuffle", "aleatorio");
+      await searchSong(page, 20);
+      await playRow(page, 0);
+      await waitPlaying(page, testSong(20));
+      assert.deepEqual((await queueNext(page)).titles.toSorted(), range(1, 19));
+    }),
+  );
+
+  prueba("«Buscar en esta colección» sigue con el resto de ESA colección; sin texto, la lista suena en su orden", () =>
+    withPage(browser, VIEWPORTS.escritorio, async (page) => {
+      await openApp(page, server.url);
+      await openCollection(page, "#/canciones");
+      await page.type('[data-testid="collection-filter"]', "prueba 20");
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="track-row"]').length === 1);
+      await playRow(page, 0);
+      await waitPlaying(page, testSong(20));
+      assert.deepEqual(await queueNext(page), { heading: "A continuación de: Todas las canciones", titles: range(1, 19) });
+      // En un álbum no se sale de él: tras la última suena la primera del álbum, no la 9, que es de otro.
+      await openCollection(page, FOLDER_A);
+      await page.type('[data-testid="collection-filter"]', "prueba 08");
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="track-row"]').length === 1);
+      await playRow(page, 0);
+      await waitPlaying(page, testSong(8));
+      assert.deepEqual(await queueNext(page), { heading: "A continuación de: Álbum de prueba A", titles: range(1, 7) });
+      await letItEnd(page);
+      await waitPlaying(page, testSong(1));
+      // Al borrar el texto vuelve la lista entera, y al pulsar una canción siguen las que tiene debajo.
+      await page.$eval('[data-testid="collection-filter"]', (el) => { el.value = ""; el.dispatchEvent(new Event("input", { bubbles: true })); });
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="track-row"]').length === 8);
+      await playRow(page, 5);
+      await waitPlaying(page, testSong(6));
+      assert.deepEqual((await queueNext(page)).titles, range(7, 8));
     }),
   );
 });
@@ -1229,7 +1342,7 @@ describe("Subir canciones", () => {
   // Elige los archivos en la hoja; con wait, espera a que todos hayan salido de la conversión y el envío.
   async function uploadWavs(page, names, { wait = true } = {}) {
     const paths = await wavFiles(names);
-    const soporte = await textOf(page, "upload-support").catch(() => "");
+    const soporte = await opusUnsupportedText(page);
     assert.equal(soporte, "", `Este Chrome no convierte a Opus: ${soporte}`);
     const input = await page.$('[data-testid="upload-file-input"]');
     await input.uploadFile(...paths);
@@ -1447,6 +1560,139 @@ describe("Subir canciones", () => {
     }),
   );
 
+  // Lo que se ve de las subidas: cada fila con su etiqueta y si va en verde, la barra lateral, el botón y lo guardado.
+  const subidasALaVista = (page) => page.evaluate((verde) => ({
+    filas: [...document.querySelectorAll('[data-testid="track-row"]')].map((row) => {
+      const badge = row.querySelector('[data-testid="track-pending"]');
+      return [row.querySelector(".track-title").textContent, badge?.textContent ?? null, badge ? getComputedStyle(badge).backgroundColor === verde : null];
+    }),
+    lateral: Boolean(document.querySelector('[data-testid="sidebar-list"] [data-context="subidas"]')),
+    boton: Boolean(document.querySelector('[data-testid="uploads-clear-all"]')),
+    guardado: localStorage.getItem("reminiscencia.subidas"),
+  }), GREEN);
+  const recargar = async (page) => {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector('html[data-ready="true"]');
+  };
+
+  for (const [nombre, viewport] of [["escritorio", VIEWPORTS.escritorio], ["teléfono", VIEWPORTS.telefono]]) {
+    prueba(`«Vaciar historial» (${nombre}): pregunta con la ventana de la app, quita las subidas sin publicar y no toca nada más`, () =>
+      withPage(browser, viewport, async (page) => {
+        restaurarCatalogo();
+        const nativas = [];
+        page.on("dialog", async (dialog) => { nativas.push(dialog.message()); await dialog.dismiss(); });
+        await openApp(page, server.url);
+        await seedLocalSong(page, { id: "L0000000000000001", title: "Se cortó", pending: true });
+        await seedLocalSong(page, { id: "L0000000000000002", title: "Tarda mucho", pending: true });
+        await seedLocalSong(page, { id: "L0000000000000003", title: "En marcha", pending: true });
+        await seedLocalSong(page, { id: "L00000000000000aa", title: "Solo está aquí" });
+        await page.evaluate(() => {
+          const item = (n, title, state, savedAt) => ({ key: `k${n}`, name: `${title}.wav`, title, state, savedAt, localId: `L000000000000000${n}`, knownIds: [], error: null, createdAt: 1 });
+          localStorage.setItem("reminiscencia.subidas", JSON.stringify({ version: 1, items: [
+            item(1, "Se cortó", "error", null), item(2, "Tarda mucho", "tarde", Date.now() - 20 * 60_000), item(3, "En marcha", "publicandose", Date.now()),
+          ] }));
+        });
+        await recargar(page);
+        // Algo sonando de la biblioteca: vaciar no lo corta.
+        await openCollection(page, FOLDER_A);
+        await playRow(page, 0);
+        await openCollection(page, "#/subidas");
+        const antes = await subidasALaVista(page);
+        assert.deepEqual([antes.lateral, antes.boton], [true, true]);
+        // En verde, solo lo que está en marcha de verdad.
+        assert.deepEqual([...antes.filas].sort(), [["En marcha", "Publicándose…", true], ["Se cortó", "No se ha podido subir", false], ["Tarda mucho", "Sin publicar", false]]);
+        const boton = await page.$('[data-testid="uploads-clear-all"]');
+        assert.equal(await boton.evaluate((node) => node.getAttribute("aria-label")), "Vaciar historial de subidas en este navegador");
+        assert.ok((await boton.boundingBox()).height >= (viewport.width < 768 ? 44 : 32), "se puede pulsar con el dedo");
+
+        await clickTestid(page, "uploads-clear-all", "Vaciar historial");
+        const texto = await textOf(page, "confirm");
+        assert.match(texto, /Vaciar historial/);
+        assert.match(texto, /Las 3 canciones sin publicar se quitan de este navegador y no se publicarán\. Las que ya están en tu biblioteca no se tocan\./);
+        assert.deepEqual((await wcagViolations(page)).filter((violation) => ["serious", "critical"].includes(violation.impacto)), []);
+        await capture(page, `vaciar-historial-${nombre}`);
+        await clickTestid(page, "confirm-cancel", "Cancelar");
+        await waitHidden(page, "confirm");
+        assert.deepEqual(await subidasALaVista(page), antes, "cancelar no cambia nada");
+        assert.equal(await countLocalSongs(page), 4);
+
+        await clickTestid(page, "uploads-clear-all", "Vaciar historial");
+        await clickTestid(page, "confirm-ok", "Vaciar");
+        await toastText(page, "Se ha vaciado el historial de subidas.");
+        assert.deepEqual(await subidasALaVista(page), { filas: [], lateral: false, boton: false, guardado: null });
+        await page.waitForFunction(() => new Promise((resolve) => {
+          const request = indexedDB.open("reminiscencia-audio-local");
+          request.onsuccess = () => {
+            const all = request.result.transaction("pistas").objectStore("pistas").getAllKeys();
+            all.onsuccess = () => { request.result.close(); resolve(all.result.join() === "L00000000000000aa"); };
+          };
+        }), { timeout: 5000 });
+        assert.equal((await audioState(page)).paused, false, "la música sigue");
+        // El botón ya no está: el foco pasa al título.
+        await page.waitForFunction(() => document.activeElement?.matches("#view h1"), { timeout: 5000 });
+
+        await recargar(page);
+        await openCollection(page, "#/locales");
+        assert.deepEqual((await subidasALaVista(page)).filas.map(([title]) => title), ["Solo está aquí"]);
+        assert.equal((await subidasALaVista(page)).lateral, false, "no vuelve al recargar");
+        assert.deepEqual(nativas, [], "ninguna ventana del navegador");
+      }),
+    );
+  }
+
+  const DESCARTAR = "/api/admin/rescate/descartar";
+  for (const [caso, responde] of [["se tira del servidor lo que llegó", true], ["si el servidor no responde, se dice", false]]) {
+    prueba(`«Vaciar historial» con una subida en marcha: no vuelve a la lista y ${caso}`, () =>
+      withPage(browser, VIEWPORTS.escritorio, async (page) => {
+        subidas.length = 0;
+        restaurarCatalogo();
+        const tiradas = [];
+        // Sin la función, el servidor de pruebas contesta 404 sin la cabecera del Worker: no vale como «ya no estaba».
+        if (responde) {
+          funciones.set(DESCARTAR, async ({ method, headers, query }) => {
+            tiradas.push([method, headers["x-auth"], query.get("uploadId")]);
+            return { json: { ok: true }, headers: { "X-Reminiscencia-Api": "1" } };
+          });
+        }
+        try {
+          await page.evaluateOnNewDocument(() => localStorage.setItem("reminiscencia.auth", "clave-de-prueba"));
+          await openApp(page, server.url);
+          await openUpload(page, VIEWPORTS.escritorio);
+          await uploadWavs(page, ["Canción lenta.wav"], { wait: false });
+          await page.waitForFunction(() => document.querySelector('[data-testid="upload-item"]')?.dataset.state === "subiendo", { timeout: 30000 });
+          while (subidas.length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+          await clickTestid(page, "upload-sheet-close", "Cerrar la hoja");
+          await waitHidden(page, "upload-sheet");
+          await openCollection(page, "#/subidas");
+          assert.deepEqual((await subidasALaVista(page)).filas, [["Canción lenta", "Publicándose…", true]]);
+
+          await clickTestid(page, "uploads-clear-all", "Vaciar historial");
+          assert.match(await textOf(page, "confirm"), /La canción sin publicar se quita de este navegador y no se publicará\./);
+          await clickTestid(page, "confirm-ok", "Vaciar");
+          await toastText(page, "Se ha vaciado el historial de subidas.");
+          assert.deepEqual(tiradas, [], "aún se está enviando");
+          const vacio = { filas: [], lateral: false, boton: false, guardado: null };
+          assert.deepEqual(await subidasALaVista(page), vacio);
+          assert.equal(await isVisible(page, "upload-indicator", 100), false);
+
+          // El envío acaba después: se tira, y ni la fila ni la copia vuelven.
+          if (responde) {
+            for (let espera = 0; tiradas.length === 0 && espera < 200; espera += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+            assert.deepEqual(tiradas, [["POST", "clave-de-prueba", subidas[0].id]]);
+            assert.equal(await page.$eval('[data-testid="toast"]', (node) => /no responde/.test(node.textContent)), false);
+          } else {
+            await toastText(page, "El servidor no responde: alguna de las canciones que has quitado aún podría publicarse.");
+          }
+          assert.deepEqual(await subidasALaVista(page), vacio);
+          assert.equal(await countLocalSongs(page), 0);
+          assert.equal(subidas.length, 1);
+        } finally {
+          funciones.delete(DESCARTAR);
+        }
+      }),
+    );
+  }
+
   prueba("Un ZIP con subcarpetas, __MACOSX y otros archivos, mezclado con una suelta y un ZIP dañado: cada canción sube y se publica en su grupo", () =>
     withPage(browser, VIEWPORTS.escritorio, async (page) => {
       subidas.length = 0;
@@ -1468,7 +1714,7 @@ describe("Subir canciones", () => {
       const roto = join(dir, "Roto.zip");
       await writeFile(roto, Buffer.from("esto no es un ZIP de verdad"));
       const [suelta] = await wavFiles(["Suelta del zip.wav"]);
-      const soporte = await textOf(page, "upload-support").catch(() => "");
+      const soporte = await opusUnsupportedText(page);
       assert.equal(soporte, "", `Este Chrome no convierte a Opus: ${soporte}`);
       const input = await page.$('[data-testid="upload-file-input"]');
       await input.uploadFile(album, suelta, roto);
@@ -1787,6 +2033,7 @@ describe("Subir canciones", () => {
       await uploadWavs(page, ["Vals de la tarde.wav", "Este falla.wav", "Bolero con un nombre de archivo muy largo que no cabe en la fila.wav"]);
       publicar({ id: "S00000000000000d1", title: "Vals de la tarde" });
       await waitState(page, "Vals de la tarde.wav", "publicada");
+      await waitState(page, "Bolero con un nombre de archivo muy largo que no cabe en la fila.wav", "publicandose");
       await uploadWavs(page, ["Copla lenta.wav"], { wait: false });
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="upload-item"][data-state="subiendo"]').length === 1, { timeout: 30000 });
       const estados = await page.$$eval('[data-testid="upload-item"]', (rows) => rows.map((row) => row.dataset.state));

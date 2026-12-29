@@ -98,11 +98,13 @@ export function refreshSearchResults(main, ctx) {
     className: 'search-chips',
     onPick: (key) => ctx.setSearchFilter(key === filter ? 'todo' : key),
   })];
+  // Al poner una canción encontrada, después sigue con el resto de la biblioteca (ctx.playFound).
+  const songTable = (songs, options) => trackTable(ctx, songs, { contextId: 'busqueda', onPlay: (song) => ctx.playFound(song), ...options });
   const albums = found.folders.map((folder) => ctx.albumContext(folder));
   const lists = found.playlists.map((list) => ctx.playlistContext(list));
   if (filter === 'canciones') {
     parts.push(found.songs.length > 0
-      ? trackTable(ctx, found.songs, { contextId: 'busqueda', testid: 'search-songs', caption: 'Canciones encontradas' })
+      ? songTable(found.songs, { testid: 'search-songs', caption: 'Canciones encontradas' })
       : el('p', { class: 'empty-text' }, 'No hay canciones con esta búsqueda.'));
   } else if (filter === 'albumes' || filter === 'listas') {
     const items = filter === 'albumes' ? albums : lists;
@@ -114,14 +116,14 @@ export function refreshSearchResults(main, ctx) {
     parts.push(topRow);
     if (found.top) topRow.append(topResult(ctx, found.top));
     if (found.songs.length > 0) {
-      // Junto al resultado principal, las primeras canciones; la cola de reproducción son todas las encontradas.
+      // Junto al resultado principal, las primeras canciones.
       topRow.append(el('section', { class: 'search-songs', 'aria-labelledby': 'resultados-canciones' },
         el('h2', { class: 'shelf-title', id: 'resultados-canciones' }, 'Canciones'),
-        trackTable(ctx, found.songs.slice(0, TOP_SONGS), { contextId: 'busqueda', showAlbum: false, testid: 'search-songs', caption: 'Canciones encontradas', queue: found.songs })));
+        songTable(found.songs.slice(0, TOP_SONGS), { showAlbum: false, testid: 'search-songs', caption: 'Canciones encontradas' })));
       if (found.songs.length > TOP_SONGS) {
         parts.push(el('section', { class: 'search-more-songs', 'aria-labelledby': 'mas-canciones' },
           el('h2', { class: 'shelf-title', id: 'mas-canciones' }, 'Más canciones'),
-          trackTable(ctx, found.songs.slice(TOP_SONGS), { contextId: 'busqueda', testid: 'search-more-songs', caption: 'Más canciones encontradas', queue: found.songs, offset: TOP_SONGS })));
+          songTable(found.songs.slice(TOP_SONGS), { testid: 'search-more-songs', caption: 'Más canciones encontradas', offset: TOP_SONGS })));
       }
     }
     if (albums.length > 0) parts.push(shelf({ title: 'Álbumes', testid: 'search-albums', items: albums.map((item) => collectionCard(ctx, item)) }));
@@ -144,7 +146,7 @@ function topResult(ctx, top) {
       'aria-label': `Reproducir ${song.title}`,
       'data-testid': 'top-result-play',
       'data-key': 'top-result-play',
-      on: { click: () => ctx.playSongs([song], 0, { contextId: 'busqueda' }) },
+      on: { click: () => ctx.playFound(song) },
     }, icon('play', { size: 20 }));
   } else {
     const context = top.kind === 'folder' ? ctx.albumContext(top.item) : ctx.playlistContext(top.item);

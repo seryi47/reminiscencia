@@ -62,6 +62,12 @@ Commits: `a34e7a3` (infra), `bfe4b09` (handlers conectados).
 
 Fuera del alcance estricto del ADR pero del mismo incidente: tras el bug, el único modo de limpiar el tracker fantasma era pegar 20 líneas de JavaScript en consola. Ahora un botón en la vista de «Tus subidas» limpia `localStorage['reminiscencia.subidas']` + `indexedDB['reminiscencia-audio-local']` + el estado en memoria del tracker, con `confirm()` antes.
 
+**Corregido el 2026-12-29.** Esa base guarda también las canciones que solo están en ese navegador (ADR-0012), y se borraban con las demás. Además, la página la tiene abierta: el borrado no se hacía hasta recargar, y mientras tanto la lista seguía igual. Ahora (`clearUploads` en `js/app.js`, `clearAll` en `js/cuidador/subida-estado.js`):
+
+- Quita solo las copias de subidas (`pending: true`) y para lo que esté convirtiéndose, enviándose o esperando.
+- Tira del servidor lo que llegó (`POST /api/admin/rescate/descartar`). Sin eso, el reconciliador (ADR-0058) publica a los 10 minutos cualquier audio que quede en `entrada/`. Por eso cada subida apunta las carpetas que usa (`uploadIds`) antes de enviar.
+- Pregunta con la ventana de la app (`confirmDialog`), no con la del navegador.
+
 ## Consecuencias
 
 - 🟢 Importar playlists de YouTube o Spotify ya no deja audio huérfano en R2 cuando la carpeta no existe.

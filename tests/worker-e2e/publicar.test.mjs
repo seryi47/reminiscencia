@@ -285,6 +285,27 @@ describe('reconciliador sobre el motor real', () => {
     assert.ok((await audioBytes(songId(bytes))).bytes.equals(bytes));
   });
 
+  test('«Vaciar historial»: lo que se tira no lo publica el reconciliador, y repetirlo no falla', async () => {
+    const bytes = opus();
+    const { uploadId } = await upload(bytes, 'Me lo he pensado mejor.opus', { title: 'Me lo he pensado mejor' });
+    const other = opus();
+    const { uploadId: otherId } = await upload(other, 'Esta sí.opus', { title: 'Esta sí' });
+    const discard = () => api(`/api/admin/rescate/descartar?uploadId=${uploadId}`);
+    const denied = await fetch(`${local.url}/api/admin/rescate/descartar?uploadId=${uploadId}`, { method: 'POST' });
+    assert.equal(denied.status, 401, 'sin contraseña no se tira nada');
+    assert.equal((await keys('PRIVATE_BUCKET', `entrada/${uploadId}/`)).length, 2);
+    const response = await discard();
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.ok(response.headers.get('x-reminiscencia-api'), 'la web distingue así la respuesta del Worker de la de otro servidor');
+    assert.deepEqual(await keys('PRIVATE_BUCKET', `entrada/${uploadId}/`), []);
+    assert.equal((await discard()).status, 404, 'ya no estaba: para la web, hecho');
+    await reconcileOrphanedUploads(local.env, { now: later(660) });
+    assert.equal(await rowOf(songId(bytes)), undefined);
+    assert.equal((await audioBytes(songId(bytes))).status, 404);
+    assert.ok(await rowOf(songId(other)), 'las demás siguen su camino');
+    assert.deepEqual(await keys('PRIVATE_BUCKET', `entrada/${otherId}/`), []);
+  });
+
   test('una firma cuyo audio no llega nunca: no se publica nada, y al día siguiente no queda ni el manifiesto', async () => {
     const signed = await (await api('/api/upload/presign', { body: { filename: 'Nunca.opus', sizeBytes: 5_000_000, title: 'Nunca llegó' } })).json();
     const prefix = `entrada/${signed.uploadId}/`;

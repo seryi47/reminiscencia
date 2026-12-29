@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createTestCatalogOverrides } from "./helpers/catalogo-prueba.mjs";
 import { clickTestid, TEST_TIMEOUT_MS, textOf, waitVisible } from "./helpers/elementos.mjs";
-import { goSection, openApp, openCollection, openUpload } from "./helpers/flujos.mjs";
+import { goSection, openApp, openCollection, openUpload, opusUnsupportedText } from "./helpers/flujos.mjs";
 import { capture, launchBrowser, withPage } from "./helpers/navegador.mjs";
 import { startStaticServer } from "./helpers/servidor.mjs";
 import { OFFLINE_RETRIES } from "../../frontend/web/js/offline-downloads.js";
@@ -244,7 +244,7 @@ describe.skip("Teléfono: hoja «Subir canciones» (ADR-0033)", () => {
       }, LONG);
       await openApp(page, server.url);
       await openUpload(page, TELEFONOS[0][1]);
-      const soporte = await textOf(page, "upload-support").catch(() => "");
+      const soporte = await opusUnsupportedText(page);
       assert.equal(soporte, "", `Este Chrome no convierte a Opus: ${soporte}`);
       const dir = await mkdtemp(join(tmpdir(), "reminiscencia-movil-"));
       const files = [];

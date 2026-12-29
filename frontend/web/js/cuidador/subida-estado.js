@@ -90,6 +90,8 @@ export function createItem({ key, name, title, createdAt = 0, group = null, albu
     state: S.QUEUED,
     fraction: 0,
     localId: null,
+    // Carpetas del servidor (`entrada/<id>/`) donde puede haber quedado su audio: una por envío. Para tirarlo si se quita.
+    uploadIds: [],
     serverName: null,
     knownIds: null,
     expectedId: null,
@@ -230,6 +232,11 @@ export function summaryText(items) {
 /** Subidas en marcha (para el indicador de la barra lateral). */
 export function activeCount(items) {
   return (Array.isArray(items) ? items : []).filter((item) => ACTIVE_STATES.includes(item.state)).length;
+}
+
+/** Subidas que aún pueden acabar publicadas: las que están en marcha, las que tardan y las que se pueden reintentar. */
+export function unpublishedItems(items) {
+  return (Array.isArray(items) ? items : []).filter((item) => item.state !== S.PUBLISHED && (item.state !== S.ERROR || item.retryable));
 }
 
 /** Texto del indicador de la barra lateral: «Publicándose 1 canción». Vacío si no hay ninguna en marcha. */
@@ -388,6 +395,7 @@ export function serializeItems(items) {
       // fallback al título (brittle con duplicados homónimos).
       sha256: typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/.test(item.sha256) ? item.sha256 : null,
       serverName: item.serverName, knownIds: item.knownIds, savedAt: item.savedAt, error: item.error, createdAt: item.createdAt,
+      uploadIds: item.uploadIds,
       group: item.group ?? null,
       album: item.album ?? null,
       artist: item.artist,
@@ -396,6 +404,7 @@ export function serializeItems(items) {
 }
 
 const isText = (value) => typeof value === 'string' && value !== '';
+const isUploadId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 
 /**
  * Lee lo guardado y lo deja listo para seguir: lo que esperaba vuelve a «Publicándose» (con su fecha, así que el
@@ -436,6 +445,7 @@ export function parseItems(raw, { now = Date.now() } = {}) {
       sha256: /^[0-9a-f]{64}$/.test(entry.sha256 ?? '') ? entry.sha256 : null,
       serverName: isText(entry.serverName) ? entry.serverName : null,
       knownIds: Array.isArray(entry.knownIds) ? entry.knownIds.filter(isText) : [],
+      uploadIds: Array.isArray(entry.uploadIds) ? entry.uploadIds.filter(isUploadId) : [],
       savedAt: Number.isFinite(entry.savedAt) ? entry.savedAt : null,
     };
     if ((WAITING_STATES.includes(entry.state) || entry.state === S.SLOW) && base.savedAt !== null) {
@@ -479,8 +489,11 @@ function writeStorage(storage, value) {
  *   perezosa (una canción de un ZIP, con open()), primero se abre (se descomprime) y solo vive mientras se convierte.
  * - saveCopy({ title, bytes, durationS, channels, bitrate }) → canción local ({ id, … }); su fallo no para la subida
  * - readCopy(localId) → Uint8Array | null (para reintentar tras recargar)
- * - send(bytes, { fileName, uploadId, album, artist, onChunk({ index, total }) }) → respuesta del último trozo
- *   ({ nombre, … }). Se llama con hasta maxParallelSends archivos a la vez; uploadId es un UUID v7 en orden de cola.
+ * - dropCopy(localId): borra una copia que terminó de guardarse cuando su subida ya se había quitado (clearAll)
+ * - send(bytes, { fileName, uploadId, album, artist, onChunk({ index, total }), onUploadId(id) }) → respuesta del último
+ *   trozo ({ nombre, … }). Se llama con hasta maxParallelSends archivos a la vez; uploadId es un UUID v7 en orden de cola.
+ *   onUploadId avisa, antes de mandar nada, de cada carpeta del servidor que se vaya a usar.
+ * - discardUpload(id): borra del servidor lo que llegó a esa carpeta (clearAll); onDiscardFailed() si con alguna no se pudo
  * - fetchSongs() → la lista de /data/songs.json, leída sin caché
  * - currentIds() → ids que ya conoce la app (si no se puede leer songs.json antes de subir)
  * - onCopy(song), onPublished([{ item, song }], songs), onChange(items)
@@ -492,6 +505,9 @@ export function createUploadTracker(deps = {}) {
     convert,
     saveCopy = async () => null,
     readCopy = async () => null,
+    dropCopy = async () => {},
+    discardUpload = async () => {},
+    onDiscardFailed = () => {},
     send,
     fetchSongs = async () => null,
     currentIds = () => [],
@@ -520,12 +536,13 @@ export function createUploadTracker(deps = {}) {
   // Cola FIFO de publicaciones al catálogo. Solo 1 en vuelo a la vez (ADR-0052: evita 412 por if_match stale).
   let publishChain = Promise.resolve();
 
-  const entries = []; // { item, file, bytes, run, uploadId }
+  const entries = []; // { item, file, bytes, run, uploadId, dropped }
   const listeners = new Set();
   // Canalización (ADR-0030): una subida se prepara (se convierte) a la vez; las preparadas esperan en «ready» (como
   // mucho MAX_CONVERTED_WAITING) y se envían hasta maxParallelSends a la vez. «run» marca cada intento de una subida:
   // un trabajo de un intento anterior (por ejemplo, una conversión que seguía cuando un fallo del servidor paró la
-  // cola) no toca el intento nuevo.
+  // cola) no toca el intento nuevo. «dropped» marca una subida que se ha quitado (clearAll): ya no está en «entries», y lo
+  // que siga en marcha por ella (una conversión, un envío) acaba sin pintarse, sin publicarse y sin dejar nada guardado.
   let preparing = null;
   const ready = [];
   const sending = new Set();
@@ -552,7 +569,7 @@ export function createUploadTracker(deps = {}) {
     if (disposed) return;
     const items = snapshot();
     // localStorage solo se escribe si cambia algo que se guarda (no con cada porcentaje).
-    const signature = items.map((item) => `${item.key}:${item.state}:${item.localId}:${item.serverName}:${item.knownIds?.length ?? -1}:${item.error}`).join('|');
+    const signature = items.map((item) => `${item.key}:${item.state}:${item.localId}:${item.serverName}:${item.knownIds?.length ?? -1}:${item.uploadIds.length}:${item.error}`).join('|');
     if (signature !== storedSignature) {
       storedSignature = signature;
       writeStorage(storage, items.some((item) => PERSISTED_STATES.includes(item.state)) ? serializeItems(items) : null);
@@ -567,6 +584,7 @@ export function createUploadTracker(deps = {}) {
   }
 
   function dispatch(entry, event) {
+    if (entry.dropped) return false;
     const next = transition(entry.item, event);
     if (next === entry.item) return false;
     const previous = entry.item;
@@ -603,7 +621,31 @@ export function createUploadTracker(deps = {}) {
     return 'No se ha podido subir este archivo.';
   }
 
-  const current = (entry, run) => entry.run === run && !disposed;
+  const current = (entry, run) => entry.run === run && !entry.dropped && !disposed;
+
+  /** Apunta una carpeta del servidor de esta subida. También si ya se ha quitado: hay que saber qué tirar al acabar. */
+  function noteUploadId(entry, uploadId) {
+    if (!isUploadId(uploadId) || entry.item.uploadIds.includes(uploadId)) return;
+    entry.item = { ...entry.item, uploadIds: [...entry.item.uploadIds, uploadId] };
+    if (!entry.dropped) emit();
+  }
+
+  /**
+   * Tira del servidor lo que haya llegado de unas subidas que se han quitado: si no, a los 10 minutos las publicaría él
+   * (ADR-0058 y ADR-0059). Con varias, una detrás de otra.
+   */
+  async function discard(dropped) {
+    let failed = false;
+    for (const uploadId of dropped.flatMap((entry) => entry.item.uploadIds)) {
+      try {
+        await discardUpload(uploadId);
+      } catch (error) {
+        failed = true;
+        console.warn('Reminiscencia: no se ha podido quitar una subida del servidor.', error);
+      }
+    }
+    if (failed) onDiscardFailed();
+  }
 
   /** Convierte (o recupera de la copia local) y deja la subida lista para enviarse. false si el intento ya no vale. */
   async function prepare(entry, run) {
@@ -634,7 +676,8 @@ export function createUploadTracker(deps = {}) {
         if (!entry.item.localId) {
           try {
             const song = await saveCopy({ title: entry.item.title, ...converted });
-            if (song?.id) {
+            if (song?.id && entry.dropped) await dropCopy(song.id);
+            else if (song?.id) {
               entry.item = { ...entry.item, localId: song.id };
               onCopy(song);
             }
@@ -665,6 +708,7 @@ export function createUploadTracker(deps = {}) {
       onChunk: ({ index, total }) => {
         if (current(entry, run)) dispatch(entry, { type: 'send', fraction: (index + 1) / total });
       },
+      onUploadId: (uploadId) => noteUploadId(entry, uploadId),
     });
     if (!current(entry, run)) return;
     // Dónde ha quedado el audio en el bucket privado: storageUploadId es la carpeta (`entrada/<storageUploadId>/`), que con
@@ -720,6 +764,7 @@ export function createUploadTracker(deps = {}) {
    */
   async function publish(entry, run, payload) {
     for (let attempt = 1; ; attempt += 1) {
+      if (!current(entry, run)) return;
       try {
         const placed = await publishToCatalog(payload);
         entry.unpublished = false;
@@ -779,6 +824,8 @@ export function createUploadTracker(deps = {}) {
           fail(entry, run, error);
         } finally {
           sending.delete(entry);
+          // Se quitó mientras se enviaba: el audio ha podido llegar entero, y nadie más lo va a tirar.
+          if (entry.dropped) inBackground(discard([entry]));
           schedule();
         }
       })());
@@ -791,7 +838,7 @@ export function createUploadTracker(deps = {}) {
     preparing = entry;
     inBackground((async () => {
       try {
-        if (await prepare(entry, run)) ready.push(entry);
+        if (await prepare(entry, run) && !entry.dropped) ready.push(entry);
       } catch (error) {
         fail(entry, run, error);
       } finally {
@@ -933,7 +980,7 @@ export function createUploadTracker(deps = {}) {
         expectedId = bytes ? await expectedSongId(bytes) : null;
       }
       const song = expectedId ? byId.get(expectedId) : null;
-      if (!song || entry.item.state !== S.ERROR) continue;
+      if (!song || entry.dropped || entry.item.state !== S.ERROR) continue;
       entry.item = transition({ ...entry.item, expectedId }, { type: 'published', songId: song.id, songTitle: song.title, alreadyPresent: true });
       found.push({ item: { ...entry.item }, song });
     }
@@ -1027,22 +1074,18 @@ export function createUploadTracker(deps = {}) {
     /** ¿Hay archivos convirtiéndose, subiéndose o sin publicar aún? (perderlos al cerrar la página sí importa). */
     busy: () => entries.some((entry) => entry.unpublished || [S.QUEUED, S.CONVERTING, S.SENDING].includes(entry.item.state)),
     /**
-     * Vacía TODO el historial de subidas en este navegador. Útil cuando hay entries "fantasma" tras un rescate
-     * manual del servidor (caso del 2026-12-14 con 191 entradas huérfanas: el servidor se limpió pero el tracker
-     * local seguía mostrándolas como "Publicándose…" / "No se ha podido subir"). Devuelve cuántas se vaciaron.
-     *
-     * NO borra copias locales de IndexedDB (`reminiscencia-audio-local`): quien quiera reset total debe también
-     * invocar `indexedDB.deleteDatabase('reminiscencia-audio-local')`. Lo hace el botón "Vaciar historial" de la
-     * vista de subidas; aquí solo el estado del tracker.
+     * Quita todas las subidas («Vaciar historial»). Las que no se han publicado se paran y ya no se publican, tampoco desde el
+     * servidor: se tira lo que hubiera llegado. De las publicadas solo se olvida el seguimiento. Las copias guardadas en el
+     * navegador las borra quien llama (clearUploads, en app.js), que sabe cuáles son. Una publicación que el servidor ya tenga
+     * a medias no se puede parar: esa canción sale en la biblioteca como cualquier otra.
      */
     clearAll() {
-      const count = entries.length;
-      if (count === 0) return 0;
-      entries.length = 0;
-      publishChain = Promise.resolve();
-      writeStorage(storage, null);
+      const cleared = entries.splice(0, entries.length);
+      ready.splice(0, ready.length);
+      for (const entry of cleared) entry.dropped = true;
       emit();
-      return count;
+      // Lo que se está enviando se tira cuando acaba el envío (schedule): ahora mismo aún no está entero en el servidor.
+      inBackground(discard(cleared.filter((entry) => entry.item.state !== S.PUBLISHED && !sending.has(entry))));
     },
     /** Olvida entries cuyo songId asignado está en la lista (típicamente, tras eliminar la canción del catálogo).
      *  Evita acumular trackers de subidas ya borradas (dejaba el icono "No se ha podido subir"). Devuelve cuántas. */

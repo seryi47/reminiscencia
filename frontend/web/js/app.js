@@ -19,6 +19,7 @@ import {
   LOCAL_COLOR,
   localSongsOf,
   pendingSongsOf,
+  queueFrom,
   songCountText,
   songCover,
   songThumb,
@@ -53,7 +54,7 @@ import { expandSelection } from './cuidador/subida-zip.js';
 import { duplicateMessage, findUploadDuplicates } from './duplicates.js';
 import { applyPendingEdits, createEditTracker, indicatorText as editsIndicatorText, STATES as EDIT_STATES } from './edit-pending.js';
 import { bindCatalogWorker, dataUrlToBytes, fetchEditStatus, publishBuzon, sendCover, sendOrganize } from './edit-remote.js';
-import { api } from './api-config.js';
+import { api, isWorkerResponse } from './api-config.js';
 import { createAuthClient, openAuthDialog } from './auth.js';
 import { fetchLatestCatalog, FEATURE_CATALOGO_R2, readStoredEtag, writeStoredEtag, readStoredCatalog, writeStoredCatalog, readStoredCatalogPreferIdb, writeStoredCatalogPreferIdb, fetchHistorial, watchCatalog } from './catalog-remote.js';
 import { applyCoverIndex, fetchCoverIndex } from './cover-index.js';
@@ -64,6 +65,7 @@ import {
   publishedNotice,
   songsFetcher,
   STATES as UPLOAD_STATES,
+  unpublishedItems,
 } from './cuidador/subida-estado.js';
 import { closeMenu, confirmDialog, el, openDialog, toast } from './ui/dom.js';
 import { icon } from './ui/icons.js';
@@ -250,13 +252,19 @@ const songCoverSrc = (song) => (song?.local ? null : songCover(state.catalog, so
 /** Miniatura 160×160 de una canción (ADR-0050). null para listas propias, para locales o para las canciones cuyo
  *  catálogo aún no trae el campo (compatibilidad con APK antigua o portadas de R2 sin miniatura). */
 const songThumbSrc = (song) => (song?.local ? null : songThumb(state.catalog, song));
-/** Etiqueta de una subida que se está publicando: «Publicándose…» o, si ha fallado, «No se ha podido subir». */
-function uploadLabel(song) {
-  return uploads?.byLocalId(song.id)?.state === UPLOAD_STATES.ERROR ? 'No se ha podido subir' : 'Publicándose…';
+/** Qué pasa con una canción de «Tus subidas»: { text, active }. Solo dice «Publicándose…» si de verdad está en marcha. */
+function uploadStatus(song) {
+  switch (uploads?.byLocalId(song.id)?.state) {
+    case UPLOAD_STATES.ERROR: return { text: 'No se ha podido subir', active: false };
+    // Nadie la sigue, o lleva más de 10 minutos sin salir en la biblioteca.
+    case undefined:
+    case UPLOAD_STATES.SLOW: return { text: 'Sin publicar', active: false };
+    default: return { text: 'Publicándose…', active: true };
+  }
 }
 const isPendingSong = (song) => Boolean(song && (song.pending ?? state.catalog.songById.get(song.id)?.pending));
 const artistOf = (song) => {
-  if (isPendingSong(song)) return uploadLabel(song);
+  if (isPendingSong(song)) return uploadStatus(song).text;
   return song.artist || (song.local ? 'Subida a este navegador' : 'Artista desconocido');
 };
 const albumHref = (id) => `#/album/${encodeURIComponent(id)}`;
@@ -387,7 +395,7 @@ function localContext() {
 function uploadsContext() {
   const songs = pendingSongsOf(state.catalog);
   const count = songCountText(songs.length);
-  const label = songs.some((song) => uploadLabel(song) !== 'Publicándose…') ? 'Subidas' : 'Publicándose…';
+  const label = songs.every((song) => uploadStatus(song).active) ? 'Publicándose…' : 'Subidas';
   return {
     contextId: 'subidas',
     kind: 'uploads',
@@ -450,7 +458,7 @@ function getContext(contextId) {
   return null;
 }
 
-const EXTRA_CONTEXT_NAMES = Object.freeze({ busqueda: 'Búsqueda', recientes: 'Añadidas recientemente' });
+const EXTRA_CONTEXT_NAMES = Object.freeze({ recientes: 'Añadidas recientemente' });
 
 /** Colecciones escuchadas, de la más reciente a la más antigua (solo las que siguen existiendo). */
 function recentContexts() {
@@ -530,6 +538,12 @@ function playSongs(songs, index, { contextId = null } = {}) {
   player.load(songs.map(trackOf), index, { contextId, contextName: name, autoplay: true });
   // «Recientes» de Tu biblioteca cambia de orden: se vuelve a pintar el panel (no la pantalla).
   if (state.ready && state.librarySort === 'recientes') renderSidebar();
+}
+
+/** Pone una canción encontrada buscando y después sigue con las demás de la colección (por defecto, toda la biblioteca), como si se
+ *  hubiera pulsado en ella: antes la cola era solo lo encontrado y la música se paraba. */
+function playFound(song, contextId = 'canciones') {
+  playSongs(queueFrom(getContext(contextId)?.songs ?? [], song), 0, { contextId });
 }
 
 function playContext(contextId) {
@@ -770,6 +784,49 @@ async function deleteLocalSong(song) {
   await refreshLibrary();
   toast(`Se ha borrado «${song.title}» de este navegador.`);
   return true;
+}
+
+/** Cuántas canciones subidas aún no están en la biblioteca: las que sigue el gestor y las copias que no siga nadie. */
+function unpublishedUploads() {
+  const items = unpublishedItems(uploads?.items());
+  const tracked = new Set(items.map((item) => item.localId));
+  return items.length + state.localSongs.filter((song) => song.pending && !tracked.has(song.id)).length;
+}
+
+/**
+ * «Vaciar historial» de «Tus subidas», tras confirmarlo: quita lo que no ha llegado a publicarse, con su copia de este
+ * navegador, y para lo que esté en marcha. No toca la biblioteca ni las canciones que solo están aquí («Subidas a este
+ * navegador», ADR-0012), que viven en la misma base.
+ */
+async function clearUploads() {
+  const count = unpublishedUploads();
+  const ok = await confirmDialog({
+    title: 'Vaciar historial',
+    message: `${count === 1
+      ? 'La canción sin publicar se quita de este navegador y no se publicará.'
+      : `Las ${count} canciones sin publicar se quitan de este navegador y no se publicarán.`} Las que ya están en tu biblioteca no se tocan.`,
+    confirmLabel: 'Vaciar',
+    danger: true,
+  });
+  if (!ok) return;
+  const copies = state.localSongs.filter((song) => song.pending);
+  state.localSongs = state.localSongs.filter((song) => !song.pending);
+  rebuildCatalog();
+  if (copies.some((song) => song.id === player.getState().track?.id)) player.load([]);
+  uploads.clearAll(); // avisa del cambio (onUploadsChange), y la página se pinta ya sin ellas
+  toast('Se ha vaciado el historial de subidas.');
+  try {
+    for (const { id } of copies) {
+      await removeLocalRecord(id);
+      await library.forgetSong(id);
+    }
+  } catch (error) {
+    console.error('Reminiscencia: no se han podido borrar las copias de las subidas.', error);
+    toast('No se han podido borrar todas las copias de este navegador. Recarga la página y vuelve a intentarlo.', { ms: 8000 });
+  }
+  await refreshLibrary();
+  // El botón pulsado ya no está: el foco no se queda en ninguna parte, pasa al título, como al cambiar de pantalla.
+  if (document.activeElement === document.body) document.querySelector('#view h1')?.focus({ preventScroll: true });
 }
 
 /** Elimina una canción de la biblioteca común: la despublica (ADR-0041), tras confirmarlo. Reversible (el audio sigue en
@@ -1188,29 +1245,11 @@ const ctx = {
   songCoverSrc,
   songThumbSrc,
   artistOf,
-  uploadLabel,
+  uploadStatus,
+  unpublishedUploads,
+  clearUploads,
   colorOf,
   folderName: (id) => state.catalog.folderById.get(id)?.name ?? null,
-  /** Botón "Vaciar historial" de la vista "Tus subidas" (contexto `uploads`). Limpia el tracker en memoria +
-   *  localStorage + IndexedDB de audios locales (reminiscencia-audio-local). Las canciones ya publicadas en la
-   *  biblioteca pública NO se tocan. Después recarga la vista. Añadido 2026-12-14 para evitar que el user tenga
-   *  que pegar scripts en consola para limpiar fantasmas (caso del import de playlist YouTube con 191 entradas
-   *  huérfanas). */
-  clearUploadTracker: async () => {
-    try {
-      const n = uploads?.clearAll?.() ?? 0;
-      try {
-        if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
-          indexedDB.deleteDatabase('reminiscencia-audio-local');
-        }
-      } catch (_) { /* no hay IDB (navegador muy limitado): el tracker ya se vació */ }
-      toast(n > 0 ? `Historial de subidas vaciado (${n}).` : 'El historial ya estaba vacío.');
-      render({ routeChanged: false });
-    } catch (error) {
-      console.warn('No se ha podido vaciar el historial de subidas:', error);
-      toast('No se ha podido vaciar el historial.');
-    }
-  },
   albumContext,
   playlistContext,
   albumContexts,
@@ -1229,6 +1268,7 @@ const ctx = {
   isContextPlaying,
   toggleContext,
   playSongs,
+  playFound,
   shufflePlayContext,
   toggleShuffle: () => player.setShuffle(!player.getState().shuffle),
   cycleRepeat: () => player.setRepeat(nextRepeatMode(player.getState().repeat)),
@@ -1312,11 +1352,11 @@ const ctx = {
   get uploads() {
     return uploads;
   },
-  /** Reproduce una canción ya publicada desde la hoja de subida. */
+  /** Reproduce una canción ya publicada desde la hoja de subida o desde «Reconocer canción». */
   playSongById: (songId) => {
     const song = state.catalog.songById.get(songId);
     if (!song) return false;
-    playSongs([song], 0, { contextId: null });
+    playFound(song);
     return true;
   },
   setSearchQuery,
@@ -1468,18 +1508,28 @@ async function applyPublished(found, songs) {
   toast(publishedNotice(found.map(({ song }) => song.title)), { ms: 6000 });
 }
 
-function createUploads({ authFetch = null } = {}) {
+function createUploads(auth) {
+  const authFetch = auth.authorizedFetch((path, init) => api.fetch(path, init));
   return createUploadTracker({
     convert: (file, { onProgress }) => convertToOpus(file, { limits: false, checkStorage: false, onProgress }),
     saveCopy: (data) => saveUploadCopy(data),
     readCopy: (id) => readLocalBytes(id),
+    dropCopy: (id) => removeLocalRecord(id),
+    // «Vaciar historial»: borra del servidor lo que llegó y no se publicó (worker/src/rescate.js). Con 404 ya no estaba, si lo
+    // dice el Worker y no otro servidor. Si no hay contraseña guardada no se pide ahora: se avisa como cualquier otro fallo.
+    discardUpload: async (id) => {
+      if (!auth.get()) throw new Error('Falta la contraseña del Worker.');
+      const response = await api.fetch(`/api/admin/rescate/descartar?uploadId=${encodeURIComponent(id)}`, await auth.withAuth({ method: 'POST' }));
+      if (!isWorkerResponse(response) || (!response.ok && response.status !== 404)) throw new Error(`HTTP ${response.status}`);
+    },
+    onDiscardFailed: () => toast('El servidor no responde: alguna de las canciones que has quitado aún podría publicarse.', { ms: 8000 }),
     // Camino preferido (ADR-0052): sendOpusSmart intenta primero PUT directo a R2 con URL firmada (sin pasar por el
     // Worker) y, si no está configurado o el PUT falla, cae al flujo clásico por trozos (/api/subir, ADR-0029). El
     // uploadId es UUID v7 en el orden de la cola (ADR-0030); el gestor envía hasta dos archivos a la vez.
-    send: async (bytes, { fileName, uploadId, album, artist, onChunk }) => {
+    send: async (bytes, { fileName, uploadId, album, artist, onChunk, onUploadId }) => {
       const target = await api.uploadTarget();
       return sendOpusSmart(bytes, {
-        fileName, uploadId: uploadId ?? crypto.randomUUID(), album, artist, onChunk,
+        fileName, uploadId, album, artist, onChunk, onUploadId,
         authFetch, fetchImpl: target.fetch, chunkBytes: target.chunkBytes,
         // target.fetch prepone WORKER_API_BASE: válido para /api/subir (chunks) pero rompe el PUT presigned
         // a https://*.r2.cloudflarestorage.com (URL absoluta). Para el PUT usamos fetch nativo.
@@ -1488,7 +1538,7 @@ function createUploads({ authFetch = null } = {}) {
     },
     // Tras subir el Opus al bucket privado se publica con POST /api/buzon/publish (ADR-0052 y ADR-0059): deja el audio en
     // su sitio y añade la canción. Devuelve su id para reconocerla al momento.
-    publishToCatalog: FEATURE_CATALOGO_R2 && typeof authFetch === 'function'
+    publishToCatalog: FEATURE_CATALOGO_R2
       ? async ({ bytes, sha256, sizeBytes, storageUploadId, r2Key, item, converted }) => {
           const hash = sha256 ?? (bytes ? await sha256HexWeb(bytes) : null);
           if (!hash) throw new Error('No se ha podido calcular la huella del archivo.');
@@ -1855,8 +1905,7 @@ async function start() {
   const indicator = createUploadIndicator();
   dom.uploadIndicator = indicator.button;
   dom.uploadIndicatorText = indicator.text;
-  // El uploader recibe `authFetch` para intentar el flujo presigned (ADR-0052); sin él cae siempre al chunked clásico.
-  uploads = createUploads({ authFetch: auth.authorizedFetch((path, init) => api.fetch(path, init)) });
+  uploads = createUploads(auth);
   uploads.subscribe(onUploadsChange);
   downloads = createDownloads();
   edits = createEdits();

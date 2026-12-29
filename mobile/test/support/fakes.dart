@@ -138,10 +138,13 @@ class FakePlaybackPort implements PlaybackPort {
 
   final List<String> log = [];
 
-  final Set<String> _queue = {};
+  final List<String> _queue = [];
+
+  /// La cola cargada, en su orden.
+  List<String> get queueOrder => List<String>.of(_queue);
 
   @override
-  Set<String> get queueSongIds => Set<String>.of(_queue);
+  Set<String> get queueSongIds => _queue.toSet();
 
   @override
   ValueListenable<NowPlaying> get nowPlaying => _now;
@@ -206,13 +209,9 @@ class FakePlaybackPort implements PlaybackPort {
     final failure = playError;
     if (failure != null) throw failure;
     final song = songs[index];
-    // Como el reproductor real: si la lista no es la cola cargada, la cola se rehace.
-    final wanted = songs.map((item) => item.id).toSet();
-    if (!(wanted.length == _queue.length && wanted.containsAll(_queue))) {
-      _queue
-        ..clear()
-        ..addAll(wanted);
-    }
+    _queue
+      ..clear()
+      ..addAll(songs.map((item) => item.id));
     _now.value = NowPlaying(
       songId: song.id,
       title: song.title,

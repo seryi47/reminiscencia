@@ -146,6 +146,25 @@ describe('subida presigned (ADR-0052)', () => {
     );
   });
 
+  test('dice en qué carpeta va a quedar el audio antes de mandarlo, y también si luego falla', async () => {
+    for (const status of [200, 500]) {
+      const order = [];
+      const authFetch = makeAuthFetch(async (path) => {
+        order.push(path);
+        return new Response(JSON.stringify({ ok: true, mode: 'simple', uploadId: 'uuid-123', r2Key: 'entrada/uuid-123/x.opus', uploadUrl: 'https://abc/x' }), { status: 200 });
+      });
+      const sending = sendOpusPresigned(AUDIO_BYTES, {
+        fileName: 'x.opus',
+        authFetch,
+        onUploadId: (id) => order.push(id),
+        fetchImpl: async (url) => { order.push(url); return new Response(null, { status }); },
+      });
+      if (status === 200) await sending;
+      else await assert.rejects(sending, PresignedUploadError);
+      assert.deepEqual(order, ['/api/upload/presign', 'uuid-123', 'https://abc/x']);
+    }
+  });
+
   test('sin authFetch lanza config', async () => {
     await assert.rejects(
       sendOpusPresigned(AUDIO_BYTES, { fileName: 'x.opus' }),

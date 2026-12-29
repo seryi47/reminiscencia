@@ -209,9 +209,10 @@ class _SearchPageState extends State<SearchPage> {
         itemBuilder: (context, i) => SongRow(
           song: songs[i],
           services: services,
+          // Después sigue con toda la biblioteca, no solo con lo encontrado.
           onTap: () => runWithNotice(
             context,
-            () => services.playback.playAt(songs, i),
+            () => library.playSong(songs[i]),
             failurePrefix: 'No se pudo reproducir «${songs[i].title}»',
           ),
         ),

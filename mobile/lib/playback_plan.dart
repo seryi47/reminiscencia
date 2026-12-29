@@ -6,6 +6,13 @@ import 'song.dart';
 bool playableOffline({required Song song, required bool cached}) =>
     song.local || cached;
 
+/// Cola para una canción encontrada buscando: ella, las que la siguen en [songs] y, al llegar al final, las de antes. Así no se para
+/// sola aunque sea de las últimas (las recién añadidas lo son), y cada una suena una vez. Igual en la web (`queueFrom`).
+List<Song> queueFrom(List<Song> songs, Song song) {
+  final at = songs.indexWhere((item) => item.id == song.id);
+  return at < 0 ? [song] : [...songs.skip(at), ...songs.take(at)];
+}
+
 /// Índice de la siguiente canción que puede sonar después de [from], o null si no queda ninguna.
 /// [playable] dice por posición si la canción puede sonar. [order] es el orden en que suena la cola cuando no es el de la
 /// lista (aleatorio): «siguiente» es la que tocaría después, no la de debajo.

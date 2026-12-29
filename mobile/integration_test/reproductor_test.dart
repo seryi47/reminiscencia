@@ -16,6 +16,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:reminiscencia/library_store.dart';
 import 'package:reminiscencia/network.dart';
+import 'package:reminiscencia/playback_plan.dart';
 import 'package:reminiscencia/song.dart';
 import 'package:reminiscencia/sonidos_audio_handler.dart';
 
@@ -437,6 +438,14 @@ void main() {
   });
 
   // La lista se acaba, y just_audio no da la búsqueda por terminada.
+  onPhone('una canción encontrada buscando, la última de la biblioteca: al acabar sigue con la primera', () async {
+    await handler.playAt(queueFrom([larga, otra, corta], corta), 0);
+    await advances(corta, amount: const Duration(seconds: 5));
+    await until('sigue con la primera', () => sounding(larga));
+    await advances(larga);
+    expect(handler.playbackError.value, isNull);
+  });
+
   onPhone('la barra llevada al final del todo en la última canción: se para enseguida, y «Reproducir» la pone otra vez', () async {
     await handler.playAt([otra, corta], 1);
     await advances(corta);

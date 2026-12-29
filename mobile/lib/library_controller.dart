@@ -625,13 +625,13 @@ class LibraryController extends ChangeNotifier {
     }
   }
 
-  /// Reproduce una canción de la biblioteca completa. Lanza AppException si no se puede.
+  /// Pone una canción suelta (encontrada buscando o recién subida) y después sigue con las demás de la biblioteca, como si se
+  /// hubiera tocado en «Todas las canciones». Lanza AppException si no se puede.
   Future<void> playSong(Song song) async {
-    final index = _songs.indexWhere((item) => item.id == song.id);
-    if (index < 0) {
+    if (!_songs.any((item) => item.id == song.id)) {
       throw const AppException('Esa canción ya no está en la biblioteca.');
     }
-    await playback.playAt(_songs, index);
+    await playback.playAt(queueFrom(_songs, song), 0);
     // Al tocar una canción la cola puede cambiar: lo que ya no está en uso se puede borrar.
     unawaited(_pruneAudio());
   }

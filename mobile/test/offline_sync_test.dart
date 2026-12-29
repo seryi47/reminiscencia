@@ -98,6 +98,25 @@ void main() {
       },
     );
 
+    test(
+      'la cola de una canción encontrada: ella, las siguientes y, al llegar al final, las de antes',
+      () {
+        final songs = [_song(kA), _song(kB), _song(kC)];
+        List<String> queue(Song song) => [
+          for (final item in queueFrom(songs, song)) item.id,
+        ];
+        expect(queue(songs[0]), [kA, kB, kC]);
+        expect(queue(songs[1]), [kB, kC, kA]);
+        // La última, como cualquiera recién añadida, no se queda sola.
+        expect(queue(songs[2]), [kC, kA, kB]);
+        // El catálogo se vuelve a leer: se reconoce por su id, no por ser el mismo objeto.
+        expect(queue(_song(kB)), [kB, kC, kA]);
+        // Si ya no está, suena ella sola.
+        expect(queue(_song(kLocal, local: true)), [kLocal]);
+        expect([for (final item in songs) item.id], [kA, kB, kC]);
+      },
+    );
+
     test('en aleatorio, la siguiente es la que tocaría después, no la de debajo', () {
       const order = [2, 0, 3, 1];
       expect(nextAvailableIndex([true, true, true, true], 2, order: order), 0);
@@ -576,6 +595,32 @@ void main() {
         expect(await hasCachedAudio(kA), isTrue);
       },
     );
+
+    test('una canción suelta sigue con toda la biblioteca; si ya no está, lo dice', () async {
+      web.catalogIds = [kA, kB, kC];
+      final playback = FakePlaybackPort();
+      final controller = controllerWith(playback: playback);
+      await controller.load();
+
+      await controller.playSong(controller.songs.last);
+      expect(playback.nowPlaying.value.songId, kC);
+      expect(playback.queueOrder, [kC, kA, kB]);
+
+      final gone = controller.songs[1];
+      web.catalogIds = [kA, kC];
+      await controller.load();
+      await expectLater(
+        controller.playSong(gone),
+        throwsA(
+          isA<AppException>().having(
+            (error) => error.message,
+            'message',
+            'Esa canción ya no está en la biblioteca.',
+          ),
+        ),
+      );
+      expect(playback.nowPlaying.value.songId, kC, reason: 'sigue lo que sonaba');
+    });
 
     test('una canción local queda intacta cuando la web cambia', () async {
       web.catalogIds = [kA];

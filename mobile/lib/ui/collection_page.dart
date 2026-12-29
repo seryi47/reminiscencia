@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../fuzzy_search.dart';
 import '../library_requests.dart';
 import '../playback.dart';
+import '../playback_plan.dart';
 import '../services.dart';
 import '../song.dart';
 import '../theme.dart';
@@ -96,6 +97,7 @@ class _CollectionPageState extends State<CollectionPage> {
             if (_selected.contains(song.id)) song.id,
         ];
         final showFilter = allSongs.length >= kCollectionFilterMinSongs;
+        final filtering = showFilter && _filterText.trim().isNotEmpty;
         final songs = showFilter
             ? filterSongsByText(
                 allSongs,
@@ -219,7 +221,7 @@ class _CollectionPageState extends State<CollectionPage> {
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(24, 32, 24, 32),
                     child: Text(
-                      showFilter && _filterText.trim().isNotEmpty
+                      filtering
                           ? 'Ninguna canción coincide con «${_filterText.trim()}».'
                           : view.emptyMessage,
                       textAlign: TextAlign.center,
@@ -254,9 +256,15 @@ class _CollectionPageState extends State<CollectionPage> {
                       services: services,
                       playlistId: playlistId,
                       albumId: albumId,
+                      // Con el filtro puesto se ve solo una parte, pero la música sigue con el resto de la colección.
                       onTap: () => runWithNotice(
                         context,
-                        () => services.playback.playAt(songs, i),
+                        () => filtering
+                            ? services.playback.playAt(
+                                queueFrom(allSongs, song),
+                                0,
+                              )
+                            : services.playback.playAt(songs, i),
                         failurePrefix: 'No se pudo reproducir «${song.title}»',
                       ),
                     );

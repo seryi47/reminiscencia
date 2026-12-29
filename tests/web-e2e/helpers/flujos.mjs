@@ -63,8 +63,16 @@ export async function openCollection(page, hash) {
 /** Pulsa el título de la canción número `index` de la tabla visible. */
 export async function playRow(page, index = 0) {
   await waitVisible(page, "track-title", { context: "tabla de canciones" });
-  const titles = await page.$$('[data-testid="track-title"]');
-  await titles[index].click();
+  // Recién abierta, la pantalla puede repintarse entre buscar la fila y pulsarla (llegan las portadas, las descargas…).
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await (await page.$$('[data-testid="track-title"]'))[index].click();
+      break;
+    } catch (error) {
+      if (attempt === 3) throw error;
+      await waitVisible(page, "track-title", { context: "tabla de canciones" });
+    }
+  }
   await page.waitForFunction(() => !document.getElementById("audio").paused, { timeout: 10000 });
 }
 
@@ -102,6 +110,14 @@ export async function openUpload(page, viewport, option = null) {
     await clickTestid(page, "upload-open-archive", "Importar desde Internet Archive");
     await waitVisible(page, "upload-panel-archive", { context: "panel de Internet Archive" });
   }
+}
+
+/** Aviso de la hoja si este Chrome no sabe convertir a Opus, o "" si sabe. Se conoce enseguida: esperar a que se vea eran 8 s. */
+export async function opusUnsupportedText(page) {
+  return page.evaluate(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return document.querySelector('[data-testid="upload-support"]').textContent.trim();
+  });
 }
 
 /** Abre el menú «···» de la colección abierta y devuelve los textos de sus opciones. */
@@ -179,10 +195,10 @@ export async function saveEdit(page, testid) {
   }
 }
 
-/** Siembra una canción en la base de audio local (la misma que usa subida-local.js). */
-export async function seedLocalSong(page, { id, title, blob = null }) {
+/** Siembra una canción en la base de audio local (la misma que usa subida-local.js). Con pending, es la copia de una subida. */
+export async function seedLocalSong(page, { id, title, blob = null, pending = false }) {
   await page.evaluate(
-    async ({ songId, songTitle, bytes }) => {
+    async ({ songId, songTitle, bytes, isUpload }) => {
       const db = await new Promise((resolve, reject) => {
         const request = indexedDB.open("reminiscencia-audio-local", 1);
         request.onupgradeneeded = () => request.result.createObjectStore("pistas", { keyPath: "id" });
@@ -199,6 +215,7 @@ export async function seedLocalSong(page, { id, title, blob = null }) {
           bitrate: 32000,
           bytes: 8,
           createdAt: Date.now(),
+          pending: isUpload,
           blob: new Blob([new Uint8Array(bytes ?? [0, 0, 0, 0, 0, 0, 0, 0])], { type: "audio/ogg" }),
         });
         tx.oncomplete = () => resolve();
@@ -206,7 +223,7 @@ export async function seedLocalSong(page, { id, title, blob = null }) {
       });
       db.close();
     },
-    { songId: id, songTitle: title, bytes: blob },
+    { songId: id, songTitle: title, bytes: blob, isUpload: pending },
   );
 }
 

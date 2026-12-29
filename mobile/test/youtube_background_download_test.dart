@@ -39,7 +39,9 @@ void main() {
   });
 
   tearDown(() async {
-    if (await tmp.exists()) await tmp.delete(recursive: true);
+    // El índice se escribe por detrás: borrar la carpeta con una escritura a medias fallaba de vez en cuando. Esta espera su turno.
+    await store.write(const []);
+    await tmp.delete(recursive: true);
   });
 
   test('mientras descarga, la importación queda guardada en disco (sobreviviría a un cierre)', () async {

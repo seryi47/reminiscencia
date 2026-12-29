@@ -124,6 +124,8 @@ export async function sendOpus(bytes, {
  * Sube el Opus intentando primero el flujo presigned directo a R2 (ADR-0052). Si falla por 503 (secretos no
  * configurados), 401 (auth) o fallo de red en cualquier paso presigned, cae al flujo clásico `sendOpus` por
  * trozos. Si `FEATURE_PRESIGNED_UPLOAD` está desactivado o no hay `authFetch`, va directo al clásico.
+ * onUploadId recibe, antes de mandar nada, cada carpeta del bucket privado que se vaya a usar: la de la URL firmada y, si se
+ * acaba yendo por trozos, también `uploadId`.
  * Devuelve el mismo contrato que `sendOpus` (un objeto `{ok:true, mensaje, …}`).
  */
 export async function sendOpusSmart(bytes, {
@@ -139,6 +141,7 @@ export async function sendOpusSmart(bytes, {
   putFetchImpl = fetchImpl,
   chunkBytes = CHUNK_BYTES,
   onChunk = () => {},
+  onUploadId = () => {},
 } = {}) {
   const canPresign = FEATURE_PRESIGNED_UPLOAD && typeof authFetch === 'function';
   if (canPresign) {
@@ -153,6 +156,7 @@ export async function sendOpusSmart(bytes, {
         // fetchImpl del api client (prepone WORKER_API_BASE y rompe la URL). Usamos putFetchImpl, que por
         // defecto en producción es globalThis.fetch nativo, pero los tests pueden inyectar el suyo.
         fetchImpl: putFetchImpl,
+        onUploadId,
         onProgress: ({ loaded, total }) => {
           // La máquina de estados espera { index, total } con index 0-based al terminar cada trozo. Simulamos
           // "un trozo = el 100 %" al acabar, y progreso intermedio para mostrar la barra avanzando.
@@ -187,6 +191,7 @@ export async function sendOpusSmart(bytes, {
       // Fallback silencioso al flujo viejo. El caller no se entera; la subida sigue.
     }
   }
+  onUploadId(uploadId);
   const last = await sendOpus(bytes, { fileName, uploadId, album, artist, fetchImpl, chunkBytes, onChunk });
   return { ...(last ?? {}), via: 'chunked' };
 }

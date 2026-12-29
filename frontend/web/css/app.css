@@ -3484,6 +3484,11 @@ button:disabled {
     display: none;
   }
 
+  /* «Vaciar historial» se queda en «Vaciar»: entero se partía en dos líneas. */
+  .uploads-clear-rest {
+    display: none;
+  }
+
   .track-table thead,
   .track-table .col-num,
   .track-table .col-album,
@@ -3869,6 +3874,17 @@ button:disabled {
 @media (max-width: 359px) {
   /* A 320 px no caben seis botones de 44 px: «Seleccionar» sigue en «···». */
   .action-bar .album-select-button {
+    display: none;
+  }
+
+  /* Ni «Vaciar» con su texto: se queda en el icono (el nombre va en aria-label). */
+  .action-bar .uploads-clear-button {
+    width: 44px;
+    padding: 0;
+    border-radius: 50%;
+  }
+
+  .uploads-clear-label {
     display: none;
   }
 }

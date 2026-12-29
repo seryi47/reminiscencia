@@ -33,8 +33,10 @@ function filterableTable(ctx, songs, options) {
   const paint = () => {
     const found = filterSongs(songs, input.value, (song) => (song.folderId ? ctx.folderName(song.folderId) : ''));
     status.textContent = input.value.trim() === '' ? '' : `${found.length} ${found.length === 1 ? 'canción' : 'canciones'}.`;
+    // Con el filtro puesto se ve solo una parte, pero la música sigue con el resto de la colección.
+    const onPlay = input.value.trim() === '' ? null : (song) => ctx.playFound(song, options.contextId);
     holder.replaceChildren(found.length > 0
-      ? trackTable(ctx, found, options)
+      ? trackTable(ctx, found, { ...options, onPlay })
       : el('p', { class: 'empty-text', 'data-testid': 'collection-filter-empty' }, `Ninguna canción coincide con «${input.value.trim()}».`));
   };
   input.addEventListener('input', paint);
@@ -128,26 +130,16 @@ export function renderCollection(main, ctx, contextId) {
       on: { click: () => ctx.startAlbumSelection(context.folder.id) },
     }, icon('check', { size: 16 }), el('span', { class: 'album-select-label' }, 'Seleccionar')));
   }
-  // 2026-12-14: botón "Vaciar historial" en el contexto "Tus subidas". Antes la única forma de limpiar el tracker
-  // fantasma era un script de 20 líneas en consola (localStorage + IndexedDB). Ahora un click abre confirm, borra
-  // el tracker + la IndexedDB de audios locales + recarga la vista.
-  if (context.kind === 'uploads' && typeof ctx.clearUploadTracker === 'function') {
+  // «Tus subidas»: quitar de una vez lo que no ha llegado a publicarse (clearUploads, en app.js, pide confirmación).
+  if (context.kind === 'uploads' && ctx.unpublishedUploads() > 0) {
     actions.append(el('button', {
       type: 'button',
-      class: 'button button-outline button-small',
+      class: 'button button-outline button-small uploads-clear-button',
       'aria-label': 'Vaciar historial de subidas en este navegador',
       'data-testid': 'uploads-clear-all',
       'data-key': 'uploads-clear-all',
-      on: {
-        click: async () => {
-          const ok = typeof confirm === 'function'
-            ? confirm('¿Vaciar el historial de subidas en este navegador?\n\nLas canciones ya publicadas siguen en tu biblioteca.')
-            : true;
-          if (!ok) return;
-          await ctx.clearUploadTracker();
-        },
-      },
-    }, icon('trash', { size: 16 }), el('span', null, 'Vaciar historial')));
+      on: { click: () => ctx.clearUploads() },
+    }, icon('trash', { size: 16 }), el('span', { class: 'uploads-clear-label' }, 'Vaciar', el('span', { class: 'uploads-clear-rest' }, ' historial'))));
   }
   const menuItems = collectionMenuItems(ctx, context, editDetails);
   if (menuItems.length > 0) {

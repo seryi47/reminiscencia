@@ -126,8 +126,9 @@ async function readBody(request) {
  * 200 con el tamaño completo pero manda solo esos bytes y deja la conexión abierta sin más datos, sin error ni cierre
  * (una red que se queda colgada a media canción).
  * functions: Map de ruta (por ejemplo "/api/subir") a una función async ({ method, headers, body, query }) que devuelve
- * { status, json }: simula una función de Vercel para cualquier método que no sea GET ni HEAD. Si la función tiene
- * acceptsGet = true, también atiende GET (por ejemplo, GET /api/editar?incidencia=N; query es un URLSearchParams).
+ * { status, json, headers }: simula una función de Vercel (o una ruta del Worker, con la cabecera X-Reminiscencia-Api) para
+ * cualquier método que no sea GET ni HEAD. Si la función tiene acceptsGet = true, también atiende GET (por ejemplo, GET
+ * /api/editar?incidencia=N; query es un URLSearchParams).
  * extraConnectSrc: orígenes que se añaden a connect-src de la CSP (por ejemplo, el Worker simulado de
  * helpers/worker.mjs, que escucha en otro puerto: otro origen, como el Worker real en workers.dev).
  * onRequest(pathname, request): se llama con cada petición (por ejemplo, para contar cuántas veces se pide un audio).
@@ -165,8 +166,8 @@ export async function startStaticServer({ root = WEB_ROOT, overrides = new Map()
       const handler = functions.get(decoded);
       if (handler && ((request.method !== "GET" && request.method !== "HEAD") || (request.method === "GET" && handler.acceptsGet === true))) {
         const body = await readBody(request);
-        const { status = 200, json = {} } = await handler({ method: request.method, headers: request.headers, body, query: searchParams });
-        response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...(csp ? { "Content-Security-Policy": csp } : {}) });
+        const { status = 200, json = {}, headers = {} } = await handler({ method: request.method, headers: request.headers, body, query: searchParams });
+        response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...(csp ? { "Content-Security-Policy": csp } : {}), ...headers });
         return response.end(JSON.stringify(json));
       }
 

@@ -1,3 +1,11 @@
+## 2026-12-29: una canción encontrada sigue con las demás, y «Vaciar historial» vacía de verdad (web y APK 1.4.86)
+
+- **Si buscas una canción y la pones, la música ya no se para al acabar.** Sigue con el resto de la biblioteca, como si la hubieras tocado en «Todas las canciones», y al llegar al final empieza por el principio: las recién añadidas son las últimas y casi no tenían nada detrás. «Buscar en esta colección» hace lo mismo sin salirse del álbum o de la lista. Antes la cola era solo lo encontrado. En la web y en la app.
+- **«Vaciar historial» de «Tus subidas» (web) vacía a la primera y pregunta con la ventana de la app**, no con la del navegador. Antes, con el primer clic las canciones seguían en la lista hasta recargar la página.
+- **Ya no se lleva por delante las canciones que solo están en ese navegador.** Borraba la base entera, no solo las subidas sin publicar.
+- **Lo que quitas no se publica.** También se borra del servidor lo que hubiera llegado: si no, a los 10 minutos lo publicaba él (ADR-0058). Si el servidor no responde, la web lo dice.
+- **«Publicándose…» solo sale, en verde, si la subida está en marcha.** Si nadie la sigue o lleva más de 10 minutos, pone «Sin publicar».
+
 ## 2026-12-28: las canciones ocultas no estorban (ADR-0061)
 
 - **Ordenar un álbum vuelve a funcionar.** En «Buga» y «Mix» fallaba por tener dentro una copia oculta, y en los demás el orden se guardaba donde ni la web ni la APK lo leen.
@@ -49,7 +57,7 @@
 - **Cliente envía `folder_name` real** (commit `fe89f38`, web + APK). Sin esto, la carpeta auto-creada quedaba con el id crudo como nombre (horrible).
 - **Cliente no traga errores del publish** (commit `3ea06b2`, web `subida-estado.js` + APK `upload_tracker.dart`). Clasifica: `409` duplicado → silencio OK; `423/503/504/429/red` → 3 reintentos con backoff 1-2-4 s; resto → fail retryable visible con botón «Reintentar» que relanza el publish. APK: `BuzonDuplicateException` → `UploadStage.published` (antes `failed` mal mapeado); resto → `UploadStage.failed` con mensaje real (antes polling silencioso).
 - **Pool de upstreams de conversión con failover 5 min** (commits `a34e7a3` + `bfe4b09`). `env.CONVERT_UPSTREAMS` coma-separada en `wrangler.toml`; default `[yttowav]`. `encodeConverterJobId(index, raw)` prefija el jobId con el índice del upstream; `/status` y `/download` decodifican. Para añadir un segundo conversor (p. ej. yt-dlp local vía Cloudflare Tunnel) basta con cambiar la variable — sin tocar código.
-- **Botón «Vaciar historial» en la vista «Tus subidas»** (commit `fa9cd71`). Limpia `localStorage['reminiscencia.subidas']` + `indexedDB['reminiscencia-audio-local']` + estado en memoria. Reemplaza los 20 líneas de JavaScript en consola que hacía falta pegar antes.
+- **Botón «Vaciar historial» en la vista «Tus subidas»** (commit `fa9cd71`; corregido el 2026-12-29). Limpia `localStorage['reminiscencia.subidas']` + `indexedDB['reminiscencia-audio-local']` + estado en memoria. Reemplaza los 20 líneas de JavaScript en consola que hacía falta pegar antes.
 - **Rescate de forks que crasheron por hiccup del API server el 14-dic** (commit `a34e7a3`): `subida-estado.js` persiste el `sha256` completo de cada subida (antes solo `expectedId = sha256[:16]`) para que el polling matchee por sha256 completo cuando el catálogo lo expone; `youtube-common.js` recibe la infra del pool de conversores (helpers puros, sin cambiar comportamiento).
 
 ## Sin publicar: Vercel retirado + recortador de audio en navegador (2026-12-14)
