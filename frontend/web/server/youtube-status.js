@@ -1,10 +1,12 @@
 import {
+  TUNNEL_DOWN_STATUS,
   YoutubeApiError,
   converterUpstreams,
   decodeConverterJobId,
   diagnosticContext,
   fetchWithTimeout,
   json,
+  markConverterUpstreamDown,
   publicError,
   rawUpstreamMessage,
   safeUpstreamMessage,
@@ -31,7 +33,10 @@ export async function handleStatus(request, { fetchImpl = globalThis.fetch, env 
     const upstream = await fetchWithTimeout(fetchImpl, `${base}/api/status?jobId=${encodeURIComponent(rawJobId)}`, { headers: upstreamHeaders() });
     upstreamStatus = upstream.status;
     if (!upstream.ok) {
-      if (upstream.status === 404) {
+      // El ordenador que la estaba haciendo se ha dormido: no se sabe cuándo volverá. Con un 404 la app y la web, también las versiones
+      // de antes, crean otro trabajo, y al estar este marcado como caído lo hace el siguiente conversor.
+      if (upstream.status === TUNNEL_DOWN_STATUS) markConverterUpstreamDown(base);
+      if (upstream.status === 404 || upstream.status === TUNNEL_DOWN_STATUS) {
         throw new YoutubeApiError(404, 'La conversión ya no está disponible.');
       }
       throw new YoutubeApiError(502, 'No se pudo consultar el estado de la conversión.');

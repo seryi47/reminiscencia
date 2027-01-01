@@ -61,6 +61,7 @@ import {
   handleConvertPoolHealth,
   isConvertPoolHealthRoute,
   runConvertPoolHealthCheck,
+  wakeBackupConverters,
 } from './convert-pool-health.js';
 import { handlePushRoute, isPushRoute } from './push-api.js';
 import { handleRescateRoute, isRescateRoute } from './rescate.js';
@@ -838,6 +839,7 @@ export async function handleScheduled(event, env, ctx) {
   // Cierra el bucle entrada/ ↔ catálogo sin depender del cliente. Idempotente, con budget duro de
   // MAX_UPLOADS_PER_RUN por ejecución.
   if (cron === '*/5 * * * *' || cron === '') {
+    tasks.push(wakeBackupConverters(env));
     tasks.push(
       reconcileOrphanedUploads(env)
         .then((s) => {

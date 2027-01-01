@@ -1,6 +1,7 @@
 import {
   YoutubeApiError,
   canonicalVideoUrl,
+  converterIsDown,
   converterUpstreams,
   diagnosticContext,
   encodeConverterJobId,
@@ -31,7 +32,6 @@ export async function handleConvert(request, { fetchImpl = globalThis.fetch, env
     if (!sourceUrl) throw new YoutubeApiError(400, 'La URL del vídeo de YouTube no es válida.');
     const canonicalUrl = canonicalVideoUrl(videoId(sourceUrl.href));
     const upstreams = converterUpstreams(env);
-    const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
     let lastError = null;
     for (let index = 0; index < upstreams.length; index += 1) {
       const base = upstreams[index];
@@ -55,14 +55,12 @@ export async function handleConvert(request, { fetchImpl = globalThis.fetch, env
           }
           return json(200, { jobId });
         }
-        // Clasifica: retryable (red/5xx/429) → marca caído + sigue; no-retryable → traduce al cliente.
-        let detail = '';
-        try {
-          const upstreamData = await upstream.clone().json();
-          detail = safeUpstreamMessage(upstreamData);
-          if (detail === 'El conversor no pudo completar el trabajo.') detail = '';
-        } catch (_) { /* respuesta no JSON, sin detalle */ }
-        if (retryableStatuses.has(upstream.status)) {
+        // Si falla el conversor, se marca caído y se prueba el siguiente; si falla el vídeo, se le dice al cliente.
+        let answer = null;
+        try { answer = await upstream.clone().json(); } catch (_) { /* no es una respuesta del conversor */ }
+        let detail = answer === null ? '' : safeUpstreamMessage(answer);
+        if (detail === 'El conversor no pudo completar el trabajo.') detail = '';
+        if (converterIsDown(upstream.status, answer)) {
           markConverterUpstreamDown(base);
           // Mensaje al cliente: mantenemos el texto histórico "rechazó la canción" por paridad con el test
           // de regresión; técnicamente es que el upstream no respondió (lo marcamos caído internamente).

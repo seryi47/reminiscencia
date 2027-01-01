@@ -53,3 +53,12 @@ export async function runConvertPoolHealthCheck(env, { fetchImpl = globalThis.fe
   const ntfyTopic = typeof env?.NTFY_TOPIC === 'string' ? env.NTFY_TOPIC.trim() : '';
   await checkConvertPoolHealth({ upstreams, fetchImpl, ntfyTopic });
 }
+
+/** Render duerme la reserva tras 15 minutos sin visitas y puede tardar un minuto en despertarla, más de lo que espera una petición. Con una
+ *  visita cada 5 minutos está lista cuando el Mac se duerme. Al primero no hay que despertarlo: es el Mac. */
+export async function wakeBackupConverters(env, { fetchImpl = globalThis.fetch, timeoutMs = 60_000 } = {}) {
+  await Promise.allSettled(converterUpstreams(env).slice(1).map(async (base) => {
+    const response = await fetchImpl(`${base}/`, { signal: AbortSignal.timeout(timeoutMs) });
+    await response.body?.cancel();
+  }));
+}

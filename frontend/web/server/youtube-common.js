@@ -51,6 +51,16 @@ export function markConverterUpstreamDown(upstream, now = Date.now()) {
   convertersDown.set(upstream, now + CONVERT_UPSTREAM_DOWN_TTL_MS);
 }
 
+/** Lo que contesta Cloudflare por un ordenador dormido o apagado: su túnel está cerrado. */
+export const TUNNEL_DOWN_STATUS = 530;
+
+/** ¿Falla el conversor, y no el vídeo? Entonces hay que probar con el siguiente (ADR-0054). Falla él con un 408, 425 o 429 y del 500 en
+ *  adelante, también los códigos propios de Cloudflare, y cuando quien contesta no es él: una página en lugar de su JSON ([answer] null).
+ *  Hasta el 2027-01-01 el 530 del Mac dormido contaba como «vídeo rechazado»: no se probaba la reserva y no se podía bajar nada. */
+export function converterIsDown(status, answer) {
+  return status >= 500 || [408, 425, 429].includes(status) || answer === null || typeof answer !== 'object';
+}
+
 /** Snapshot del estado del pool para debugging. Devuelve una lista con un entry por upstream con su url,
  *  si está marcado caído, hasta cuándo, y cuántos ms quedan. Pensado para el endpoint admin de salud. */
 export function snapshotConverterUpstreamHealth(upstreams, now = Date.now()) {
@@ -272,6 +282,8 @@ const OTHER_VIDEO = 'Prueba con otro vídeo de la misma canción.';
 const CONVERTER_ERRORS = Object.freeze([
   [/private video|been removed|removed by|terminated|no longer available/i, `Ese vídeo ya no está en YouTube. ${OTHER_VIDEO}`],
   [/video (?:is )?unavailable|video is not available|available in your country/i, `YouTube no deja usar ese vídeo desde aquí. ${OTHER_VIDEO}`],
+  // No es cosa del vídeo: YouTube no se fía del servidor de reserva, que es el que queda cuando el Mac está apagado (ADR-0063).
+  [/not a bot/i, 'YouTube no deja bajar esa canción desde el servidor ahora mismo. En la app del móvil, con la última versión, sí funciona.'],
   [/sign in to confirm|members-only|join this channel/i, `YouTube pide iniciar sesión para ese vídeo. ${OTHER_VIDEO}`],
   [/audio truncado/i, `Ese vídeo es muy corto o ha llegado cortado. ${OTHER_VIDEO}`],
   // El resto de fallos del programa: su texto (en inglés, con rutas del servidor) no le dice nada a nadie.
