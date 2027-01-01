@@ -28,8 +28,8 @@ import 'upload_tracker.dart';
 import 'worker_catalog_client.dart';
 import 'worker_edit_submitter.dart';
 import 'youtube_foreground.dart';
+import 'youtube_direct.dart';
 import 'youtube_importer.dart';
-import 'youtube_stream.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -158,8 +158,13 @@ Future<void> _bootstrap(ErrorLog? errorLog) async {
         covers: covers,
         collections: collections,
         settings: settings,
-        youtube: YoutubeImporter(client: client),
-        streamResolver: ExplodeStreamResolver(),
+        youtube: YoutubeImporter(
+          client: client,
+          direct: YoutubeDirect(
+            client: client,
+            published: Uri.parse('${kLibraryBase}youtube-app.json'),
+          ),
+        ),
         probeDuration: probeAudioDurationS,
         authStore: authStore,
         workerCatalog: workerCatalog,

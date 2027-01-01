@@ -11,7 +11,6 @@ import 'url_opener.dart';
 import 'spotify_transfer.dart';
 import 'worker_catalog_client.dart';
 import 'youtube_importer.dart';
-import 'youtube_stream.dart';
 
 /// Duración en segundos de un archivo de audio del teléfono, o null si no se sabe (aviso de duplicados, ADR-0026).
 typedef AudioDurationProbe = Future<double?> Function(String path);
@@ -34,7 +33,6 @@ class AppServices {
     this.pickAudio = pickAudioFromDevice,
     this.probeDuration = _unknownDuration,
     this.youtube,
-    this.streamResolver,
     this.spotify,
     this.authStore,
     this.workerCatalog,
@@ -77,9 +75,6 @@ class AppServices {
   /// Importador de playlists para Homeostasia. Es opcional en pruebas y en
   /// construcciones que no necesitan la conexión de YouTube.
   final YoutubeImporter? youtube;
-
-  /// Abre el audio de un resultado de YouTube para «Escuchar» en el buscador (ADR-0021). Opcional en pruebas.
-  final YoutubeStreamResolver? streamResolver;
 
   /// Motor de «Transferir música» desde Spotify (ADR-0044). Opcional: si falta, la pantalla crea el suyo.
   final SpotifyTransfer? spotify;

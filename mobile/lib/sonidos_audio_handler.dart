@@ -15,7 +15,6 @@ import 'opus_file.dart';
 import 'playback.dart';
 import 'playback_plan.dart';
 import 'song.dart';
-import 'youtube_audio_source.dart';
 
 /// Configuración del servicio de audio (notificación y servicio en primer plano).
 ///
@@ -1610,9 +1609,7 @@ class SonidosAudioHandler extends BaseAudioHandler
     required String title,
     required String artist,
     required Uri uri,
-    bool arriving = false,
     Duration? duration,
-    Map<String, String>? headers,
     List<Song> next = const [],
   }) {
     final order = _takeOver();
@@ -1639,11 +1636,7 @@ class SonidosAudioHandler extends BaseAudioHandler
           0,
           youtube: (
             id: video.id,
-            // Lo que se está bajando lo pide el reproductor directamente, a su ritmo; a YouTube hay que pedírselo a trozos.
-            source: () => arriving
-                ? AudioSource.uri(uri, tag: video.id) as AudioSource
-                : YoutubeAudioSource(uri: uri, headers: headers, tag: video.id)
-                      as AudioSource,
+            source: () => AudioSource.uri(uri, tag: video.id),
           ),
         );
         if (!put) return;

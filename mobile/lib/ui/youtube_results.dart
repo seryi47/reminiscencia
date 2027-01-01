@@ -15,7 +15,6 @@ import '../upload_tracker.dart';
 import '../youtube_foreground.dart' as fg;
 import '../youtube_importer.dart';
 import '../youtube_imports_store.dart';
-import '../youtube_stream.dart';
 import 'common.dart';
 
 /// Wrapper que permite silenciar WakeLock en tests (no hay plugin nativo disponible).
@@ -69,7 +68,7 @@ class _Listening {
   final String id;
 
   /// [PlaybackPort.playOrders] al pedirla: si cambia, se ha puesto otra cosa y esta ya no suena.
-  int orders;
+  final int orders;
 
   /// Se completa cuando empieza a sonar o cuando ya no va a hacerlo; con error, si el reproductor no ha podido.
   final Completer<void> done = Completer<void>();
@@ -151,10 +150,9 @@ class YoutubeDownloads extends ChangeNotifier {
       _listening?.id == id &&
       _listening?.orders == services.playback.playOrders;
 
-  /// «Escuchar» (ADR-0021): la pone en cuanto se puede y después sigue con la biblioteca. Mientras tanto se descarga, como con
-  /// «Descargar». Si ya está en la biblioteca suena desde ahí. Si no, lo que antes esté listo: el audio directo de YouTube, que
-  /// tarda un segundo pero casi nunca lo deja, o el de la propia descarga, en cuanto ha llegado bastante. No interrumpe lo que el
-  /// usuario ponga mientras tanto. Lanza AppException si el reproductor no puede con ella; si falla la descarga, lo dice [of].
+  /// «Escuchar» (ADR-0021): la descarga, como «Descargar», y la pone en cuanto ha llegado bastante; después sigue con la biblioteca. Si
+  /// ya está en ella, suena desde ahí. No interrumpe lo que el usuario ponga mientras tanto. Lanza AppException si el reproductor no
+  /// puede con ella; si falla la descarga, lo dice [of].
   Future<void> listen(AppServices services, YoutubeSearchResult result) async {
     final id = result.id;
     final playback = services.playback;
@@ -177,9 +175,7 @@ class YoutubeDownloads extends ChangeNotifier {
         unawaited(start(services, result));
       }
     } else {
-      // A la vez: YouTube tarda unos 10 segundos en decir que no lo deja, y con la descarga ya en marcha no se pierden.
       unawaited(start(services, result));
-      unawaited(_playDirect(services, result));
     }
     await listening.done.future;
   }
@@ -219,48 +215,6 @@ class YoutubeDownloads extends ChangeNotifier {
     return true;
   }
 
-  Future<void> _playDirect(
-    AppServices services,
-    YoutubeSearchResult result,
-  ) async {
-    final YoutubeStream? stream;
-    try {
-      stream = await services.streamResolver?.resolve(result.id);
-    } catch (_) {
-      return; // YouTube no lo deja: sonará el de la descarga
-    }
-    if (stream == null) return;
-    final listening = _take(services, result.id);
-    if (listening == null) return;
-    final playing = services.playback.playStream(
-      id: result.id,
-      title: result.title,
-      artist: result.artist,
-      uri: stream.uri,
-      headers: stream.headers,
-      duration: result.durationS > 0
-          ? Duration(seconds: result.durationS)
-          : stream.duration,
-      next: services.library.songs,
-    );
-    listening.orders = services.playback.playOrders; // esta orden es suya
-    try {
-      await playing;
-      listening.done.complete();
-    } catch (error, stack) {
-      if (_listening != null ||
-          of(result.id).state != YoutubeDownloadState.running) {
-        listening.done.completeError(error, stack);
-        return;
-      }
-      // La dirección no ha servido: vuelve a esperar a la descarga, que puede haber llegado ya.
-      _listening = listening;
-      notifyListeners();
-      final audio = _arriving[result.id];
-      if (audio != null) await _playArriving(services, result, audio);
-    }
-  }
-
   Future<void> _playArriving(
     AppServices services,
     YoutubeSearchResult result,
@@ -273,7 +227,6 @@ class YoutubeDownloads extends ChangeNotifier {
       title: result.title,
       artist: result.artist,
       uri: await audio.serve(),
-      arriving: true,
       duration: audio.duration,
       next: services.library.songs,
     ),

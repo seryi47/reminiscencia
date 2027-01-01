@@ -52,8 +52,7 @@ void main() {
     });
   });
 
-  test('empieza a sonar cuando ya no va a tener que pararse, como en la web', () {
-    // Los mismos casos que tests/web-unit/homeostasia.test.mjs.
+  test('empieza a sonar cuando ya no va a tener que pararse', () {
     const byteRate = 176400;
     const total = 282 * byteRate;
     bool after(int ms, int bytesPerSecond) => enoughToPlay(
@@ -62,11 +61,12 @@ void main() {
       byteRate: byteRate,
       elapsed: Duration(milliseconds: ms),
     );
-    expect(after(500, 3600000), isFalse);
-    expect(after(1500, 3600000), isTrue);
-    expect(after(1500, 400000), isFalse);
-    expect(after(40000, 400000), isFalse);
-    expect(after(52000, 400000), isTrue);
+    expect(after(400, 3600000), isFalse, reason: 'aún no hay 10 segundos de canción');
+    expect(after(500, 3600000), isTrue);
+    expect(after(4000, 400000), isFalse);
+    expect(after(4500, 400000), isTrue, reason: 'llega al doble de velocidad de lo que se escucha: con 10 segundos basta');
+    expect(after(60000, 300000), isFalse, reason: 'llega un poco más deprisa de lo que se escucha: hace falta más margen');
+    expect(after(80000, 300000), isTrue);
     expect(after(60000, 100000), isFalse);
     expect(after(0, 400000), isFalse);
     expect(enoughToPlay(received: 1000, total: total, byteRate: 0, elapsed: Duration.zero), isFalse);

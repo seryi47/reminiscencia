@@ -48,8 +48,9 @@ class WavLayout {
       (bytes[at + 3] << 24);
 }
 
-/// ¿Ha llegado bastante para ponerla sin que tenga que pararse a esperar el resto? Pide 10 segundos de canción y que lo que hay
-/// dure con holgura más de lo que falta por bajar, al ritmo al que va llegando. La misma regla que la web (`enoughToPlay`).
+/// ¿Ha llegado bastante para ponerla sin que tenga que pararse a esperar el resto? Pide 10 segundos de canción y que llegue al menos
+/// el doble de deprisa de lo que se escucha o, si no, que lo que hay dure con holgura más de lo que falta por bajar. La web pide siempre
+/// lo segundo (`enoughToPlay`): allí suena una copia de lo que había al empezar; aquí, el fichero según va creciendo.
 bool enoughToPlay({
   required int received,
   required int total,
@@ -58,9 +59,9 @@ bool enoughToPlay({
 }) {
   if (received <= 0 || byteRate <= 0) return false;
   final ready = received / byteRate;
-  final left =
-      (total - received) / received * elapsed.inMilliseconds / 1000;
-  return ready >= 10 && ready >= left * 1.5 + 2;
+  final seconds = elapsed.inMilliseconds / 1000;
+  final left = (total - received) / received * seconds;
+  return ready >= 10 && (ready >= seconds * 2 || ready >= left * 1.5 + 2);
 }
 
 /// Una canción que se está bajando a [file] y que ya se puede escuchar («Escuchar» de YouTube, ADR-0021). Quien la baja avisa de
@@ -73,9 +74,13 @@ class ArrivingAudio {
     required this.file,
     required this.total,
     required this.duration,
+    this.type = 'audio/wav',
   });
 
   final File file;
+
+  /// El formato, como se le dice al reproductor.
+  final String type;
 
   /// Lo que ocupará cuando esté entera, y lo que durará.
   final int total;
@@ -110,7 +115,7 @@ class ArrivingAudio {
   /// La dirección desde la que se escucha. Solo existe dentro de este teléfono y hasta [close].
   Future<Uri> serve() async {
     final server = await (_server ??= _listen());
-    return Uri.http('${server.address.address}:${server.port}', '/audio.wav');
+    return Uri.http('${server.address.address}:${server.port}', '/audio');
   }
 
   /// Ya no la escucha nadie.
@@ -145,7 +150,7 @@ class ArrivingAudio {
         return;
       }
       response.headers
-        ..set(HttpHeaders.contentTypeHeader, 'audio/wav')
+        ..set(HttpHeaders.contentTypeHeader, type)
         ..set(HttpHeaders.acceptRangesHeader, 'bytes');
       if (range != null) {
         response.statusCode = HttpStatus.partialContent;

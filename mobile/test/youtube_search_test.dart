@@ -9,7 +9,6 @@ import 'package:reminiscencia/app_error.dart';
 import 'package:reminiscencia/ui/youtube_results.dart';
 import 'package:reminiscencia/youtube_foreground.dart' as fg;
 import 'package:reminiscencia/youtube_importer.dart';
-import 'package:reminiscencia/youtube_stream.dart';
 
 import 'support/fakes.dart';
 
@@ -19,24 +18,6 @@ void _installWakelockStub() {
   wakelockToggle = (_) async {};
   fg.startYoutubeForegroundTask = () async {};
   fg.stopYoutubeForegroundTask = () async {};
-}
-
-class _FakeResolver implements YoutubeStreamResolver {
-  final List<String> asked = [];
-
-  @override
-  Future<YoutubeStream> resolve(String videoId) async {
-    asked.add(videoId);
-    return YoutubeStream(uri: Uri.parse('https://example.com/$videoId.webm'));
-  }
-}
-
-class _BlockedResolver implements YoutubeStreamResolver {
-  @override
-  Future<YoutubeStream> resolve(String videoId) async =>
-      throw const AppException(
-        'YouTube no permite sacar el audio de este vídeo directamente.',
-      );
 }
 
 const _searchJson = {
@@ -111,16 +92,14 @@ void main() {
   group('buscador', () {
     setUp(_installWakelockStub);
 
-    testWidgets('sin coincidencias busca solo en YouTube y Escuchar reproduce', (
+    testWidgets('sin coincidencias busca solo en YouTube', (
       tester,
     ) async {
       setWindow(tester, const Size(400, 900));
       final calls = <Uri>[];
-      final resolver = _FakeResolver();
       final t = buildTestServices(
         songs: [fakeSong('S1'), fakeSong('S2')],
         youtube: _importer(calls),
-        streamResolver: resolver,
       );
       await pumpApp(tester, t.services);
       await tester.tap(find.text('Buscar'));
@@ -140,11 +119,7 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('youtube-listen-dQw4w9WgXcQ')));
       await settle(tester);
-      expect(resolver.asked, ['dQw4w9WgXcQ']);
-      expect(t.playback.log, contains('stream:dQw4w9WgXcQ'));
-      // Al acabar no se para: detrás van las de la biblioteca.
-      expect(t.playback.queueOrder, ['yt-dQw4w9WgXcQ', 'S1', 'S2']);
-      // Escuchar también inicia la descarga; el proxy simulado falla y se puede reintentar.
+      // Escuchar la descarga; el proxy simulado falla y se puede reintentar. Que suene lo prueba youtube_listen_test.dart.
       await settle(tester);
       expect(
         find.descendant(
@@ -156,13 +131,12 @@ void main() {
     });
 
     testWidgets(
-      'si YouTube no deja sacar el audio, Escuchar no abre su reproductor: dice que se está preparando y que sonará sola',
+      'Escuchar no abre el reproductor de YouTube: dice que se está preparando y que sonará sola',
       (tester) async {
         setWindow(tester, const Size(400, 900));
         final failed = Completer<void>();
         final t = buildTestServices(
           youtube: _importer([], failsAfter: failed.future),
-          streamResolver: _BlockedResolver(),
         );
         await pumpApp(tester, t.services);
         await tester.tap(find.text('Buscar'));

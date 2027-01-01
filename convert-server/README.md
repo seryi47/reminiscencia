@@ -3,6 +3,10 @@
 Réplica del `server.py` del Mac para Render.com (free tier). Backup del pool
 `CONVERT_UPSTREAMS` del Worker cuando el Mac esté apagado.
 
+**No sustituye al Mac.** Medido el 2027-01-01, YouTube le deja 1 de cada 8 vídeos: a los
+servidores les pide que demuestren que no son un bot. Solo lo usa la web, y la APK cuando
+YouTube no le da el audio a ella (ADR-0063).
+
 ## Despliegue en Render (una vez)
 
 1. [https://render.com](https://render.com) → Sign in with GitHub (OAuth).
@@ -16,9 +20,9 @@ Réplica del `server.py` del Mac para Render.com (free tier). Backup del pool
 
 En `worker/wrangler.toml` añadir la URL al pool:
 ```toml
-CONVERT_UPSTREAMS = "https://convert.cometia.es,https://reminiscencia-convert.onrender.com,https://api.yttowav.org"
+CONVERT_UPSTREAMS = "https://convert.cometia.es,https://reminiscencia-convert.onrender.com"
 ```
-Y `wrangler deploy` del Worker.
+Y push a `main`: lo despliega Workers Builds.
 
 ## API (compatible con yttowav.org y con el Mac local)
 
@@ -55,7 +59,7 @@ El Dockerfile ya incluye `--upgrade yt-dlp` en el build, así que cualquier rede
 
 ## Notificaciones (ntfy.sh)
 
-Cuando un upstream del pool (Mac, Render, yttowav) lleva 3 checks horarios caído
+Cuando un upstream del pool (Mac o Render) lleva 3 checks horarios caído
 seguidos (~3 horas), el Worker lanza una notificación push vía
 [ntfy.sh](https://ntfy.sh) (gratis, sin registro) al topic `NTFY_TOPIC` de
 `worker/wrangler.toml`.
@@ -84,16 +88,16 @@ con `wrangler tail`) sin enviar push.
 - 512 MB RAM
 - 0.1 CPU
 - 750 h/mes compute (= 24/7 para 1 instancia)
-- Se duerme tras **15 min sin tráfico** (Free tier). Para evitarlo:
-  - Health check cada 10 min (automático desde Render)
-  - O upgrade a $7/mes para always-on real
+- Se duerme tras **15 min sin tráfico** (Free tier). Lo mantiene despierto una visita del
+  Worker cada 5 minutos (`wakeBackupConverters`, ADR-0054)
 - 100 GB bandwidth/mes (~10.000 canciones = suficiente para uso personal)
 
 ## Cuándo se usa cada upstream del pool
 
 El Worker prueba en orden hasta encontrar uno "up":
 1. **Mac** (convert.cometia.es) — más rápido, 8 workers, sin cuota
-2. **Render** (reminiscencia-convert.onrender.com) — backup always-on, 4 workers
-3. **yttowav** (api.yttowav.org) — último respaldo externo, 40/día/IP
+2. **Render** (reminiscencia-convert.onrender.com) — backup always-on, 4 workers, 1 de cada 8 vídeos
+
+yttowav (`api.yttowav.org`) era el tercero; se quitó porque contesta 403 a todo.
 
 Si uno falla, el Worker lo marca "caído 5 min" y pasa al siguiente.

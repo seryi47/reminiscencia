@@ -1,3 +1,12 @@
+## 2027-01-01: APK 1.4.91, YouTube funciona con el ordenador apagado (ADR-0063)
+
+- **Escuchar, descargar e importar de YouTube ya no dependen de ningún ordenador.** El audio lo baja el propio teléfono. Antes lo hacía un ordenador de casa y, si estaba apagado o dormido, fallaba todo. Solo si YouTube no se lo da al teléfono se le pide al servidor.
+- **«Escuchar» suena a los 2 o 3 segundos**, no a los 12-16, y la canción está en la biblioteca antes de 10.
+- **Gasta menos datos:** unos 5 MB por canción en vez de 40.
+- **Si se va la cobertura a media descarga, sigue por donde iba.** Y si YouTube no atiende en ese momento, espera un poco y lo vuelve a intentar sola antes de dar un error.
+- **Si YouTube cambia y la app deja de poder, se puede arreglar sin sacar otra versión**: la app lee en la web con qué reproductor presentarse.
+- **La web sigue necesitando el servidor**, porque el navegador no deja hacerlo de otra manera. Con el ordenador apagado ahora prueba con el de reserva, que solo consigue algunos vídeos, y si no puede lo dice claro.
+
 ## 2026-12-29: la búsqueda de YouTube solo enseña lo que se puede descargar (web y todas las versiones de la APK)
 
 - **Ya no salen vídeos que en España no se pueden usar.** La búsqueda la hace un servidor de Estados Unidos y ofrecía alguno que solo se ve allí: al escucharlo o descargarlo fallaba siempre, con «yt-dlp exit 1 … Video unavailable». Ahora el servidor lo comprueba antes de enseñar la lista. Funciona sin actualizar la app.

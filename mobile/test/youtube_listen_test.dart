@@ -12,13 +12,14 @@ import 'package:reminiscencia/services.dart';
 import 'package:reminiscencia/shared_upload.dart';
 import 'package:reminiscencia/ui/youtube_results.dart';
 import 'package:reminiscencia/upload_tracker.dart';
+import 'package:reminiscencia/youtube_direct.dart';
 import 'package:reminiscencia/youtube_foreground.dart' as fg;
 import 'package:reminiscencia/youtube_importer.dart';
 import 'package:reminiscencia/youtube_imports_store.dart';
-import 'package:reminiscencia/youtube_stream.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_worker.dart';
+import 'support/fake_youtube.dart';
 import 'support/fakes.dart';
 
 const _video = YoutubeSearchResult(
@@ -125,17 +126,6 @@ class _Converter {
   void cut([YoutubeSearchResult video = _video]) => unawaited(_downloads.remove(video.id)!.close());
 }
 
-class _Direct implements YoutubeStreamResolver {
-  _Direct(this.answer);
-  final Future<YoutubeStream> Function() answer;
-
-  @override
-  Future<YoutubeStream> resolve(String videoId) => answer();
-}
-
-Future<YoutubeStream> _blocked() async => throw const AppException('YouTube no lo deja.');
-Future<YoutubeStream> _allowed() async => YoutubeStream(uri: Uri.parse('https://googlevideo.test/audio'));
-
 Future<void> _until(String what, bool Function() ready) async {
   for (var i = 0; i < 1500 && !ready(); i++) {
     await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -160,12 +150,11 @@ void main() {
       if (entity is Directory && entity.path.contains('youtube-import-')) entity.path,
   ];
 
-  Future<void> open({Future<YoutubeStream> Function() direct = _blocked, _Converter? from}) async {
+  Future<void> open({YoutubeDirect? direct, _Converter? from}) async {
     converter = from ?? _Converter();
     final t = buildTestServices(
       songs: songs,
-      streamResolver: _Direct(direct),
-      youtube: YoutubeImporter(client: converter.client, tempDir: () async => dir, wait: (_) async {}),
+      youtube: YoutubeImporter(client: converter.client, direct: direct, tempDir: () async => dir, wait: (_) async {}),
       uploader: SharedUploader(
         client: FakeWorker().client,
         converter: TitleConverter(),
@@ -210,7 +199,7 @@ void main() {
     return bytes;
   }
 
-  test('si YouTube no lo deja, suena lo que se está bajando en cuanto hay bastante, y después la biblioteca', () async {
+  test('suena lo que se está bajando en cuanto hay bastante, y después la biblioteca', () async {
     final listening = downloads.listen(services, _video);
     expect(downloads.isPreparing(services, _video.id), isTrue);
     await _until('empieza a bajar', converter.isDownloading);
@@ -221,7 +210,7 @@ void main() {
 
     converter.send(30);
     await listening;
-    expect(playback.log, ['arriving:abcdefghijk']);
+    expect(playback.log, ['stream:abcdefghijk']);
     expect(playback.queueOrder, [_track, 'S1', 'S2', 'S3']);
     expect(playback.streamed!.host, '127.0.0.1');
     expect(playback.streamedDuration, const Duration(seconds: 200), reason: 'la de la canción entera, no la de lo que ha llegado');
@@ -233,7 +222,7 @@ void main() {
     expect(await all, converter.wav);
     await _until('se sube', () => downloads.of(_video.id).state == YoutubeDownloadState.queued);
     await Future<void>.delayed(const Duration(milliseconds: 60));
-    expect(playback.log, ['arriving:abcdefghijk'], reason: 'ya está sonando: no se vuelve a poner');
+    expect(playback.log, ['stream:abcdefghijk'], reason: 'ya está sonando: no se vuelve a poner');
     expect(temporaries(), hasLength(1));
     expect((await heard()).length, converter.wav.length, reason: 'se puede volver al principio');
 
@@ -288,7 +277,7 @@ void main() {
     await _until('empieza a bajar', converter.isDownloading);
     converter.sendRest();
     await listening;
-    expect(playback.log.last, 'arriving:abcdefghijk');
+    expect(playback.log.last, 'stream:abcdefghijk');
   });
 
   test('si se pide otro vídeo, manda el último', () async {
@@ -303,53 +292,72 @@ void main() {
     expect(playback.log, isEmpty, reason: 'ha llegado antes, pero ya no se quiere escuchar');
     converter.sendRest(_other);
     await second;
-    expect(playback.log, ['arriving:zzzzzzzzzzz']);
+    expect(playback.log, ['stream:zzzzzzzzzzz']);
     await _until('la segunda se sube', () => downloads.of(_other.id).state == YoutubeDownloadState.queued);
   });
 
-  test('si YouTube deja el audio directo, suena ese y la descarga sigue por su lado', () async {
-    await open(direct: _allowed);
-    await downloads.listen(services, _video);
-    expect(playback.log, ['stream:abcdefghijk']);
-    expect(playback.streamed, Uri.parse('https://googlevideo.test/audio'));
-    await _until('empieza a bajar', converter.isDownloading);
-    converter.sendRest();
-    await _until('se sube', () => downloads.of(_video.id).state == YoutubeDownloadState.queued);
-    expect(playback.log, ['stream:abcdefghijk']);
-  });
+  group('si la baja el propio teléfono (ADR-0063)', () {
+    late FakeYoutube youtube;
+    setUp(() async {
+      youtube = FakeYoutube();
+      await open(direct: youtube.direct());
+    });
 
-  test('si la dirección directa no sirve, suena el de la descarga', () async {
-    await open(direct: _allowed);
-    playback.playError = const AppException('no se puede');
-    final listening = downloads.listen(services, _video);
-    await _until('prueba la directa', () => playback.log.isNotEmpty);
-    playback.playError = null;
-    await _until('vuelve a esperar', () => downloads.isPreparing(services, _video.id));
-    converter.send(30);
-    await listening;
-    expect(playback.log, ['stream:abcdefghijk', 'arriving:abcdefghijk']);
-    converter.sendRest();
-    await _until('se sube', () => downloads.of(_video.id).state == YoutubeDownloadState.queued);
-  });
+    test('suena en cuanto hay bastante, sin pedirle nada al servidor, y se sube', () async {
+      youtube
+        ..rest = Completer<void>()
+        ..sent = 5 * FakeYoutube.bytesPerSecond;
+      final listening = downloads.listen(services, _video);
+      await _until('empieza a bajar', () => youtube.asked.any((what) => what.startsWith('audio')));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(playback.log, isEmpty, reason: 'con 5 segundos tendría que pararse enseguida');
+      youtube.rest!.complete();
+      await listening;
+      expect(playback.log, ['stream:abcdefghijk']);
+      expect(playback.queueOrder, [_track, 'S1', 'S2', 'S3']);
+      expect(playback.streamedDuration, const Duration(seconds: 200));
+      expect(await heard(), youtube.audio, reason: 'lo que oye es el audio de YouTube tal cual');
+      await _until('se sube', () => downloads.of(_video.id).state == YoutubeDownloadState.queued);
+      expect(converter.isDownloading(), isFalse);
+      expect(services.library.uploads.entries.single.title, 'Nuestra canción');
+      await playback.playAt(songs, 1);
+      await _until('al poner otra cosa se borra', () => temporaries().isEmpty);
+    });
 
-  test('si esa dirección falla cuando ya se ha puesto otra cosa, no la interrumpe', () async {
-    await open(direct: _allowed);
-    playback.loading = Completer<void>();
-    playback.playError = const AppException('no se puede');
-    final listening = downloads.listen(services, _video);
-    await _until('prueba la directa', () => playback.log.isNotEmpty);
-    await _until('empieza a bajar', converter.isDownloading);
-    playback.playError = null;
-    await playback.playAt(songs, 2);
-    playback.playError = const AppException('no se puede');
-    playback.loading!.complete();
-    playback.loading = null;
-    await Future<void>.delayed(Duration.zero);
-    playback.playError = null;
-    converter.sendRest();
-    await listening;
-    await _until('se sube igual', () => downloads.of(_video.id).state == YoutubeDownloadState.queued);
-    expect(playback.log, ['stream:abcdefghijk', 'play:2']);
+    test('dice por dónde va', () async {
+      youtube
+        ..rest = Completer<void>()
+        ..sent = 60 * FakeYoutube.bytesPerSecond;
+      unawaited(downloads.start(services, _video));
+      await _until('avanza', () => downloads.of(_video.id).bytesReceived != null);
+      final download = downloads.of(_video.id);
+      expect(download.message, '1 de 1: descargando «Nuestra canción»');
+      expect(download.bytesTotal, youtube.audio.length);
+      expect(download.bytesReceived, inInclusiveRange(1, 60 * FakeYoutube.bytesPerSecond));
+      expect(download.bytesPerSecond, greaterThan(0));
+      youtube.rest!.complete();
+      await _until('se sube', () => downloads.of(_video.id).state == YoutubeDownloadState.queued);
+    });
+
+    test('si YouTube no le deja, suena la que manda el servidor', () async {
+      youtube.onVideo = (_) => FakeYoutube.bot;
+      final listening = downloads.listen(services, _video);
+      await _until('la pide al servidor', converter.isDownloading);
+      converter.sendRest();
+      await listening;
+      expect(playback.log, ['stream:abcdefghijk']);
+      expect(await heard(), converter.wav);
+      await _until('se sube', () => downloads.of(_video.id).state == YoutubeDownloadState.queued);
+    });
+
+    test('si no puede ninguno de los dos, dice el motivo de YouTube', () async {
+      youtube.onVideo = (_) => FakeYoutube.refusal('Este vídeo es privado', status: 'ERROR');
+      converter.broken = true;
+      await downloads.listen(services, _video);
+      expect(downloads.of(_video.id).state, YoutubeDownloadState.error);
+      expect(downloads.of(_video.id).message, 'YouTube no deja bajar este vídeo: Este vídeo es privado.');
+      expect(playback.log, isEmpty);
+    });
   });
 
   test('si ya se estaba descargando, suena lo que haya llegado', () async {
@@ -359,7 +367,7 @@ void main() {
     await _until('avanza', () => downloads.of(_video.id).bytesReceived != null);
     expect(playback.log, isEmpty, reason: '«Descargar» no pone nada');
     await downloads.listen(services, _video);
-    expect(playback.log, ['arriving:abcdefghijk']);
+    expect(playback.log, ['stream:abcdefghijk']);
     converter.sendRest();
     await _until('se sube', () => downloads.of(_video.id).state == YoutubeDownloadState.queued);
   });
@@ -382,7 +390,7 @@ void main() {
     converter.sendRest();
     await listening;
     await downloads.listen(services, _video);
-    expect(playback.log, ['arriving:abcdefghijk'], reason: 'está sonando');
+    expect(playback.log, ['stream:abcdefghijk'], reason: 'está sonando');
     await playback.togglePlayPause();
     await downloads.listen(services, _video);
     expect(playback.nowPlaying.value.playing, isTrue);

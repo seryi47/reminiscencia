@@ -34,9 +34,10 @@ flutter test integration_test/reproductor_test.dart -d <dispositivo>
 node scripts/servidor_local.mjs --puerto=8787                    # en otra terminal, desde la raíz: el Worker, en local
 adb reverse tcp:8787 tcp:8787
 flutter test integration_test/subida_test.dart -d <dispositivo>
+flutter test integration_test/youtube_test.dart -d <dispositivo>     # con YouTube de verdad (ADR-0063)
 ```
 
-- Tardan unos 3 minutos entre las dos y no tocan producción. La CI no las ejecuta: hay que pasarlas a mano antes de publicar si cambia el reproductor, las subidas o la biblioteca.
+- Tardan unos 8 minutos entre las tres y no tocan producción. La CI no las ejecuta: hay que pasarlas a mano antes de publicar si cambia el reproductor, las subidas, la biblioteca o lo de YouTube.
 - `flutter test` desinstala la app al acabar. Por eso la versión de depuración tiene otro identificador (`es.orbitalabs.reminiscencia.pruebas`, ADR-0060): la app de verdad, con sus listas y sus canciones guardadas, no se toca.
 
 ## 3. Actualizar el CHANGELOG y subir a main

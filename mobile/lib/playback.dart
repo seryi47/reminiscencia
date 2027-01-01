@@ -148,17 +148,15 @@ abstract interface class PlaybackPort {
   /// usuario toca una. Lanza AppException si no se puede reproducir.
   Future<void> playAt(List<Song> songs, int index);
 
-  /// Reproduce una canción de YouTube que no está en la biblioteca (ADR-0021) y, al acabar, sigue con [next]. En la cola se llama
-  /// [youtubeSongId]. [uri] es la dirección que da YouTube o, con [arriving], la de una descarga en marcha en este teléfono
-  /// (`ArrivingAudio.serve`). Lanza AppException si no se puede reproducir.
+  /// Reproduce una canción de YouTube que aún se está bajando (ADR-0021) y, al acabar, sigue con [next]. En la cola se llama
+  /// [youtubeSongId]; [uri] es la de la descarga, en este mismo teléfono (`ArrivingAudio.serve`). Lanza AppException si no se puede
+  /// reproducir.
   Future<void> playStream({
     required String id,
     required String title,
     required String artist,
     required Uri uri,
-    bool arriving = false,
     Duration? duration,
-    Map<String, String>? headers,
     List<Song> next = const [],
   });
 

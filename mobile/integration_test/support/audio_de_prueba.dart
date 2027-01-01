@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_audio/return_code.dart';
 import 'package:reminiscencia/local_audio_convert.dart';
 
 /// WAV mono de 16 bits con un tono: cada frecuencia da una canción distinta, sin llevar audio en el repositorio. Apenas se oye
@@ -53,4 +55,26 @@ Future<File> toneOpus(
   );
   await wav.delete();
   return opus;
+}
+
+/// Ese tono como lo da YouTube: Opus en WebM, con el índice al principio del fichero.
+Future<Uint8List> toneWebm(
+  Directory dir, {
+  required double frequency,
+  required Duration length,
+}) async {
+  final wav = File('${dir.path}/tono.wav');
+  await wav.writeAsBytes(toneWav(frequency: frequency, length: length));
+  final webm = File('${dir.path}/tono.webm');
+  final session = await FFmpegKit.executeWithArguments([
+    ...['-y', '-i', wav.path, '-c:a', 'libopus', '-b:a', '128k', '-vbr', 'off'],
+    ...['-cues_to_front', '1', '-f', 'webm', webm.path],
+  ]);
+  if (!ReturnCode.isSuccess(await session.getReturnCode())) {
+    throw StateError('FFmpeg no ha podido hacer el WebM: ${await session.getOutput()}');
+  }
+  final bytes = await webm.readAsBytes();
+  await wav.delete();
+  await webm.delete();
+  return bytes;
 }

@@ -26,7 +26,6 @@ import 'package:reminiscencia/shared_upload.dart';
 import 'package:reminiscencia/song.dart';
 import 'package:reminiscencia/upload_tracker.dart';
 import 'package:reminiscencia/youtube_importer.dart';
-import 'package:reminiscencia/youtube_stream.dart';
 
 /// Canción de prueba con id y título predecibles.
 Song fakeSong(
@@ -198,12 +197,10 @@ class FakePlaybackPort implements PlaybackPort {
     required String title,
     required String artist,
     required Uri uri,
-    bool arriving = false,
     Duration? duration,
-    Map<String, String>? headers,
     List<Song> next = const [],
   }) async {
-    log.add('${arriving ? 'arriving' : 'stream'}:$id');
+    log.add('stream:$id');
     playOrders += 1;
     streamed = uri;
     streamedDuration = duration;
@@ -411,7 +408,6 @@ TestServices buildTestServices({
   PeriodicTimerFactory? pollTimer,
   DateTime Function()? clock,
   YoutubeImporter? youtube,
-  YoutubeStreamResolver? streamResolver,
   AudioDurationProbe? probeDuration,
   FakeEditStatus? editStatus,
   FakePollTimer? editTimers,
@@ -475,7 +471,6 @@ TestServices buildTestServices({
     pickAudio: pickAudio ?? () async => const [],
     probeDuration: probeDuration ?? (_) async => null,
     youtube: youtube,
-    streamResolver: streamResolver,
     clock: () => now ?? DateTime(2026, 11, 3, 10),
   );
   return (

@@ -77,7 +77,7 @@ Las portadas se suben al mismo buzón, en su carpeta `portadas` (ADR-0016): http
 
 Homeostasia sirve para importar vídeos o playlists públicas y accesibles de YouTube. Quien importa debe tener derecho a publicar el audio: que una playlist sea pública no significa que tenga licencia. La subida manual de archivos está en su opción independiente, «Subir canciones». Los WAV importados terminan en `ctx.addUploads`, se convierten a Ogg Opus, se envían por fragmentos a `/api/subir` y los publica el workflow `buzon`; la importación no crea una ruta alternativa de publicación.
 
-Las funciones `/api/youtube/*` las sirve el Worker: `convert`/`status`/`download` nativas (proxy puro al conversor); `search`/`playlist` reenviadas a Netlify como único upstream (ADR-0038; Vercel retirado 2026-12-14). Si Netlify cae, el Worker tiene fallback propio por scraping (`server/youtube-scrape.js`). La APK ofrece el mismo flujo desde `mobile/lib/ui/homeostasia.dart`: consulta los proxies `/api/youtube/*`, convierte y valida los WAV en el teléfono y después llama a `LibraryController.uploadShared`, de modo que también termina en `/api/subir` y en el workflow `buzon`. Ambas interfaces limitan las creaciones a una cada dos segundos, reintentan errores transitorios de creación hasta seis veces respetando `Retry-After`, reintentan cinco errores temporales de consulta de estado, muestran la posición y el progreso de la cola externa, y envían un UUID de traza para diagnóstico sin registrar datos de la canción.
+Las funciones `/api/youtube/*` las sirve el Worker: `convert`/`status`/`download` nativas (proxy puro al conversor); `search`/`playlist` reenviadas a Netlify como único upstream (ADR-0038; Vercel retirado 2026-12-14). Si Netlify cae, el Worker tiene fallback propio por scraping (`server/youtube-scrape.js`). La APK ofrece el mismo flujo desde `mobile/lib/ui/homeostasia.dart`, pero el audio lo baja el propio teléfono, sin conversor ([ADR-0063](docs/decisions/ADR-0063-youtube-lo-baja-el-telefono.md)); solo si YouTube no se lo da usa los proxies `/api/youtube/*`. Después llama a `LibraryController.uploadShared`, como con cualquier otro archivo. Ambas interfaces limitan las creaciones a una cada dos segundos, reintentan errores transitorios de creación hasta seis veces respetando `Retry-After`, reintentan cinco errores temporales de consulta de estado, muestran la posición y el progreso de la cola externa, y envían un UUID de traza para diagnóstico sin registrar datos de la canción.
 
 El flujo de YouTube es:
 
@@ -139,18 +139,20 @@ El workflow `biblioteca` valida la petición, aplica el cambio al catálogo, gua
 
 ## Conversor de YouTube
 
-El Worker reenvía las descargas de YouTube (`convert`/`status`/`download`) a un **pool de tres upstreams** con failover automático (ADR-0054). El objetivo: resiliencia (nunca depender de un único servicio) sin pago (free tiers + Mac personal) y sin cuota (el Mac no comparte IP con otros usuarios).
+**La APK no lo necesita:** baja el audio ella misma ([ADR-0063](docs/decisions/ADR-0063-youtube-lo-baja-el-telefono.md)) y solo acude aquí si YouTube no se lo da. La web sí, porque el navegador no deja leer las respuestas de YouTube a otra página.
+
+El Worker reparte las descargas (`convert`/`status`/`download`) entre **dos conversores**, con failover automático (ADR-0054):
 
 | # | Upstream | Dónde corre | Workers | Cuándo se usa |
 |---|---|---|---|---|
-| 1 | `convert.cometia.es` | Mac del dev vía Cloudflare Tunnel | 8 | Siempre que el Mac esté encendido (lo normal) |
-| 2 | `reminiscencia-convert.onrender.com` | Render.com free (Docker) | 4 | Fallback cuando el Mac apagado (24/7, mantenido vivo por cron horario) |
-| 3 | `api.yttowav.org` | Externo (yttowav, 40/día/IP) | — | Último respaldo si los dos propios caen |
+| 1 | `convert.cometia.es` | Mac del dev vía Cloudflare Tunnel | 8 | Siempre que el Mac esté encendido |
+| 2 | `reminiscencia-convert.onrender.com` | Render.com free (Docker) | 4 | Con el Mac apagado. YouTube solo le deja 1 de cada 8 vídeos |
 
-El Worker prueba por orden. Si un upstream falla con red / 5xx / 429 / 408, lo marca «caído 5 min» y pasa al siguiente. El `jobId` devuelto va prefijado con el índice del upstream (`0#…`, `1#…`, `2#…`) para que `/status` y `/download` enruten de vuelta al mismo. La lista se cambia en `env.CONVERT_UPSTREAMS` de `worker/wrangler.toml` sin tocar código.
+El Worker prueba por orden. Si un conversor falla (sin conexión, 408, 425, 429, del 500 en adelante —el Mac dormido contesta 530— o una página en lugar de su JSON), lo marca «caído 5 min» y pasa al siguiente. El `jobId` devuelto va prefijado con el índice del conversor (`0#…`, `1#…`) para que `/status` y `/download` enruten de vuelta al mismo. La lista se cambia en `env.CONVERT_UPSTREAMS` de `worker/wrangler.toml` sin tocar código.
 
 Monitorización:
 - `GET /api/admin/convert-pool-health` (con `X-Auth`) devuelve el estado de cada upstream (`up`, `downUntil`, `failureStreak`). Útil para debug.
+- Una visita cada 5 minutos mantiene despierto el de Render, que se duerme a los 15.
 - Cron horario del Worker (`0 * * * *`) hace health check contra cada upstream; al 3º fallo consecutivo (~3 h) logea `console.error('ALERTA: <url> down …')` visible desde `wrangler tail`.
 - En el Mac, launchd `com.reminiscencia.convert-healthcheck` lanza notificación nativa macOS si el server Python local se cae.
 

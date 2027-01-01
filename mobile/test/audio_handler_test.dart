@@ -15,7 +15,6 @@ import 'package:reminiscencia/library_store.dart';
 import 'package:reminiscencia/playback.dart';
 import 'package:reminiscencia/song.dart';
 import 'package:reminiscencia/sonidos_audio_handler.dart';
-import 'package:reminiscencia/youtube_audio_source.dart';
 
 import 'support/fake_audio_player.dart';
 import 'support/fake_network.dart';
@@ -1616,11 +1615,12 @@ void main() {
   });
 
   group('vídeos de YouTube (ADR-0021)', () {
+    final video = Uri.parse('http://127.0.0.1:4000/audio');
     Future<void> watch() => handler.playStream(
       id: 'v',
       title: 'Vídeo',
       artist: 'Canal',
-      uri: Uri.parse('https://example.test/video'),
+      uri: video,
     );
 
     group('al acabar sigue con la biblioteca', () {
@@ -1628,7 +1628,8 @@ void main() {
         id: 'v',
         title: 'Vídeo',
         artist: 'Canal',
-        uri: Uri.parse('https://example.test/video'),
+        uri: video,
+        duration: const Duration(seconds: 200),
         next: next,
       );
       Iterable<String> queued() => handler.queue.value.map((item) => item.id);
@@ -1639,9 +1640,9 @@ void main() {
         expect(queued(), ['yt-v', 's0', 's1', 's2', 's3']);
         expect(handler.nowPlaying.value.songId, 'yt-v');
         expect(player.playing, isTrue);
-        final sources = player.loads.single.sources;
-        expect(sources.first, isA<YoutubeAudioSource>());
-        expect(sources.skip(1), everyElement(isNot(isA<YoutubeAudioSource>())));
+        expect(handler.queue.value.first.duration, const Duration(seconds: 200));
+        expect(player.loads.single.uriAt(0), video, reason: 'lo pide el reproductor directamente, sin guardarlo en la biblioteca');
+        expect(player.loads.single.savedWhileStreaming(0), isFalse);
         expect(player.loads.single.uriAt(2).scheme, 'file', reason: 'las guardadas suenan desde el teléfono');
 
         player.advanceTo(1);
@@ -1663,7 +1664,7 @@ void main() {
         await drain();
         expect(handler.nowPlaying.value.songId, 's0');
         expect(handler.nowPlaying.value.playing, isTrue);
-        expect(player.loads.last.sources.first, isA<YoutubeAudioSource>());
+        expect(player.loads.last.uriAt(0), video);
         expect(player.loads.last.uriAt(1).scheme, 'file');
       });
 
@@ -1686,26 +1687,8 @@ void main() {
         await watchThen(songs);
         await handler.playAt(songs, 2);
         expect(queued(), ['s0', 's1', 's2', 's3']);
-        expect(player.loads.last.sources, everyElement(isNot(isA<YoutubeAudioSource>())));
+        expect([for (var i = 0; i < 4; i++) player.loads.last.uriAt(i)], isNot(contains(video)));
       });
-    });
-
-    test('el que se está bajando lo pide el reproductor directamente a este teléfono', () async {
-      final uri = Uri.parse('http://127.0.0.1:4000/audio.wav');
-      await handler.playStream(
-        id: 'v',
-        title: 'Vídeo',
-        artist: 'Canal',
-        uri: uri,
-        arriving: true,
-        duration: const Duration(seconds: 200),
-        next: songs,
-      );
-      expect(player.loads.single.sources.first, isA<UriAudioSource>());
-      expect(player.loads.single.uriAt(0), uri);
-      expect(handler.queue.value.first.id, 'yt-v');
-      expect(handler.queue.value.first.duration, const Duration(seconds: 200));
-      expect(player.playing, isTrue);
     });
 
     test('playOrders cuenta lo que se pone y cerrar, no lo que se hace con lo que ya hay', () async {

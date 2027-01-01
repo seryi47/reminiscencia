@@ -4,6 +4,7 @@ import 'dart:developer' as developer;
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +12,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_error.dart';
 import 'arriving_audio.dart';
 import 'library_store.dart';
+import 'youtube_cancellation.dart';
+import 'youtube_direct.dart';
+
+export 'youtube_cancellation.dart';
 
 const int kYoutubeMaxPlaylistItems = 200;
 const int kYoutubeMaxWavBytes = 256 * 1024 * 1024;
@@ -88,7 +93,10 @@ String _artistText(Object? value) {
   return String.fromCharCodes(value.trim().runes.take(200));
 }
 
-/// WAV descargado y listo para entrar en la cola normal de subidas.
+/// Una canción en el teléfono y lo que dura, si se sabe.
+typedef _Downloaded = ({File file, double? seconds});
+
+/// Audio descargado y listo para entrar en la cola normal de subidas.
 class YoutubeImportedAudio {
   const YoutubeImportedAudio({
     required this.name,
@@ -211,24 +219,6 @@ bool _isYoutubeBotCheck(Object error) {
   return false;
 }
 
-class YoutubeImportCancellation {
-  final Completer<void> _cancelled = Completer<void>();
-
-  bool get isCancelled => _cancelled.isCompleted;
-
-  Future<void> get whenCancelled => _cancelled.future;
-
-  void cancel() {
-    if (!isCancelled) _cancelled.complete();
-  }
-
-  void throwIfCancelled() {
-    if (isCancelled) {
-      throw const AppException('Se detuvo el seguimiento de la conversión.');
-    }
-  }
-}
-
 class _PendingYoutubeJob {
   const _PendingYoutubeJob({
     required this.jobId,
@@ -316,6 +306,7 @@ List<YoutubeSearchResult> parseYoutubeSearch(Object? json) {
 class YoutubeImporter {
   YoutubeImporter({
     required this.client,
+    this.direct,
     Uri? base,
     Uri? converterBase,
     Uri? fallbackConverterBase,
@@ -335,6 +326,9 @@ class YoutubeImporter {
        _clock = clock ?? DateTime.now;
 
   final http.Client client;
+
+  /// Lo que se intenta primero: que el audio lo baje el propio teléfono (ADR-0063). Sin él, todo pasa por el servidor.
+  final YoutubeDirect? direct;
   final Uri base;
 
   /// Conversor yttowav (ADR-0045): convert/status/download van aquí, directos desde el teléfono.
@@ -583,7 +577,7 @@ class YoutubeImporter {
         expectedDurationS: track.expectedDurationS,
       );
       try {
-        final file = await _convertOneUrl(
+        final (:file, :seconds) = await _downloadOneUrl(
           candidate,
           index: index,
           total: total,
@@ -591,18 +585,17 @@ class YoutubeImporter {
           onProgress: onProgress,
           cancellation: cancellation,
         );
-        // Validación anti-truncado (duración REAL del WAV, de los bytes, no de la cabecera que yttowav puede falsear):
+        // Validación anti-truncado (con la duración REAL, no la que diga la cabecera, que yttowav puede falsear):
         //  1) recorte respecto a la duración esperada de Spotify (si se conoce y no es un tema genuinamente corto), y
         //  2) SUELO ABSOLUTO de 90 s: nada por debajo cuenta como válido aunque no se conozca la esperada (p. ej. playlist
         //     de YouTube), salvo que Spotify diga que el tema dura de verdad menos de 90 s.
         final expected = track.expectedDurationS;
-        final actual = await _wavDurationS(file);
-        final tooShort = actual != null && _tooShort(actual, expected);
+        final tooShort = seconds != null && _tooShort(seconds, expected);
         if (tooShort) {
           await _deleteQuietly(file);
           final message =
               'La descarga de «${track.title}» salió incompleta o demasiado corta '
-              '(${actual.round()} s${expected != null ? ' de ${expected.round()} s esperados' : ''}).';
+              '(${seconds.round()} s${expected != null ? ' de ${expected.round()} s esperados' : ''}).';
           if (hasMore) {
             onProgress?.call(
               YoutubeImportProgress(
@@ -618,7 +611,7 @@ class YoutubeImporter {
           throw YoutubeTruncatedException(message);
         }
         return YoutubeImportedAudio(
-          name: '${_safeTitle(track.title)}.wav',
+          name: '${_safeTitle(track.title)}${file.path.substring(file.path.lastIndexOf('.'))}',
           path: file.path,
           track: track,
         );
@@ -650,6 +643,167 @@ class YoutubeImporter {
             actual < expected * kYoutubeMinDurationRatio) ||
         (actual < kYoutubeMinDurationS && !genuinelyShort);
   }
+
+  /// Lo que se espera antes de volver a pedírsela a YouTube cuando no se la ha dado ni al teléfono ni al servidor: a veces no atiende a
+  /// una conexión durante unos segundos, y después sí.
+  static const List<int> _pausesIfRefused = [10, 20, 40];
+
+  /// Hasta cuándo ya no se espera, porque con otra canción se ha esperado en balde: una lista larga no acabaría nunca.
+  DateTime _noWaitingUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Primero la baja el teléfono; si YouTube no se lo permite, el servidor. Si tampoco, se espera un poco y se vuelve a probar. Al final
+  /// se cuenta el motivo que le ha dado al teléfono, que es el que sirve: el del servidor puede ser solo que está apagado.
+  Future<_Downloaded> _downloadOneUrl(
+    YoutubeTrack track, {
+    required int index,
+    required int total,
+    required Directory directory,
+    YoutubeImportProgressCallback? onProgress,
+    YoutubeImportCancellation? cancellation,
+  }) async {
+    AppException? refused;
+    Future<_Downloaded?> onPhone() async {
+      final direct = this.direct;
+      if (direct == null) return null;
+      try {
+        return await _downloadDirect(
+          direct,
+          track,
+          index: index,
+          total: total,
+          directory: directory,
+          onProgress: onProgress,
+          cancellation: cancellation,
+        );
+      } catch (error) {
+        cancellation?.throwIfCancelled();
+        debugPrint(
+          'YouTube: el teléfono no ha podido bajar ${track.url}: $error'
+          '${error is YoutubeRefused && error.answer.isNotEmpty ? ' (${error.answer})' : ''}',
+        );
+        if (error is AppException) refused = error;
+        return null;
+      }
+    }
+
+    var downloaded = await onPhone();
+    if (downloaded != null) return downloaded;
+    try {
+      final file = await _convertOneUrl(
+        track,
+        index: index,
+        total: total,
+        directory: directory,
+        onProgress: onProgress,
+        cancellation: cancellation,
+      );
+      return (file: file, seconds: await _wavDurationS(file));
+    } on AppException {
+      cancellation?.throwIfCancelled();
+      if (refused == null) rethrow;
+    }
+    for (final pause in _pausesIfRefused) {
+      final reason = refused!;
+      if (reason is! YoutubeRefused ||
+          reason.lasting ||
+          _clock().isBefore(_noWaitingUntil)) {
+        throw reason;
+      }
+      onProgress?.call(
+        YoutubeImportProgress(
+          index: index,
+          total: total,
+          title: track.title,
+          phase: 'esperando a que YouTube deje bajar',
+        ),
+      );
+      await _waitCancellable(Duration(seconds: pause), cancellation);
+      downloaded = await onPhone();
+      if (downloaded != null) return downloaded;
+    }
+    _noWaitingUntil = _clock().add(const Duration(minutes: 5));
+    throw refused!;
+  }
+
+  Future<_Downloaded> _downloadDirect(
+    YoutubeDirect direct,
+    YoutubeTrack track, {
+    required int index,
+    required int total,
+    required Directory directory,
+    YoutubeImportProgressCallback? onProgress,
+    YoutubeImportCancellation? cancellation,
+  }) async {
+    final videoId = _videoId(track.url);
+    if (videoId == null) {
+      throw const AppException(
+        'El enlace de YouTube no contiene un vídeo válido.',
+      );
+    }
+    ArrivingAudio? arriving;
+    final watch = Stopwatch()..start();
+    var toldAt = Duration.zero;
+    void tell([YoutubeAudio? audio, int received = 0]) {
+      final perSecond = received * 1000 ~/ max(1, watch.elapsedMilliseconds);
+      onProgress?.call(
+        YoutubeImportProgress(
+          index: index,
+          total: total,
+          title: track.title,
+          phase: 'descargando',
+          bytesReceived: audio == null ? null : received,
+          bytesTotal: audio?.bytes,
+          bytesPerSecond: audio == null ? null : perSecond,
+          etaSeconds: audio == null || perSecond == 0
+              ? null
+              : (audio.bytes - received) ~/ perSecond,
+          audio: arriving,
+        ),
+      );
+    }
+
+    tell();
+    try {
+      final (:audio, :file) = await direct.download(
+        videoId,
+        file: (extension) => File('${directory.path}/$index-$videoId.$extension'),
+        cancellation: cancellation,
+        onBytes: (audio, file, received) {
+          final seconds = audio.duration.inMilliseconds / 1000;
+          var playable = false;
+          if (arriving != null) {
+            arriving!.arrived();
+          } else if (!_tooShort(seconds, track.expectedDurationS) &&
+              enoughToPlay(
+                received: received,
+                total: audio.bytes,
+                byteRate: audio.bytes ~/ seconds,
+                elapsed: watch.elapsed,
+              )) {
+            arriving = ArrivingAudio(
+              file: file,
+              total: audio.bytes,
+              duration: audio.duration,
+              type: audio.type,
+            );
+            playable = true;
+          }
+          if (playable || watch.elapsed - toldAt >= _tellEvery) {
+            toldAt = watch.elapsed;
+            tell(audio, received);
+          }
+        },
+      );
+      arriving?.finish();
+      return (file: file, seconds: audio.duration.inMilliseconds / 1000);
+    } catch (error) {
+      arriving?.fail(error);
+      rethrow;
+    }
+  }
+
+  /// Cada cuánto se cuenta por dónde va una descarga.
+  static const Duration _tellEvery = Duration(milliseconds: 500);
 
   Future<File> _convertOneUrl(
     YoutubeTrack track, {
@@ -919,8 +1073,7 @@ class YoutubeImporter {
         phase: 'descargando WAV',
       ),
     );
-    final safeTitle = _safeTitle(track.title);
-    final output = File('${directory.path}/$index-$safeTitle.wav');
+    final output = File('${directory.path}/$index-$videoId.wav');
     // La descarga es reanudable: si el WAV (grande) se corta en móvil, _downloadWav pide el resto con Range.
     ArrivingAudio? arriving;
     try {

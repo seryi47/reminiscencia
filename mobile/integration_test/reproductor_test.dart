@@ -197,27 +197,40 @@ void main() {
     expect(handler.playbackError.value, isNull);
   });
 
-  onPhone('«Escuchar» de YouTube: suena entero, aunque se pida a trozos, y después sigue con la biblioteca', () async {
-    // 20 s de WAV son 1,9 MB: cuatro trozos de los que se le piden a YouTube (YoutubeAudioSource).
-    main.files['video'] = toneWav(frequency: 990, length: const Duration(seconds: 20));
-    bool video() => handler.nowPlaying.value.songId == 'yt-video' && handler.player.playing;
+  onPhone('«Escuchar» de YouTube: lo que va bajando el teléfono (WebM) suena entero y después sigue con la biblioteca', () async {
+    const length = Duration(seconds: 20);
+    final webm = await toneWebm(root, frequency: 990, length: length);
+    final file = File('${root.path}/llega.webm');
+    final arriving = ArrivingAudio(file: file, total: webm.length, duration: length, type: 'audio/webm');
+    final writer = await file.open(mode: FileMode.write);
+    await writer.writeFrom(webm, 0, webm.length * 3 ~/ 5);
+    bool video(Duration from) =>
+        handler.nowPlaying.value.songId == 'yt-video' && handler.player.playing && handler.player.position > from;
+
     await handler.playStream(
       id: 'video',
       title: 'Vídeo',
       artist: 'Canal',
-      uri: main.base.resolve('audio/video?mime=audio/wav'),
-      duration: const Duration(seconds: 20),
+      uri: await arriving.serve(),
+      duration: length,
       next: [corta, otra],
     );
-    await until('suena el vídeo', () => video() && handler.player.position > const Duration(milliseconds: 500));
-    await until('llega casi al final', () => video() && handler.player.position > const Duration(seconds: 18), within: const Duration(seconds: 25));
+    await until('suena con la mitad', () => video(const Duration(seconds: 1)));
+    expect(handler.player.duration!.inMilliseconds, closeTo(length.inMilliseconds, 100), reason: 'ya sabe lo que dura entera');
+    await writer.writeFrom(webm, webm.length * 3 ~/ 5);
+    await writer.close();
+    arriving.finish();
+    await until('llega casi al final', () => video(const Duration(seconds: 18)), within: const Duration(seconds: 25));
     await advances(corta);
     await until('la siguiente', () => sounding(otra), within: const Duration(seconds: 15));
-    // Y se puede volver a él.
+    // Y se puede volver a ella, y saltar dentro.
     await handler.skipToQueueItem(0);
-    await until('vuelve el vídeo', () => video() && handler.player.position > const Duration(milliseconds: 500));
+    await until('vuelve el vídeo', () => video(const Duration(milliseconds: 500)));
+    await handler.seek(const Duration(seconds: 12));
+    await until('salta', () => video(const Duration(seconds: 13)));
     expect(handler.playbackError.value, isNull);
     expect(await (await store.audioFile(corta)).exists(), isTrue, reason: 'las de la biblioteca se guardan, como siempre');
+    await arriving.close();
   });
 
   onPhone('«Escuchar» con la canción aún bajando: suena antes de que llegue entera y, si se salta más allá, espera', () async {
@@ -245,7 +258,6 @@ void main() {
       title: 'Vídeo',
       artist: 'Canal',
       uri: await arriving.serve(),
-      arriving: true,
       duration: length,
       next: [corta, otra],
     );

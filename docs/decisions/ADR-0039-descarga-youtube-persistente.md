@@ -1,7 +1,7 @@
 # ADR-0039: La descarga de YouTube en la APK es persistente y se reanuda sola
 
 - Estado: aceptada (2026-11-10). Lógica con pruebas headless; el «sobrevive a que Android cierre la app» se verifica en un dispositivo real.
-- Fecha: 2026-11-10.
+- Fecha: 2026-11-10. Desde el 2027-01-01 el audio lo baja el teléfono, sin conversor ([ADR-0063](ADR-0063-youtube-lo-baja-el-telefono.md)); lo que se decide aquí sigue igual.
 - Relacionadas: [ADR-0021](ADR-0021-buscar-en-youtube.md) (buscar y descargar de YouTube), [ADR-0017](ADR-0017-subida-directa-github-web-publica.md) (la cola de subidas, ya persistente), [ADR-0033](ADR-0033-descargas-y-subidas-en-movil.md) (descargas y subidas en el móvil).
 
 ## Contexto

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -9,9 +10,200 @@ import 'package:reminiscencia/app_error.dart';
 import 'package:reminiscencia/youtube_importer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_youtube.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  group('el audio lo baja el propio teléfono (ADR-0063)', () {
+    late Directory dir;
+    late FakeYoutube youtube;
+    late List<String> server; // lo que se le ha pedido al servidor
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('importar-directo');
+      youtube = FakeYoutube();
+      server = [];
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    /// Un conversor que manda 200 segundos de WAV, a 1.000 bytes por segundo.
+    final wav = () {
+      final bytes = Uint8List(44 + 200 * 1000);
+      bytes
+        ..setAll(0, 'RIFF'.codeUnits)
+        ..setAll(8, 'WAVEfmt '.codeUnits)
+        ..setAll(36, 'data'.codeUnits);
+      ByteData.sublistView(bytes)
+        ..setUint32(4, bytes.length - 8, Endian.little)
+        ..setUint32(16, 16, Endian.little)
+        ..setUint32(28, 1000, Endian.little)
+        ..setUint32(40, 200 * 1000, Endian.little);
+      return bytes;
+    }();
+    YoutubeImporter importer({bool serverWorks = true, Future<void> Function(Duration)? wait, DateTime Function()? clock}) => YoutubeImporter(
+      direct: youtube.direct(),
+      tempDir: () async => dir,
+      wait: wait ?? (_) async {},
+      clock: clock,
+      client: MockClient((request) async {
+        final what = request.url.pathSegments.last;
+        server.add(what);
+        if (!serverWorks) return http.Response('{"error":"el servidor no puede"}', 422);
+        return switch (what) {
+          'convert' => http.Response('{"jobId":"j"}', 200),
+          'status' => http.Response('{"status":"completed"}', 200),
+          _ => http.Response.bytes(wav, 200),
+        };
+      }),
+    );
+    YoutubeTrack track(String id, {String title = 'Mi tema', double? seconds, List<String> others = const []}) => YoutubeTrack(
+      url: 'https://www.youtube.com/watch?v=$id',
+      title: title,
+      expectedDurationS: seconds,
+      alternatives: [for (final other in others) 'https://www.youtube.com/watch?v=$other'],
+    );
+
+    test('sin pedirle nada al servidor', () async {
+      final audios = await importer(serverWorks: false).importTracks([track('abcdefghijk', title: 'Mi: tema. 2')]);
+      expect(audios.single.name, 'Mi tema. 2.webm');
+      expect(await File(audios.single.path).readAsBytes(), youtube.audio);
+      expect(server, isEmpty);
+    });
+
+    test('un título que no cabe en el nombre de un fichero no lo impide', () async {
+      final title = '曲' * kYoutubeMaxTitleRunes; // 360 bytes, y el límite son 255
+      final direct = await importer().importTracks([track('abcdefghijk', title: title)]);
+      expect(direct.single.name, '$title.webm');
+      youtube.onVideo = (_) => FakeYoutube.bot;
+      final converted = await importer().importTracks([track('abcdefghijk', title: title)]);
+      expect(converted.single.name, '$title.wav');
+    });
+
+    test('si YouTube no le deja, lo baja el servidor', () async {
+      youtube.onVideo = (_) => FakeYoutube.bot;
+      final audios = await importer().importTracks([track('abcdefghijk')]);
+      expect(audios.single.name, 'Mi tema.wav');
+      expect(await File(audios.single.path).readAsBytes(), wav);
+      expect(server, ['convert', 'status', 'download']);
+    });
+
+    test('si se queda a medias, no deja restos: el servidor empieza de cero', () async {
+      youtube.onChunk = (n) => n > 3 ? 403 : null;
+      final audios = await importer().importTracks([track('abcdefghijk')]);
+      expect(await File(audios.single.path).readAsBytes(), wav);
+    });
+
+    test('si no puede ninguno de los dos, el motivo es el de YouTube', () async {
+      youtube.onVideo = (_) => FakeYoutube.refusal('Este vídeo es privado', status: 'ERROR');
+      await expectLater(
+        importer(serverWorks: false).importTracks([track('abcdefghijk')]),
+        throwsA(isA<AppException>().having((error) => error.message, 'motivo', 'YouTube no deja bajar este vídeo: Este vídeo es privado.')),
+      );
+      expect(server, ['convert']);
+    });
+
+    group('si YouTube no atiende a nadie y el servidor tampoco puede', () {
+      late List<int> waits;
+      setUp(() => waits = []);
+      Future<void> wait(Duration pause) async {
+        if (pause > kYoutubeConvertCreateGap) waits.add(pause.inSeconds); // las más cortas son el ritmo al que se le pide al servidor
+      }
+
+      test('espera y vuelve a probar: a los pocos segundos se le pasa', () async {
+        youtube.onVideo = (_) => waits.length < 2 ? FakeYoutube.bot : null;
+        final phases = <String>[];
+        final audios = await importer(serverWorks: false, wait: wait).importTracks(
+          [track('abcdefghijk')],
+          onProgress: (progress) => phases.add(progress.message),
+        );
+        expect(await File(audios.single.path).readAsBytes(), youtube.audio);
+        expect(waits, [10, 20]);
+        expect(phases, contains('1 de 1: esperando a que YouTube deje bajar «Mi tema»'));
+        expect(server, ['convert'], reason: 'al servidor se le pide una sola vez');
+      });
+
+      test('si no se le pasa, lo dice; y durante un rato ya no se espera con las demás', () async {
+        var now = DateTime(2027);
+        final imports = importer(serverWorks: false, wait: wait, clock: () => now);
+        youtube.onVideo = (_) => FakeYoutube.bot;
+        Future<void> refused() => expectLater(
+          imports.importTracks([track('abcdefghijk')]),
+          throwsA(isA<AppException>().having((error) => error.message, 'motivo', 'YouTube no deja bajar canciones ahora mismo. Prueba dentro de unos minutos.')),
+        );
+        await refused();
+        expect(waits, [10, 20, 40]);
+        await refused();
+        expect(waits, hasLength(3));
+        now = now.add(const Duration(minutes: 6));
+        await refused();
+        expect(waits, hasLength(6));
+      });
+
+      test('por el vídeo o por la conexión, no espera', () async {
+        final imports = importer(serverWorks: false, wait: wait);
+        for (final answer in <Object>[FakeYoutube.refusal('Este vídeo es privado', status: 'ERROR'), 503]) {
+          youtube.onVideo = (_) => answer;
+          await expectLater(imports.importTracks([track('abcdefghijk')]), throwsA(isA<AppException>()));
+        }
+        expect(waits, isEmpty);
+      });
+
+      test('al cancelar mientras espera, se para', () async {
+        final cancellation = YoutubeImportCancellation();
+        youtube.onVideo = (_) => FakeYoutube.bot;
+        final importing = importer(
+          serverWorks: false,
+          wait: (_) {
+            scheduleMicrotask(cancellation.cancel);
+            return Completer<void>().future;
+          },
+        ).importTracks([track('abcdefghijk')], cancellation: cancellation);
+        await expectLater(importing, throwsA(isA<AppException>().having((error) => error.message, 'motivo', contains('detuvo'))));
+        expect(dir.listSync(), isEmpty);
+      });
+    });
+
+    test('si dura mucho menos de lo que debe, prueba con la otra versión', () async {
+      final asked = <Object?>[];
+      youtube.onVideo = (n) {
+        asked.add(youtube.body['videoId']);
+        return n == 1 ? {...youtube.video(1), 'streamingData': {'adaptiveFormats': [{...((youtube.video(1)['streamingData']! as Map)['adaptiveFormats'] as List).last as Map<String, Object?>, 'approxDurationMs': '30000'}]}} : null;
+      };
+      final phases = <String>[];
+      final audios = await importer().importTracks(
+        [track('abcdefghijk', seconds: 200, others: ['zzzzzzzzzzz'])],
+        onProgress: (progress) => phases.add(progress.phase),
+      );
+      expect(asked, ['abcdefghijk', 'zzzzzzzzzzz']);
+      expect(audios, hasLength(1));
+      expect(phases, contains('salió corta; probando otra versión'));
+      expect(server, isEmpty);
+    });
+
+    test('en una lista, la que falla no para a las demás', () async {
+      youtube.onVideo = (_) => youtube.body['videoId'] == 'bbbbbbbbbbb' ? FakeYoutube.refusal('No está', status: 'ERROR') : null;
+      final audios = await importer(serverWorks: false).importTracks([track('aaaaaaaaaaa', title: 'A'), track('bbbbbbbbbbb', title: 'B'), track('ccccccccccc', title: 'C')]);
+      expect([for (final audio in audios) audio.name], ['A.webm', 'C.webm']);
+    });
+
+    test('al cancelar no la pide al servidor, y no queda nada', () async {
+      final cancellation = YoutubeImportCancellation();
+      youtube.rest = Completer<void>();
+      final importing = expectLater(
+        importer().importTracks([track('abcdefghijk')], cancellation: cancellation),
+        throwsA(isA<AppException>().having((error) => error.message, 'motivo', contains('detuvo'))),
+      );
+      while (!youtube.asked.any((what) => what.startsWith('audio'))) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      cancellation.cancel();
+      youtube.rest!.complete();
+      await importing;
+      expect(server, isEmpty);
+      expect(dir.listSync(), isEmpty);
+    });
+  });
 
   test(
     'rechaza antes de hacer red una URL que no es playlist de YouTube',
